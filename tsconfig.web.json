@@ -24,6 +24,8 @@
     "src/**/*.tsx",
     "electron/preload.ts",
     "electron/remote-im/types.ts",
+    "electron/remote-im/toolForwarding.ts",
+    "electron/aicli/toolEvents.ts",
     "electron/remote-desktop/engine.ts",
     "electron/remote-desktop/signal.ts",
     "electron/remote-desktop/session.ts",

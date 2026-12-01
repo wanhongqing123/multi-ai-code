@@ -16,6 +16,7 @@ import {
   resolveRemoteImOutgoingImageFile
 } from './outgoingImageRegistry.js'
 import { createRemoteImRuntimeSlot } from './remoteImRuntimeSlot.js'
+import { createRemoteImToolDeliveryQueue } from './toolDelivery.js'
 import {
   connectTencentImClient,
   requestUserSig,
@@ -530,6 +531,32 @@ export default function RemoteImClientHost(props: RemoteImClientHostProps): null
       })()
     })
 
+    const toolQueue = createRemoteImToolDeliveryQueue({
+      getRuntime: () => cancelled ? null : ownedRuntime,
+      isCurrent: async (event, runtime) => {
+        if (cancelled || !runtimeRegistered || ownedRuntime !== runtime || event.projectId !== props.projectId ||
+            !isSameRemoteImRuntimeIdentity(event.runtimeIdentity, runtimeIdentity)) return false
+        const allowed = await window.api.remoteIm.authorizeToolDelivery({
+          projectId: event.projectId, toUserId: event.toUserId, sourceSessionId: event.sourceSessionId,
+          taskId: event.taskId, replyId: event.replyId, securityGeneration: event.securityGeneration,
+          runtimeIdentity: event.runtimeIdentity
+        })
+        return allowed && !cancelled && ownedRuntime === runtime
+      },
+      onFailure: (event, reason) => {
+        // Metadata only: command arguments, stdout and frame base64 never enter logs.
+        void window.api.remoteIm.writeRuntimeLog({
+          projectId: event.projectId, peerUserId: event.toUserId, event: 'send:tool:discarded',
+          detail: { kind: event.kind, parts: event.frames.length, reason }
+        })
+      }
+    })
+    const offOutgoingTool = window.api.remoteIm.onOutgoingTool(event => {
+      if (cancelled || !ownedRuntime || event.projectId !== props.projectId ||
+          !isSameRemoteImRuntimeIdentity(event.runtimeIdentity, runtimeIdentity)) return
+      toolQueue.enqueue(event)
+    })
+
     // Status is best-effort: keep only the newest queued state for an activity.
     // Never wait for reconnection and then replay an already-expired indicator.
     const pendingActivities = new Map<string,
@@ -757,6 +784,8 @@ export default function RemoteImClientHost(props: RemoteImClientHostProps): null
       cancelScheduledConnect()
       offOutgoing()
       offOutgoingActivity()
+      offOutgoingTool()
+      toolQueue.close()
       offOutgoingImage()
       offOutgoingFile()
       offOutgoingVideo()

@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer, IpcRendererEvent, webUtils } from 'electron'
+import type { RemoteImOutgoingToolEvent, RemoteImToolDeliveryIdentity } from './remote-im/toolForwarding.js'
+export type { RemoteImOutgoingToolEvent, RemoteImToolDeliveryIdentity } from './remote-im/toolForwarding.js'
 
 
 // 第二批类型去重：ScheduledTask* 的真源在各自 types.ts（均为纯类型模块）。
@@ -658,6 +660,13 @@ const api = {
       ) => cb(evt)
       ipcRenderer.on('remote-im:outgoing-text', handler)
       return () => ipcRenderer.removeListener('remote-im:outgoing-text', handler)
+    },
+    authorizeToolDelivery: (identity: RemoteImToolDeliveryIdentity): Promise<boolean> =>
+      ipcRenderer.invoke('remote-im:authorize-tool-delivery', identity),
+    onOutgoingTool: (cb: (evt: RemoteImOutgoingToolEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, evt: RemoteImOutgoingToolEvent) => cb(evt)
+      ipcRenderer.on('remote-im:outgoing-tool', handler)
+      return () => ipcRenderer.removeListener('remote-im:outgoing-tool', handler)
     },
     onOutgoingActivity: (cb: (evt: RemoteImOutgoingActivityEvent) => void) => {
       const handler = (

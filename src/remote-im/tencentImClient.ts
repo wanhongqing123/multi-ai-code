@@ -13,6 +13,7 @@ import type {
   RemoteImTextInteraction,
   RemoteImRuntimeLogEntryInput
 } from '../../electron/preload.js'
+import { isRemoteImToolFrame } from '../../electron/remote-im/toolForwarding.js'
 
 export const REMOTE_IM_CLOUD_METADATA_NAMESPACE = 'multi-ai-code'
 export const REMOTE_IM_CLOUD_METADATA_VERSION = 2
@@ -1277,6 +1278,11 @@ export interface TencentImRuntime {
     toUserId: string,
     signal: RemoteImActivitySignal
   ): Promise<TencentImSendResult | void>
+  sendToolFrame?(
+    toUserId: string,
+    frame: string,
+    options: { isCurrent(): boolean | Promise<boolean> }
+  ): Promise<TencentImSendResult | void>
   sendImage?(
     toUserId: string,
     file: File,
@@ -1808,9 +1814,12 @@ export async function connectTencentImClient(input: {
     messageId?: number | null
     createMessage: () => unknown
     onlineUserOnly?: boolean
+    toolFrame?: true
+    isCurrent?: () => boolean | Promise<boolean>
   }): Promise<unknown> {
     for (let attempt = 1; attempt <= 2; attempt++) {
       await ensureLoggedIn()
+      if (options.isCurrent && !await options.isCurrent()) throw new Error('Remote IM tool authority changed')
       const message = options.createMessage()
       emitRuntimeLog(`${options.eventPrefix}:created`, {
         peerUserId: options.peerUserId,
@@ -1818,9 +1827,16 @@ export async function connectTencentImClient(input: {
         detail: { ...summarizeTencentImMessage(message), attempt }
       })
       try {
-        const result = options.onlineUserOnly
-          ? await chat.sendMessage(message, { onlineUserOnly: true })
-          : await chat.sendMessage(message)
+        // Tool parts remain in roaming history without changing server unread
+        // counts or last-message previews once per fragment. Ordinary replies
+        // and approvals retain their original one-argument SDK send contract.
+        const result = options.toolFrame
+          ? await chat.sendMessage(message, { messageControlInfo: {
+            excludedFromUnreadCount: true, excludedFromLastMessage: true
+          } })
+          : options.onlineUserOnly
+            ? await chat.sendMessage(message, { onlineUserOnly: true })
+            : await chat.sendMessage(message)
         const failure = getTencentImApiFailure('send', result)
         if (failure) {
           const error = new Error(failure) as Error & { code?: number }
@@ -2002,6 +2018,20 @@ export async function connectTencentImClient(input: {
         })
         throw err
       }
+    },
+    async sendToolFrame(toUserId, frame, options) {
+      if (!isRemoteImToolFrame(frame)) throw new Error('Invalid Remote IM tool frame')
+      const result = await sendMessageWithUserSigRetry({
+        eventPrefix: 'send:tool', peerUserId: toUserId, isCurrent: options.isCurrent, toolFrame: true,
+        // No onlineUserOnly: tools are durable conversation items, unlike typing/activity.
+        createMessage: () => chat.createCustomMessage({
+          to: toUserId,
+          conversationType: TencentCloudChat.TYPES?.CONV_C2C ?? 'C2C',
+          payload: { data: frame, description: '', extension: '' },
+          cloudCustomData: createRemoteImCloudCustomData('machine')
+        })
+      })
+      return { remoteMessageId: getSentRemoteMessageId(result) }
     },
     async sendActivity(toUserId: string, signal: RemoteImActivitySignal) {
       emitRuntimeLog('send:activity:start', {

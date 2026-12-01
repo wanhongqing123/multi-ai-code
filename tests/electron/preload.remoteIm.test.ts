@@ -40,6 +40,19 @@ beforeEach(() => {
 })
 
 describe('preload remote IM api', () => {
+  it('exposes isolated outgoing-tool events and current-authority checks', async () => {
+    const api = await loadApi(), cb = vi.fn()
+    const off = api.remoteIm.onOutgoingTool(cb)
+    const handler = electronMock.on.mock.calls.find(call => call[0] === 'remote-im:outgoing-tool')?.[1]
+    const identity = { projectId: 'p', toUserId: 'phone', sourceSessionId: 'session', taskId: 'task',
+      replyId: 'reply', securityGeneration: 4,
+      runtimeIdentity: { connectionId: 'runtime', desktopUserId: 'desktop', sdkAppId: 123 } }
+    const payload = { ...identity, kind: 'tool_completed', frames: ['frame'] }
+    handler({}, payload); expect(cb).toHaveBeenCalledWith(payload)
+    await api.remoteIm.authorizeToolDelivery(identity)
+    expect(electronMock.invoke).toHaveBeenCalledWith('remote-im:authorize-tool-delivery', identity)
+    off(); expect(electronMock.removeListener).toHaveBeenCalledWith('remote-im:outgoing-tool', handler)
+  })
   it('retries a file using only the project and message identifiers', async () => {
     const api = await loadApi()
     await api.remoteIm.retryFile('project-1', 42)

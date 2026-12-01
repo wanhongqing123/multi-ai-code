@@ -100,6 +100,6 @@ unsubscribe()
 ```
 
 This API shares the same production notification path as model-invoked tools;
-ordinary host consumers need not invoke an LLM tool to subscribe. No tool
-contents are forwarded to Tencent IM, persisted in chat history, or rendered as
-remote cards in this change.
+ordinary host consumers need not invoke an LLM tool to subscribe. The subscription itself does not forward or persist tool contents. The separately
+authorized [remote-IM forwarder](remote-im-tool-forwarding.md) now carries them as
+display-only custom messages to MaiChat, without mixing them into ordinary replies.

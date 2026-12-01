@@ -89,7 +89,12 @@ import { createRemoteDiagnosticsService } from './diagnostics.js'
 
 import { readLatestClaudeRemoteImReply } from './claudeTranscript.js'
 import { startRemoteImCliServer } from './imcliServer.js'
-import { addAicliStructuredOutputListener } from '../aicli/structuredOutputBridge.js'
+import { addAicliStructuredOutputListener, addAicliToolEventListener } from '../aicli/structuredOutputBridge.js'
+import {
+  createRemoteImToolForwardingQueue, encodeRemoteImToolFrames, resolveRemoteImToolRoute,
+  type RemoteImToolDeliveryIdentity
+} from './toolForwarding.js'
+import { getRemoteImPeerRelation } from './rolePermissions.js'
 import { executeRemoteImControlCommand } from './controlBridge.js'
 import { RemoteImApprovalCoordinator } from './approvalCoordinator.js'
 import { createGitDiffReport } from './gitDiffReport.js'
@@ -2157,6 +2162,40 @@ function resolveStructuredOutputTask(
   return undefined
 }
 
+async function resolveBoundToolRoute(
+  sessionId: string, identity: { taskId?: string; replyId?: string }, expectedGeneration: number
+) {
+  if (!identity.taskId || !identity.replyId || expectedGeneration !== remoteImAccountSecurityGeneration) {
+    return undefined
+  }
+  const candidate = structuredOutputTasks.resolve(sessionId, identity, { allowSoleFallback: false })
+  if (!candidate) return undefined
+  const projectId = candidate.projectId
+  const config = await getRemoteImConfig(projectId)
+  if (expectedGeneration !== remoteImAccountSecurityGeneration || candidate.projectId !== projectId ||
+      structuredOutputTasks.resolve(sessionId, identity, { allowSoleFallback: false }) !== candidate) return undefined
+  return resolveRemoteImToolRoute(identity, structuredOutputTasks.list(sessionId), {
+    securityGeneration: remoteImAccountSecurityGeneration,
+    sessionSecurityGeneration: remoteImCliSessionSecurityGenerations.get(sessionId),
+    sessionProjectId: getSessionRuntimeInfo(sessionId)?.projectId ?? undefined,
+    accountCurrent: isRemoteImAccountSecurityGenerationCurrent(remoteImAccountSecurityGeneration),
+    sessionRevoked: revokedRemoteImCliSessions.has(sessionId),
+    isLocallyTakenOver: taskId => structuredOutputTasks.isLocallyTakenOver(sessionId, taskId),
+    configForProject: () => config,
+    runtimeForProject: getRegisteredRemoteImRuntimeIdentity,
+    isPeerAllowed: (_projectId, toUserId) => Boolean(getRemoteImPeerRelation(config, toUserId))
+  })
+}
+
+/** Rechecked for each SDK frame, so queued tool data cannot outlive account/task authority. */
+async function isToolDeliveryCurrent(input: RemoteImToolDeliveryIdentity): Promise<boolean> {
+  if (!input?.sourceSessionId || !input.taskId || !input.replyId || !input.runtimeIdentity ||
+      input.securityGeneration !== remoteImAccountSecurityGeneration) return false
+  const route = await resolveBoundToolRoute(input.sourceSessionId, input, input.securityGeneration)
+  return Boolean(route && route.state.projectId === input.projectId && route.state.toUserId === input.toUserId &&
+    sameRemoteImRuntimeIdentity(route.runtimeIdentity, input.runtimeIdentity))
+}
+
 function removeStructuredOutputTask(
   sessionId: string,
   state: RemoteImStructuredTaskState,
@@ -2313,6 +2352,27 @@ function ensureSessionListeners(): void {
         }
       })
     }
+  })
+  const toolForwardingQueue = createRemoteImToolForwardingQueue({
+    deliver: async (event, securityGeneration) => {
+      const route = await resolveBoundToolRoute(event.sessionId, event, securityGeneration)
+      if (!route) return
+      broadcast('remote-im:outgoing-tool', {
+        projectId: route.state.projectId, toUserId: route.state.toUserId,
+        sourceSessionId: event.sessionId, taskId: route.state.taskId, replyId: route.state.replyId,
+        securityGeneration: route.state.securityGeneration, runtimeIdentity: route.runtimeIdentity,
+        kind: event.kind, frames: encodeRemoteImToolFrames(event, randomUUID())
+      })
+    },
+    onFailure: event => {
+      // Never emit raw tool arguments/output into ordinary IM text or diagnostics.
+      writeStructuredOutputRuntimeLog('aicli:tool-transfer-rejected', {
+        sessionId: event.sessionId, detail: { kind: event.kind }
+      })
+    }
+  })
+  addAicliToolEventListener(event => {
+    toolForwardingQueue.enqueue(event, remoteImAccountSecurityGeneration)
   })
   addAicliStructuredOutputListener((event) => {
     const {
@@ -3324,6 +3384,9 @@ export function registerRemoteImIpc(options: RegisterRemoteImIpcOptions = {}): v
       }
     }
   )
+
+  ipcMain.handle('remote-im:authorize-tool-delivery', (_event, input: RemoteImToolDeliveryIdentity) =>
+    isToolDeliveryCurrent(input))
 
   ipcMain.handle(
     'remote-im:register-runtime',

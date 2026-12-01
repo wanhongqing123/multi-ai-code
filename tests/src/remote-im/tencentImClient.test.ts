@@ -54,7 +54,7 @@ const sdkMock = vi.hoisted(() => {
     createVideoMessage: vi.fn((message: unknown) => message),
     createTextMessage: vi.fn((message: unknown) => message),
     createCustomMessage: vi.fn((message: unknown) => message),
-    sendMessage: vi.fn(async () => ({ code: 0, message: 'OK' }))
+    sendMessage: vi.fn(async (_message: unknown, _options?: unknown) => ({ code: 0, message: 'OK' }))
   }
   const sdk = {
     create: vi.fn(() => chat),
@@ -1726,6 +1726,65 @@ describe('tencent IM client helpers', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('persists tool custom frames with machine metadata and rechecks authority after credential refresh', async () => {
+    const onIncomingText = vi.fn()
+    const runtimePromise = connectTencentImClient({
+      projectId: 'project-1',
+      config: { ...baseConfig(), userSigMode: 'secret-key', userSigEndpoint: '',
+        userSigSecretKey: 'local-tool-test-secret' },
+      onIncomingText
+    })
+    await vi.waitFor(() => expect(sdkMock.chat.login).toHaveBeenCalled())
+    sdkMock.handlers.get('sdkReady')?.()
+    const runtime = await runtimePromise
+    const frame = JSON.stringify({ namespace: 'multi-ai-code-tool', version: 1,
+      transferId: 'tool-1:nonce', sourceSessionId: 'session-1', partIndex: 0, partCount: 2, data: 'e30=' })
+    sdkMock.chat.createCustomMessage.mockClear(); sdkMock.chat.sendMessage.mockClear()
+    try {
+      await runtime.sendToolFrame?.('phone-1', frame, { isCurrent: () => true })
+      await runtime.sendToolFrame?.('phone-1', JSON.stringify({ ...JSON.parse(frame), partIndex: 1 }),
+        { isCurrent: () => true })
+      expect(sdkMock.chat.createCustomMessage).toHaveBeenCalledWith({
+        to: 'phone-1', conversationType: 'C2C', payload: { data: frame, description: '', extension: '' },
+        cloudCustomData: createRemoteImCloudCustomData('machine')
+      })
+      // Durable custom parts neither multiply the server badge nor replace the
+      // normal last-message preview. No onlineUserOnly/offlinePushInfo is added.
+      expect(sdkMock.chat.sendMessage).toHaveBeenCalledTimes(2)
+      for (const call of sdkMock.chat.sendMessage.mock.calls) {
+        expect(call).toHaveLength(2)
+        expect(call[1]).toEqual({ messageControlInfo: {
+          excludedFromUnreadCount: true, excludedFromLastMessage: true
+        } })
+      }
+      sdkMock.chat.sendMessage.mockClear()
+      await runtime.sendText('phone-1', 'ordinary reply')
+      await runtime.sendText('phone-1', 'approval', { origin: 'machine', interaction: {
+        kind: 'approval-request', token: 'approval-tool-test', actions: ['approve-once', 'reject']
+      } })
+      expect(sdkMock.chat.sendMessage.mock.calls).toHaveLength(2)
+      expect(sdkMock.chat.sendMessage.mock.calls.every(call => call.length === 1)).toBe(true)
+      sdkMock.handlers.get('messageReceived')?.({ data: [{ from: 'old-peer', type: 'TIMCustomElem',
+        payload: { data: frame }, cloudCustomData: createRemoteImCloudCustomData('machine') }] })
+      expect(onIncomingText).not.toHaveBeenCalled()
+      sdkMock.chat.createCustomMessage.mockClear(); sdkMock.chat.sendMessage.mockClear()
+      await expect(runtime.sendToolFrame?.('phone-1', '{}', { isCurrent: () => true })).rejects.toThrow()
+      await expect(runtime.sendToolFrame?.('phone-1', frame, { isCurrent: () => false })).rejects.toThrow()
+      expect(sdkMock.chat.createCustomMessage).not.toHaveBeenCalled()
+      expect(sdkMock.chat.sendMessage).not.toHaveBeenCalled()
+
+      let allowed = true
+      const loginCount = sdkMock.chat.login.mock.calls.length
+      sdkMock.handlers.get('sdkNotReady')?.()
+      const pending = runtime.sendToolFrame!('phone-1', frame, { isCurrent: () => allowed })
+      await vi.waitFor(() => expect(sdkMock.chat.login.mock.calls.length).toBeGreaterThan(loginCount))
+      allowed = false
+      sdkMock.handlers.get('sdkReady')?.()
+      await expect(pending).rejects.toThrow('authority changed')
+      expect(sdkMock.chat.sendMessage).not.toHaveBeenCalled()
+    } finally { await runtime.disconnect() }
   })
 
   it('emits runtime diagnostics around Tencent IM send attempts', async () => {

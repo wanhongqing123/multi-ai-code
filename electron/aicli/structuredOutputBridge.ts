@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import net from 'node:net'
+import { isAicliToolKind, parseAicliToolEvent, type AicliToolEvent } from './toolEvents.js'
+export type { AicliToolEvent, AicliToolItem, AicliToolType } from './toolEvents.js'
 
 export type AicliStructuredOutputProvider = 'codex'
 export type AicliControlMode = 'plan' | 'build'
@@ -63,7 +65,7 @@ export interface AicliStructuredOutputBridge {
 
 type AicliStructuredOutputListener = (event: AicliStructuredOutputEvent) => void
 
-interface WireEvent {
+interface WireEvent extends Record<string, unknown> {
   token?: unknown
   kind?: unknown
   text?: unknown
@@ -131,6 +133,13 @@ export type AicliControlCommandResult =
   | { ok: false; error: string; text?: string }
 
 const listeners = new Set<AicliStructuredOutputListener>()
+const toolListeners = new Set<(event: AicliToolEvent) => void>()
+
+/** Tool details are a separate stream: existing assistant/IM observers must never forward them as replies. */
+export function addAicliToolEventListener(listener: (event: AicliToolEvent) => void): () => void {
+  toolListeners.add(listener)
+  return () => toolListeners.delete(listener)
+}
 
 export function addAicliStructuredOutputListener(
   listener: AicliStructuredOutputListener
@@ -182,6 +191,16 @@ export async function createAicliStructuredOutputBridge(
 ): Promise<AicliStructuredOutputBridge> {
   const token = randomUUID()
   const controlSockets = new Set<net.Socket>()
+  // A lost ack can survive thousands of subsequently acked chunks. Keep a
+  // per-call high-water mark as well as recent IDs, including across reconnects.
+  // Both histories are bounded; callers must use completed snapshots as truth
+  // after a sequence gap, not assume unlimited exactly-once historical replay.
+  const receivedToolMessages = new Set<string>()
+  const receivedToolCalls = new Map<string, {
+    sequence: number
+    toolType: AicliToolEvent['toolType']
+    completed: boolean
+  }>()
   let ready = false
   const readyWaiters = new Set<(ready: boolean) => void>()
   const pendingControlRequests = new Map<
@@ -263,6 +282,41 @@ export async function createAicliStructuredOutputBridge(
                   : 'AICLI control command failed',
               ...(text ? { text } : {})
             })
+          }
+          continue
+        }
+        if (isAicliToolKind(parsed.kind)) {
+          const messageId = asOptionalString(parsed.messageId)
+          // Ack authenticated receipts, including duplicates/unsupported versions:
+          // rejecting a bad tool extension must not jam the kernel's resend queue.
+          if (messageId && !socket.destroyed) {
+            socket.write(`${JSON.stringify({ token, kind: 'ack', messageId })}\n`)
+          }
+          const event = Buffer.byteLength(rawLine) <= 512 * 1024
+            ? parseAicliToolEvent(parsed, sessionId) : undefined
+          if (event && !receivedToolMessages.has(event.messageId)) {
+            // Tuple encoding avoids aliasing IDs that contain a chosen separator.
+            const callKey = JSON.stringify([event.threadId, event.turnId, event.itemId])
+            const previous = receivedToolCalls.get(callKey)
+            if (previous && (previous.completed || previous.toolType !== event.toolType ||
+                event.sequence <= previous.sequence)) continue
+            // The sender preserves FIFO on reconnect. Accept gaps from bounded
+            // telemetry shedding, but never append stale output after completion.
+            receivedToolCalls.delete(callKey)
+            receivedToolCalls.set(callKey, {
+              sequence: event.sequence, toolType: event.toolType,
+              completed: event.kind === 'tool_completed'
+            })
+            if (receivedToolCalls.size > 4096) {
+              receivedToolCalls.delete(receivedToolCalls.keys().next().value!)
+            }
+            receivedToolMessages.add(event.messageId)
+            if (receivedToolMessages.size > 4096) {
+              receivedToolMessages.delete(receivedToolMessages.values().next().value!)
+            }
+            for (const listener of toolListeners) {
+              try { listener(event) } catch { /* isolate independent tool consumers */ }
+            }
           }
           continue
         }

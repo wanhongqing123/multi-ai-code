@@ -23,13 +23,16 @@ for(const key of Object.keys(cleanEnv)){
    key.startsWith('ANTHROPIC_') || key.startsWith('AZURE_') || key==='ELECTRON_RUN_AS_NODE' || key.startsWith('GIT_'))delete cleanEnv[key]
 }
 Object.assign(cleanEnv,{HOME:path.join(out,'home'),CODEX_HOME:path.join(out,'codex-home'),CODEX_SQLITE_HOME:path.join(out,'codex-home'),TERM:'xterm-256color'})
-execFileSync('/usr/bin/git',['init','--quiet',workspace],{env:cleanEnv})
+execFileSync(process.platform === 'win32' ? 'git.exe' : '/usr/bin/git',
+ ['init','--quiet',workspace],{env:cleanEnv})
 const api = require(path.resolve(bridgeArg))
 const pty = require(path.resolve(ptyArg))
 const marker='TOOL_IPC_QA_20261201'
 const callId='tool-ipc-live-command'
 // Unified exec subscribes after process creation; print after subscription for the live-delta check.
-const shell = process.platform === 'win32' ? 'pwsh.exe' : '/bin/sh'
+const shell = process.platform === 'win32'
+ ? execFileSync('where.exe', ['pwsh.exe'], {encoding:'utf8'}).trim().split(/\r?\n/)[0]
+ : '/bin/sh'
 const command = process.platform === 'win32'
  ? `Start-Sleep -Milliseconds 300; Write-Output '${marker}_START'; Start-Sleep -Milliseconds 400; Write-Output '${marker}_END'; exit ${state.expectedCommandExitCode}`
  : `/bin/sleep 0.3; /usr/bin/printf '${marker}_START\\n'; /bin/sleep 0.4; /usr/bin/printf '${marker}_END\\n'; exit ${state.expectedCommandExitCode}`

@@ -1,0 +1,140 @@
+name: Build verified Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Exact parent repository commit to build
+        required: true
+        type: string
+      codex_version:
+        description: Expected bundled Codex version
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ inputs.source_commit }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      EXPECTED_SOURCE_COMMIT: ${{ inputs.source_commit }}
+      EXPECTED_CODEX_VERSION: ${{ inputs.codex_version }}
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            third_party/aicli/codex/codex-rs/target/release
+          key: windows-2022-codex-1.99.1-${{ hashFiles('third_party/aicli/codex/codex-rs/Cargo.lock') }}-${{ inputs.source_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-2022-codex-1.99.1-${{ hashFiles('third_party/aicli/codex/codex-rs/Cargo.lock') }}-
+      - name: Check frozen source and desktop
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_SOURCE_COMMIT) { throw 'Source identity mismatch' }
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Expected Windows x64' }
+          Get-PSDrive C | Format-List Used,Free
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm run typecheck
+          if ($LASTEXITCODE) { throw 'Typecheck failed' }
+          npm run check:line-width
+          if ($LASTEXITCODE) { throw 'Source line width failed' }
+          npm run test:remote-im -- --maxWorkers=2 --minWorkers=1
+          if ($LASTEXITCODE) { throw 'Remote IM tests failed' }
+      - name: Build optimized Codex and installers
+        shell: pwsh
+        run: |
+          npm run build:aicli
+          if ($LASTEXITCODE) { throw 'Codex release build failed' }
+          git -C third_party/aicli/codex diff --exit-code
+          if ($LASTEXITCODE) { throw 'Codex source changed' }
+          npm run dist:win -- --publish never
+          if ($LASTEXITCODE) { throw 'Installer build failed' }
+      - name: Match ZIP and installer to staging
+        shell: pwsh
+        run: |
+          # NSIS adds elevate.exe after the initial ZIP; preserve the same bytes in both installers.
+          python -c "import pathlib,zipfile; r=pathlib.Path('release'); p=next(r.glob('MultiAICode-*-x64.zip')); z=zipfile.ZipFile(p,'a',zipfile.ZIP_DEFLATED); n='resources/elevate.exe'; f=r/'win-unpacked'/n; assert f.is_file(); z.write(f,n) if n not in z.namelist() else None; z.close()"
+          if ($LASTEXITCODE) { throw 'ZIP finalization failed' }
+          $zip = (Get-ChildItem release/MultiAICode-*-x64.zip).FullName
+          Expand-Archive -LiteralPath $zip -DestinationPath .cache/release-acceptance/zip -Force
+          $installer = (Get-ChildItem release/MultiAICode-*-x64.exe).FullName
+          & node_modules/7zip-bin/win/x64/7za.exe x $installer '-o.cache/release-acceptance/installer' -y
+          if ($LASTEXITCODE) { throw 'Installer extraction failed' }
+          python -c "import pathlib,hashlib; r=pathlib.Path('.'); stage=r/'release/win-unpacked'; paths={p.relative_to(stage):hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.rglob('*') if p.is_file()}; roots=[r/'.cache/release-acceptance/zip',r/'.cache/release-acceptance/installer']; assert all({p.relative_to(root):hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}==paths for root in roots); print('Staging, ZIP and installer match:',len(paths),'files')"
+          if ($LASTEXITCODE) { throw 'Installer contents differ from staging' }
+      - name: Verify packaged kernel, native modules and actual tool events
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .cache/release-acceptance | Out-Null
+          node_modules/.bin/esbuild electron/aicli/structuredOutputBridge.ts --bundle --platform=node --format=cjs --outfile=.cache/release-acceptance/host-bridge.cjs
+          if ($LASTEXITCODE) { throw 'Bridge bundle failed' }
+          $app = (Resolve-Path .cache/release-acceptance/zip).Path
+          node scripts/verify-packaged-native-modules.mjs $app
+          if ($LASTEXITCODE) { throw 'ZIP native module verification failed' }
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $kernel = Join-Path $app 'resources/app.asar.unpacked/bin/aicli/codex/win32-x64/codex.exe'
+          $pty = Join-Path $app 'resources/app.asar/node_modules/node-pty'
+          $expected = 'codex-cli ' + $env:EXPECTED_CODEX_VERSION
+          if ((& $kernel --version) -ne $expected) { throw 'Packaged Codex version mismatch' }
+          $exe = Join-Path $app 'Multi-AI Code.exe'
+          $bridge = (Resolve-Path .cache/release-acceptance/host-bridge.cjs).Path
+          $catalog = (Resolve-Path third_party/aicli/codex/codex-rs/models-manager/models.json).Path
+          & $exe scripts/verify-release-tool-events.cjs $kernel .cache/release-acceptance/success $bridge $pty $catalog
+          if ($LASTEXITCODE) { throw 'Actual packaged command-success protocol failed' }
+          & $exe scripts/verify-release-tool-events.cjs $kernel .cache/release-acceptance/failure $bridge $pty $catalog --failure-exit
+          if ($LASTEXITCODE) { throw 'Actual packaged command-failure protocol failed' }
+          Remove-Item Env:ELECTRON_RUN_AS_NODE
+          node scripts/write-release-verification.cjs release win32-x64
+          if ($LASTEXITCODE) { throw 'Verification receipt failed' }
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() }}
+        with:
+          name: multi-ai-code-windows-${{ inputs.source_commit }}-attempt-${{ github.run_attempt }}
+          path: |
+            release/*.exe
+            release/*.zip
+            release/*.blockmap
+            release/latest.yml
+            release/*-verification.json
+            release/*-SHA256SUMS.txt
+            .cache/release-acceptance/success/acceptance.json
+            .cache/release-acceptance/failure/acceptance.json
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.rust-cache.outputs.cache-primary-key != '' }}
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            third_party/aicli/codex/codex-rs/target/release
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}

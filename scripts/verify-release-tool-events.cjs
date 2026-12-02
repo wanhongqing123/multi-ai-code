@@ -85,7 +85,9 @@ async function finish(){
    let events
    if(userTurn && !toolIssued && !hasResult){
     toolIssued=true;state.selectedTool=tool.name
-    const args=tool.name==='exec_command'?{cmd:command,workdir:workspace,shell,login:false,yield_time_ms:1000,max_output_tokens:1000}:
+    // A cold PowerShell process can take longer than the command's 700ms body.
+    // Wait for its real completed output before asking the fixture for the final reply.
+    const args=tool.name==='exec_command'?{cmd:command,workdir:workspace,shell,login:false,yield_time_ms:process.platform==='win32'?10000:1000,max_output_tokens:1000}:
       tool.name==='shell_command'?{command,workdir:workspace,timeout_ms:10000}:{command:process.platform === 'win32' ? [shell,'-NoProfile','-Command',command] : [shell,'-c',command],workdir:workspace,timeout_ms:10000}
     const item={type:'function_call',call_id:callId,name:tool.name,arguments:JSON.stringify(args)}
     events=[created('qa-tool-response'),{type:'response.output_item.done',item},done('qa-tool-response')]

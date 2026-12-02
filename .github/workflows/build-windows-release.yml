@@ -30,7 +30,15 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      # V8's Rust vendor paths overflow MAX_PATH under the runner's default home.
+      CARGO_HOME: 'D:\c'
+      RUST_MIN_STACK: '8388608'
     steps:
+      - name: Enable long Windows paths
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_commit }}
@@ -48,8 +56,8 @@ jobs:
         id: rust-cache
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            D:/c/registry
+            D:/c/git
             third_party/aicli/codex/codex-rs/target/release
           key: windows-2022-codex-1.99.1-${{ hashFiles('third_party/aicli/codex/codex-rs/Cargo.lock') }}-${{ inputs.source_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -129,12 +137,13 @@ jobs:
             .cache/release-acceptance/failure/acceptance.json
           if-no-files-found: error
           compression-level: 0
+          include-hidden-files: true
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() && steps.rust-cache.outputs.cache-primary-key != '' }}
         continue-on-error: true
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            D:/c/registry
+            D:/c/git
             third_party/aicli/codex/codex-rs/target/release
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}

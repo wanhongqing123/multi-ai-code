@@ -1,0 +1,105 @@
+name: Upload verified frozen release assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Frozen product source
+        required: true
+        type: string
+      artifact_run_id:
+        description: Run with completed Windows package acceptance
+        required: true
+        type: string
+      artifact_name:
+        description: Verified artifact name
+        required: true
+        type: string
+      release_id:
+        description: Existing draft release
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact_run_id }}
+          name: ${{ inputs.artifact_name }}
+          path: .
+      - name: Verify native acceptance receipts and immutable installer hashes
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          PRODUCT_SOURCE: ${{ inputs.source_commit }}
+          VERIFICATION_RUN: ${{ inputs.artifact_run_id }}
+        run: |
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          repo = os.environ['GITHUB_REPOSITORY']
+          release_id = int(os.environ['RELEASE_ID'])
+          def gh(*args):
+              return subprocess.check_output(['gh', *args], text=True, encoding='utf-8', timeout=900)
+          def current():
+              release = json.loads(gh('api', f'repos/{repo}/releases/{release_id}'))
+              assert release['draft'] and release['target_commitish'] == os.environ['PRODUCT_SOURCE']
+              return release
+          def digest(file):
+              h = hashlib.sha256()
+              with file.open('rb') as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b''):
+                      h.update(block)
+              return h.hexdigest()
+          root = Path('release')
+          verification = root / 'MultiAICode-2.2.8-win32-x64-verification.json'
+          record = json.loads(verification.read_text(encoding='utf-8'))
+          assert record['sourceCommit'] == os.environ['PRODUCT_SOURCE']
+          assert record['hostVersion'] == '2.2.8' and record['platform'] == 'win32-x64'
+          assert record['codexSourceCommit'] == '0d9fd1cd1684d28f470769552113c23a4bb377f8'
+          expected = {'MultiAICode-2.2.8-x64.exe', 'MultiAICode-2.2.8-x64.exe.blockmap',
+              'MultiAICode-2.2.8-x64.zip', 'latest.yml'}
+          assert {a['name'] for a in record['assets']} == expected
+          for asset in record['assets']:
+              file = root / asset['name']
+              assert file.stat().st_size == asset['bytes'] and digest(file) == asset['sha256']
+          checksum = root / 'MultiAICode-2.2.8-win32-x64-SHA256SUMS.txt'
+          for line in checksum.read_text(encoding='utf-8').splitlines():
+              value, name = line.split(None, 1)
+              assert name in expected and digest(root / name) == value
+          record['sourceVerificationRun'] = int(os.environ['VERIFICATION_RUN'])
+          record['uploadWorkflowCommit'] = os.environ['GITHUB_SHA']
+          record['toolProbes'] = {}
+          for name, exit_code in [('success-reverified', 0), ('failure-reverified', 7)]:
+              p = Path('.cache/release-acceptance') / name / 'acceptance.json'
+              probe = json.loads(p.read_text(encoding='utf-8'))
+              assert probe['ok'] and probe['pidReaped'] and probe['naturalCtrlCExit']
+              assert not probe['forcedTermination'] and probe['commandOutputReturnedToModel']
+              assert probe['expectedCommandExitCode'] == exit_code and len(probe['toolEvents']) >= 3
+              assert probe['kernelSha256'] == record['codexSha256']
+              terminal = next(e for e in probe['toolEvents'] if e['kind'] == 'tool_completed')
+              assert terminal['item']['exitCode'] == exit_code
+              record['toolProbes'][name] = {key: probe[key] for key in ['kernelSha256', 'kernelVersion',
+                  'expectedCommandExitCode', 'commandOutputReturnedToModel', 'naturalCtrlCExit', 'pidReaped']}
+              record['toolProbes'][name]['toolEventCount'] = len(probe['toolEvents'])
+          verification.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+          names = sorted(expected) + [verification.name, checksum.name]
+          for name in names:
+              file = root / name
+              value = 'sha256:' + digest(file)
+              release = current()
+              existing = next((a for a in release['assets'] if a['name'] == name), None)
+              if existing is None:
+                  gh('release', 'upload', release['tag_name'], str(file), '--repo', repo)
+              uploaded = next(a for a in current()['assets'] if a['name'] == name)
+              assert uploaded['state'] == 'uploaded' and uploaded['size'] == file.stat().st_size
+              assert uploaded['digest'] == value
+              print(name, uploaded['size'], value, flush=True)

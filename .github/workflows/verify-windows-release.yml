@@ -124,7 +124,7 @@ jobs:
           repo = os.environ['GITHUB_REPOSITORY']
           release_id = int(os.environ['RELEASE_ID'])
           def gh(*args):
-              return subprocess.check_output(['gh', *args], text=True, timeout=900)
+              return subprocess.check_output(['gh', *args], text=True, encoding='utf-8', timeout=900)
           def current():
               value = json.loads(gh('api', f'repos/{repo}/releases/{release_id}'))
               assert value['draft'] and value['target_commitish'] == os.environ['EXPECTED_SOURCE_COMMIT']
@@ -132,15 +132,15 @@ jobs:
           release = current()
           root = Path('release')
           verification = root / 'MultiAICode-2.2.8-win32-x64-verification.json'
-          record = json.loads(verification.read_text())
+          record = json.loads(verification.read_text(encoding='utf-8'))
           record['verificationWorkflowCommit'] = os.environ['GITHUB_SHA']
           record['toolProbes'] = {}
           for name in ['success-reverified', 'failure-reverified']:
-              probe = json.loads((Path('.cache/release-acceptance') / name / 'acceptance.json').read_text())
+              probe = json.loads((Path('.cache/release-acceptance') / name / 'acceptance.json').read_text(encoding='utf-8'))
               assert probe['ok'] and probe['pidReaped'] and probe['naturalCtrlCExit'] and not probe['forcedTermination']
               record['toolProbes'][name] = {key: probe[key] for key in ['kernelSha256', 'kernelVersion', 'expectedCommandExitCode', 'commandOutputReturnedToModel', 'naturalCtrlCExit', 'pidReaped']}
               record['toolProbes'][name]['toolEventCount'] = len(probe['toolEvents'])
-          verification.write_text(json.dumps(record, indent=2) + '\n')
+          verification.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
           names = ['MultiAICode-2.2.8-x64.exe', 'MultiAICode-2.2.8-x64.exe.blockmap',
               'MultiAICode-2.2.8-x64.zip', 'latest.yml', verification.name,
               'MultiAICode-2.2.8-win32-x64-SHA256SUMS.txt']

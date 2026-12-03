@@ -1,0 +1,123 @@
+name: Verify existing Windows installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Frozen product source
+        required: true
+        type: string
+      artifact_run_id:
+        description: Run that built the exact installers
+        required: true
+        type: string
+      artifact_name:
+        description: Installer artifact name
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      EXPECTED_SOURCE_COMMIT: ${{ inputs.source_commit }}
+      EXPECTED_CODEX_VERSION: 0.172.0+multi-ai.3d86e43b07
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Load exact QA revision without changing product sources
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_SOURCE_COMMIT) { throw 'Wrong product revision' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'Dependency installation failed' }
+          New-Item -ItemType Directory -Force .cache/release-acceptance | Out-Null
+          git fetch origin $env:GITHUB_SHA --depth=1
+          if ($LASTEXITCODE) { throw 'Cannot load QA revision' }
+          $files = @('verify-release-tool-events.cjs', 'write-release-verification.cjs')
+          foreach ($file in $files) {
+            git show "$($env:GITHUB_SHA):scripts/$file" | Set-Content -Encoding utf8NoBOM ".cache/release-acceptance/$file"
+            if ($LASTEXITCODE) { throw 'QA source extraction failed' }
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact_run_id }}
+          name: ${{ inputs.artifact_name }}
+          path: .
+      - name: Validate exact installer and ZIP contents
+        shell: pwsh
+        run: |
+          $zip = (Get-ChildItem release/MultiAICode-2.2.8-x64.zip).FullName
+          Expand-Archive -LiteralPath $zip -DestinationPath release/win-unpacked -Force
+          $installer = (Get-ChildItem release/MultiAICode-2.2.8-x64.exe).FullName
+          & node_modules/7zip-bin/win/x64/7za.exe x $installer '-o.cache/release-acceptance/installer' -y
+          if ($LASTEXITCODE) { throw 'Installer extraction failed' }
+          python -c "import pathlib,hashlib; a=pathlib.Path('release/win-unpacked'); b=pathlib.Path('.cache/release-acceptance/installer'); digest=lambda r:{p.relative_to(r):hashlib.sha256(p.read_bytes()).hexdigest() for p in r.rglob('*') if p.is_file()}; x=digest(a); assert x and x==digest(b); print('Installer and ZIP match:',len(x),'files')"
+          if ($LASTEXITCODE) { throw 'Installer and ZIP contents differ' }
+          node scripts/verify-packaged-native-modules.mjs release/win-unpacked
+          if ($LASTEXITCODE) { throw 'ZIP native modules failed' }
+          node scripts/verify-packaged-native-modules.mjs .cache/release-acceptance/installer
+          if ($LASTEXITCODE) { throw 'Installer native modules failed' }
+      - name: Run actual packaged tool lifecycle probes and require receipts
+        shell: pwsh
+        run: |
+          node_modules/.bin/esbuild electron/aicli/structuredOutputBridge.ts --bundle --platform=node --format=cjs --outfile=.cache/release-acceptance/host-bridge.cjs
+          if ($LASTEXITCODE) { throw 'Bridge bundle failed' }
+          $app = (Resolve-Path release/win-unpacked).Path
+          $exe = Join-Path $app 'Multi-AI Code.exe'
+          $kernel = Join-Path $app 'resources/app.asar.unpacked/bin/aicli/codex/win32-x64/codex.exe'
+          $pty = Join-Path $app 'resources/app.asar/node_modules/node-pty'
+          $probe = (Resolve-Path .cache/release-acceptance/verify-release-tool-events.cjs).Path
+          $bridge = (Resolve-Path .cache/release-acceptance/host-bridge.cjs).Path
+          $catalog = (Resolve-Path third_party/aicli/codex/codex-rs/models-manager/models.json).Path
+          $qa = (Resolve-Path .cache/release-acceptance).Path
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          foreach ($name in @('success-reverified', 'failure-reverified')) {
+            $result = Join-Path $qa $name
+            $arguments = @('"' + $probe + '"', '"' + $kernel + '"', '"' + $result + '"', '"' + $bridge + '"', '"' + $pty + '"', '"' + $catalog + '"')
+            if ($name -eq 'failure-reverified') { $arguments += '--failure-exit' }
+            $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -NoNewWindow -RedirectStandardOutput "$result.stdout.log" -RedirectStandardError "$result.stderr.log"
+            Get-Content "$result.stdout.log"
+            Get-Content "$result.stderr.log"
+            if ($process.ExitCode -ne 0) { throw 'Packaged tool lifecycle probe failed' }
+            $record = Get-Content (Join-Path $result 'acceptance.json') -Raw | ConvertFrom-Json
+            if (-not $record.ok -or -not $record.pidReaped -or -not $record.naturalCtrlCExit -or $record.forcedTermination -or $record.toolEvents.Count -lt 3) {
+              throw 'Actual tool receipt missing or incomplete'
+            }
+          }
+          Remove-Item Env:ELECTRON_RUN_AS_NODE
+          node .cache/release-acceptance/write-release-verification.cjs release win32-x64
+          if ($LASTEXITCODE) { throw 'Verification metadata failed' }
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() }}
+        with:
+          name: verified-windows-${{ inputs.source_commit }}-${{ github.run_id }}
+          path: |
+            release/*.exe
+            release/*.zip
+            release/*.blockmap
+            release/latest.yml
+            release/*-verification.json
+            release/*-SHA256SUMS.txt
+            .cache/release-acceptance/success-reverified/acceptance.json
+            .cache/release-acceptance/failure-reverified/acceptance.json
+            .cache/release-acceptance/*.log
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0

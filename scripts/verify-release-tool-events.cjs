@@ -63,6 +63,10 @@ async function finish(){
  console.log(JSON.stringify({ok:state.ok,error:state.error,exit:state.exit,toolEvents:state.toolEvents.length,
   assistantEvents:state.assistantEvents.length,requests:state.mockRequests,forcedTermination:state.forcedTermination,elapsedMs:state.elapsedMs},null,2))
  process.exitCode=state.ok && !state.forcedTermination ? 0 : 1
+ // This process is the QA fixture, not the Codex kernel. Windows node-pty can
+ // retain fixture handles after the separately asserted kernel exit/reaping.
+ // Flush the receipt/log and end the fixture explicitly; failed checks stay failed.
+ process.stdout.write('',()=>process.exit(process.exitCode))
 }
 ;(async()=>{
  httpServer=http.createServer(async(req,res)=>{

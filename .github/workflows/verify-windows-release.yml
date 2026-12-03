@@ -96,9 +96,14 @@ jobs:
             $result = Join-Path $qa $name
             $arguments = @($probe, $kernel, $result, $bridge, $pty, $catalog) | ForEach-Object { '"' + $_ + '"' }
             if ($name -eq 'failure-reverified') { $arguments += '--failure-exit' }
-            $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -NoNewWindow -RedirectStandardOutput "$result.stdout.log" -RedirectStandardError "$result.stderr.log"
+            $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -NoNewWindow -RedirectStandardOutput "$result.stdout.log" -RedirectStandardError "$result.stderr.log"
+            $completed = $process.WaitForExit(120000)
             Get-Content "$result.stdout.log"
             Get-Content "$result.stderr.log"
+            if (-not $completed) {
+              Stop-Process -Id $process.Id -Force
+              throw 'Owned verification fixture exceeded its 120-second deadline'
+            }
             if ($process.ExitCode -ne 0) { throw 'Packaged tool lifecycle probe failed' }
             $record = Get-Content (Join-Path $result 'acceptance.json') -Raw | ConvertFrom-Json
             if (-not $record.ok -or -not $record.pidReaped -or -not $record.naturalCtrlCExit -or $record.forcedTermination -or $record.toolEvents.Count -lt 3) {

@@ -90,7 +90,7 @@ jobs:
           $env:ELECTRON_RUN_AS_NODE = '1'
           foreach ($name in @('success-reverified', 'failure-reverified')) {
             $result = Join-Path $qa $name
-            $arguments = @('"' + $probe + '"', '"' + $kernel + '"', '"' + $result + '"', '"' + $bridge + '"', '"' + $pty + '"', '"' + $catalog + '"')
+            $arguments = @($probe, $kernel, $result, $bridge, $pty, $catalog) | ForEach-Object { '"' + $_ + '"' }
             if ($name -eq 'failure-reverified') { $arguments += '--failure-exit' }
             $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -NoNewWindow -RedirectStandardOutput "$result.stdout.log" -RedirectStandardError "$result.stderr.log"
             Get-Content "$result.stdout.log"

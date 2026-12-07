@@ -2,7 +2,7 @@ import { promises as fs } from 'fs'
 import { readFileSync } from 'fs'
 import net from 'net'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { delimiter, join, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -319,7 +319,11 @@ describe('registerPtyIpc prompt injection timing', () => {
     expect(env.MULTI_AI_CODE_PROJECT_ID).toBe('project-1')
     expect(env.MULTI_AI_CODE_SESSION_ID).toBe('session-no-plan')
     expect(env.MULTI_AI_CODE_ROOT_DIR).toBeTruthy()
-    expect(pathValue.split(':').some((item) => item.endsWith('/bin'))).toBe(true)
+    // Check the actual project helper directory using the host's path syntax;
+    // splitting ':' breaks Windows drive letters and cannot validate its PATH.
+    // MULTI_AI_CODE_ROOT_DIR is account data, not the repository's helper tree.
+    const helperBin = fileURLToPath(new URL('../../../bin', import.meta.url))
+    expect(pathValue.split(delimiter).some((item) => resolve(item) === helperBin)).toBe(true)
   })
 
   it('resolves Codex launch through the bundled policy, never a host/custom path', async () => {

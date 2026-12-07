@@ -30,7 +30,8 @@ jobs:
     timeout-minutes: 30
     env:
       EXPECTED_SOURCE_COMMIT: ${{ inputs.source_commit }}
-      EXPECTED_CODEX_VERSION: 0.172.0+multi-ai.3d86e43b07
+      # Release-specific acceptance expectations must match the frozen product.
+      EXPECTED_CODEX_VERSION: 0.174.0+multi-ai.2d42293d1d
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,9 +68,9 @@ jobs:
       - name: Validate exact installer and ZIP contents
         shell: pwsh
         run: |
-          $zip = (Get-ChildItem release/MultiAICode-2.2.8-x64.zip).FullName
+          $zip = (Get-ChildItem release/MultiAICode-2.2.9-x64.zip).FullName
           Expand-Archive -LiteralPath $zip -DestinationPath release/win-unpacked -Force
-          $installer = (Get-ChildItem release/MultiAICode-2.2.8-x64.exe).FullName
+          $installer = (Get-ChildItem release/MultiAICode-2.2.9-x64.exe).FullName
           & node_modules/7zip-bin/win/x64/7za.exe x $installer '-o.cache/release-acceptance/installer' -y
           if ($LASTEXITCODE) { throw 'Installer extraction failed' }
           python -c "import pathlib,hashlib; a=pathlib.Path('release/win-unpacked'); b=pathlib.Path('.cache/release-acceptance/installer'); digest=lambda r:{p.relative_to(r):hashlib.sha256(p.read_bytes()).hexdigest() for p in r.rglob('*') if p.is_file()}; x=digest(a); assert x and x==digest(b); print('Installer and ZIP match:',len(x),'files')"
@@ -131,7 +132,7 @@ jobs:
               return value
           release = current()
           root = Path('release')
-          verification = root / 'MultiAICode-2.2.8-win32-x64-verification.json'
+          verification = root / 'MultiAICode-2.2.9-win32-x64-verification.json'
           record = json.loads(verification.read_text(encoding='utf-8'))
           record['verificationWorkflowCommit'] = os.environ['GITHUB_SHA']
           record['toolProbes'] = {}
@@ -141,9 +142,9 @@ jobs:
               record['toolProbes'][name] = {key: probe[key] for key in ['kernelSha256', 'kernelVersion', 'expectedCommandExitCode', 'commandOutputReturnedToModel', 'naturalCtrlCExit', 'pidReaped']}
               record['toolProbes'][name]['toolEventCount'] = len(probe['toolEvents'])
           verification.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
-          names = ['MultiAICode-2.2.8-x64.exe', 'MultiAICode-2.2.8-x64.exe.blockmap',
-              'MultiAICode-2.2.8-x64.zip', 'latest.yml', verification.name,
-              'MultiAICode-2.2.8-win32-x64-SHA256SUMS.txt']
+          names = ['MultiAICode-2.2.9-x64.exe', 'MultiAICode-2.2.9-x64.exe.blockmap',
+              'MultiAICode-2.2.9-x64.zip', 'latest.yml', verification.name,
+              'MultiAICode-2.2.9-win32-x64-SHA256SUMS.txt']
           for name in names:
               file = root / name
               digest = 'sha256:' + hashlib.sha256(file.read_bytes()).hexdigest()

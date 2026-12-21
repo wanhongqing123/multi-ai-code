@@ -77,8 +77,12 @@ MaiChat/android/**/local.properties
 .env.local
 .env.*.local
 
-# Claude Code local state
+# Share only the repository's attribution preferences. Keep local access rules,
+# session data and settings in nested projects private.
 .claude/
+!/.claude/
+/.claude/*
+!/.claude/settings.json
 
 # Codex local project config
 .codex/config.toml

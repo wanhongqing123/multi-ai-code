@@ -1,6 +1,6 @@
-import type { RemoteImMessage } from '../../electron/preload.js'
+import type { RemoteImMessage } from '../../electron/remote-im/types.js'
 
-// 把项目的全部 IM 消息记录汇总成一份 Markdown 文档：
+// 界面与 imcli 共享的纯格式化逻辑。输入是账号级记录，不依赖 DOM 或 Electron 运行时。
 // 顶部统计（总条数/会话数/时间范围），按会话分组（最近活跃在前），组内按时间升序。
 // 消息正文本身多为 Markdown（AICLI 输出），原样嵌入、由渲染层统一渲染。
 

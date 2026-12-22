@@ -1067,7 +1067,7 @@ function AppShell() {
             data-tone="blue"
             onClick={() => setShowRemoteImSummary(true)}
             disabled={!currentProjectId}
-            title="消息汇总：把当前项目的全部 IM 消息记录汇总为 Markdown 展示"
+            title="消息汇总：查看当前账号最近 3,000 条 IM 记录中的所有会话"
             aria-label="消息汇总"
           >
             🗒

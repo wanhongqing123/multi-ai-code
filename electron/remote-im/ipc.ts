@@ -89,6 +89,7 @@ import { createRemoteDiagnosticsService } from './diagnostics.js'
 
 import { readLatestClaudeRemoteImReply } from './claudeTranscript.js'
 import { startRemoteImCliServer } from './imcliServer.js'
+import { saveRemoteImSummaryMarkdown } from './timeCapsule.js'
 import { addAicliStructuredOutputListener, addAicliToolEventListener } from '../aicli/structuredOutputBridge.js'
 import {
   createRemoteImToolForwardingQueue, encodeRemoteImToolFrames, resolveRemoteImToolRoute,
@@ -2791,6 +2792,7 @@ function ensureRemoteImCliServer(): void {
     getConfig: getRemoteImConfig,
     getStatus: getRemoteImStatus,
     listMessages: listRemoteImMessages,
+    listMessagesForSummary: listRemoteImMessagesForSummary,
     withAuthorizedCaller: withAuthorizedRemoteImCliCaller,
     sendPeerMessage: (projectId, text, toUserId) =>
       sendRemoteImPeerMessage(projectId, text, toUserId, 'machine'),
@@ -3076,11 +3078,11 @@ export function registerRemoteImIpc(options: RegisterRemoteImIpcOptions = {}): v
       listRemoteImMessages(projectId, limit ?? 100)
   )
 
-  // 汇总视图：一次取回项目最近的消息全集（独立于普通列表的 500 上限）。
+  // 汇总视图与 imcli 时光胶囊共用账号级查询，独立于普通列表的 500 上限。
   ipcMain.handle(
     'remote-im:list-messages-for-summary',
     (_event, { projectId, limit }: { projectId: string; limit?: number }) =>
-      listRemoteImMessagesForSummary(projectId, limit ?? 3000)
+      listRemoteImMessagesForSummary(projectId, limit)
   )
 
   // 只恢复已入库的失败图片；不用重新投递路由，避免旧消息再次触发 Agent。
@@ -3184,15 +3186,7 @@ export function registerRemoteImIpc(options: RegisterRemoteImIpcOptions = {}): v
     'remote-im:save-summary-markdown',
     async (_event, { projectId, markdown }: { projectId: string; markdown: string }) => {
       try {
-        const dir = join(rootDir(), 'remote-im-summaries')
-        await fs.mkdir(dir, { recursive: true })
-        const now = new Date()
-        const pad = (value: number) => String(value).padStart(2, '0')
-        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now
-          .getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-        const safeProjectId = projectId.replace(/[^\w-]/g, '_')
-        const filePath = join(dir, `messages-summary-${safeProjectId}-${stamp}.md`)
-        await fs.writeFile(filePath, markdown, 'utf8')
+        const filePath = await saveRemoteImSummaryMarkdown(rootDir(), projectId, markdown)
         return { ok: true as const, path: filePath }
       } catch (cause) {
         return {

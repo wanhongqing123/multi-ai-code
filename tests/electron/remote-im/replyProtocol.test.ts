@@ -113,6 +113,7 @@ describe('remote IM reply protocol', () => {
     expect(prompt).toContain('如需把截图或本地图片发回 IM')
     expect(prompt).toContain('imcli send-image <user> <imagePath>')
     expect(prompt).toContain('imcli send-file <user> <filePath>')
+    expect(prompt).toContain('全部好友的时光胶囊时，使用 imcli send-capsule <user>')
     expect(prompt).toContain('imcli send-diff <user>')
     expect(prompt).toContain('正常回复必须使用真实的 Markdown 换行')
     expect(prompt).toContain('不要把 Windows 命令行的转义规则用于回复正文')

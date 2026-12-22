@@ -11,6 +11,8 @@ import type {
   RemoteImStatus
 } from '../../../electron/remote-im/types.js'
 import { startRemoteImCliServer } from '../../../electron/remote-im/imcliServer.js'
+import { loadRemoteImLocalFileForSend } from '../../../electron/remote-im/localFile.js'
+import { buildRemoteImMessageSummaryMarkdown } from '../../../src/remote-im/messageSummary.js'
 
 const execFileAsync = promisify(execFile)
 const imcliWrapperPath = join(process.cwd(), 'bin', 'imcli')
@@ -87,6 +89,8 @@ describe('imcli command', () => {
     expect(stdout).toContain('lines dominated by repeated')
     expect(stdout).toContain('imcli send-image <user> <imagePath>')
     expect(stdout).toContain('imcli send-file <user> <filePath>')
+    expect(stdout).toContain('imcli send-capsule <user>')
+    expect(stdout).toContain('ALL conversations')
     expect(stdout).toContain('imcli send-diff <user>')
     expect(stdout).toContain('imcli send-video <user> <videoPath>')
     expect(stdout).toContain('imcli add-contact <user>')
@@ -638,6 +642,83 @@ describe('imcli command', () => {
 
       expect(stdout).toContain('sent file to agent-b')
       expect(sendPeerFile).toHaveBeenCalledWith('project-1', filePath, 'agent-b')
+    } finally {
+      await bridge.close()
+    }
+  })
+
+  it('queues the same account-wide Markdown as the dialog for one authorized friend', async () => {
+    const rootDir = await createTempDir()
+    const messages = [
+      storedMessage({ content: '第一条 🕰️', fromUserId: 'agent-b' }),
+      storedMessage({ id: 2, projectId: 'other', fromUserId: 'agent-c', content: '另一个会话' }),
+      storedMessage({ id: 3, direction: 'outgoing', fromUserId: null, toUserId: 'agent-b', content: '回复' }),
+      storedMessage({ id: 4, role: 'system', content: 'internal receipt' })
+    ]
+    const listMessagesForSummary = vi.fn(() => messages)
+    const sendPeerFile = vi.fn(async (_project: string, _path: string, peer?: string | null) =>
+      ({ ok: true, toUserId: peer ?? undefined }))
+    const authorizeCaller = vi.fn(() => ({ ok: true as const }))
+    const bridge = await startRemoteImCliServer({
+      rootDir, getConfig: async () => config, getStatus: async () => status,
+      listMessages: () => { throw new Error('ordinary history must not be used') },
+      listMessagesForSummary, sendPeerFile, authorizeCaller,
+      sendPeerMessage: async () => { throw new Error('must send a file') }
+    })
+    try {
+      const { stdout } = await execFileAsync(
+        process.execPath, [imcliPath, 'send-capsule', 'agent-b', '--project', 'project-1'],
+        { env: { ...process.env, MULTI_AI_CODE_IMCLI_URL: bridge.url, MULTI_AI_CODE_IMCLI_TOKEN: bridge.token,
+          MULTI_AI_CODE_SESSION_ID: 'capsule-session' } }
+      )
+      expect(stdout).toContain('queued time capsule for agent-b')
+      expect(authorizeCaller).toHaveBeenCalledWith('project-1', 'capsule-session')
+      expect(listMessagesForSummary).toHaveBeenCalledWith('project-1')
+      expect(sendPeerFile).toHaveBeenCalledTimes(1)
+      const [project, path, recipient] = sendPeerFile.mock.calls[0]
+      expect([project, recipient]).toEqual(['project-1', 'agent-b'])
+      const file = await loadRemoteImLocalFileForSend(path, { maxBytes: 1024 * 1024 })
+      expect(file.mimeType).toBe('text/markdown')
+      expect(file.fileName).toMatch(/\.md$/)
+      const text = Buffer.from(file.fileBytes).toString('utf8')
+      expect(text).toBe(buildRemoteImMessageSummaryMarkdown(messages, { ownerUserId: 'agent-a' }))
+      expect(text).toContain('另一个会话')
+      expect(text).not.toContain('internal receipt')
+    } finally {
+      await bridge.close()
+    }
+  })
+
+  it('rejects ambiguous recipients, unauthorized access and empty capsules without sending', async () => {
+    const rootDir = await createTempDir()
+    const listMessagesForSummary = vi.fn(() => [storedMessage({ role: 'system' })])
+    const sendPeerFile = vi.fn(async () => ({ ok: false, error: 'file rejected' }))
+    const bridge = await startRemoteImCliServer({
+      rootDir, getConfig: async () => config, getStatus: async () => status,
+      listMessages: () => [], listMessagesForSummary, sendPeerFile,
+      authorizeCaller: (_, id) => id === 'allowed' ? { ok: true } : { ok: false, error: 'revoked' },
+      sendPeerMessage: async () => ({ ok: false })
+    })
+    const run = (id: string, ...args: string[]) =>
+      execFileAsync(process.execPath, [imcliPath, 'send-capsule', ...args], {
+        env: {
+          ...process.env,
+          MULTI_AI_CODE_IMCLI_URL: bridge.url,
+          MULTI_AI_CODE_IMCLI_TOKEN: bridge.token,
+          MULTI_AI_CODE_PROJECT_ID: 'project-1',
+          MULTI_AI_CODE_SESSION_ID: id
+        }
+      })
+    try {
+      await expect(run('allowed')).rejects.toThrow('usage:')
+      await expect(run('allowed', 'agent-b', '--peer', 'agent-b')).rejects.toThrow('usage:')
+      await expect(run('revoked', 'agent-b')).rejects.toThrow('revoked')
+      await expect(run('allowed', 'unknown')).rejects.toThrow('已添加的 IM 好友')
+      expect(listMessagesForSummary).not.toHaveBeenCalled()
+      await expect(run('allowed', 'agent-b')).rejects.toThrow('暂无可发送')
+      expect(sendPeerFile).not.toHaveBeenCalled()
+      listMessagesForSummary.mockReturnValue([storedMessage({ content: 'hello' })])
+      await expect(run('allowed', 'agent-b')).rejects.toThrow('file rejected')
     } finally {
       await bridge.close()
     }

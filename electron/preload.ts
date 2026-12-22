@@ -448,8 +448,8 @@ const api = {
       ipcRenderer.invoke('remote-im:retry-file', { projectId, messageId }) as Promise<
         { ok: true } | { ok: false; error: string }
       >,
-    // 消息汇总视图：取回项目最近的消息全集（默认 3000 条，服务端硬顶 5000）。
-    listMessagesForSummary: (projectId: string, limit = 3000) =>
+    // 与 imcli 共用消息库的账号级汇总上限（默认 3000 条，最多 5000 条）。
+    listMessagesForSummary: (projectId: string, limit?: number) =>
       ipcRenderer.invoke('remote-im:list-messages-for-summary', { projectId, limit }) as Promise<
         RemoteImMessage[]
       >,

@@ -16,6 +16,7 @@ Usage:
   imcli send <user> --text-b64 <base64> [--allow-suspicious-text] [--project <projectId>]
   imcli send-image <user> <imagePath> [--project <projectId>]
   imcli send-file <user> <filePath> [--project <projectId>]
+  imcli send-capsule <user> [--project <projectId>]
   imcli send-diff <user> [--working | --commit <ref> | --range <base>..<head>] [path] [--project <projectId>]
   imcli send-video <user> <videoPath> [--project <projectId>]
   imcli forward <user> --message-id <id> [--allow-suspicious-text] [--project <projectId>]
@@ -47,7 +48,7 @@ Command details:
     List configured peer user IDs that the current desktop account can message.
     The output is one user ID per line so AICLI can parse it safely.
     Use one of these user IDs as the <user> argument for send, send-image, send-file,
-    send-video, or forward. Use add-contact to add an account that is not listed.
+    send-capsule, send-video, or forward. Use add-contact to add an account that is not listed.
 
   imcli history
     Print recent IM messages. Use --peer <user> to narrow to one conversation.
@@ -95,6 +96,13 @@ Command details:
     in iOS, Android, or Desktop IM to preview it.
     Any other file type (zip, pdf, txt, logs, binaries, ...) shows a file card that
     the receiver taps to save locally.
+
+  imcli send-capsule <user>
+    Send the Time Capsule (时光胶囊) as one Markdown file to a configured friend.
+    Includes ALL conversations in the current account's latest 3,000 local IM records,
+    excluding system receipts. The recipient and --project do not filter the history.
+    Use only when asked to share this full summary. Attachments are referenced, not uploaded.
+    "queued" means the desktop accepted the file for sending.
 
   imcli send-diff <user> [--working | --commit <ref> | --range <base>..<head>] [path]
     Generate a Diff from the current AICLI session repository and send a responsive
@@ -149,6 +157,7 @@ Examples:
   imcli send phone-user --text-b64 YnVpbGQgcGFzc2Vk --project project-1
   imcli send-image phone-user C:\\temp\\screenshot.png --project project-1
   imcli send-file phone-user ./report.md --project project-1
+  imcli send-capsule phone-user --project project-1
   imcli send-diff phone-user --commit HEAD --project project-1
   imcli send-video phone-user C:\\temp\\screen-record.mp4 --project project-1
   imcli broadcast phone-user,desktop-b --text-b64 cmVhZHk= --project project-1
@@ -321,6 +330,9 @@ async function requestJson(method, path, body) {
   })
   const payload = await response.json()
   if (!payload.ok) {
+    if (response.status === 404 && path === '/send-capsule') {
+      throw new Error('当前桌面端不支持发送时光胶囊，请更新并重启 Multi-AI Code')
+    }
     throw new Error(payload.error || `imcli request failed with HTTP ${response.status}`)
   }
   return payload.value
@@ -423,6 +435,20 @@ async function main(argv) {
     if (!toUserId || !localPath) throw new Error('usage: imcli send-file <user> <filePath>')
     const value = await requestJson('POST', '/send-file', { projectId, toUserId, localPath })
     console.log(`sent file to ${value.toUserId}`)
+    return
+  }
+
+  if (command === 'send-capsule') {
+    // A recipient selects the destination only. Reject extra filters instead of
+    // silently sharing all conversations when the caller expected a narrower export.
+    const recipients = withoutFlagPair(rawArgs, '--project')
+    const toUserId = recipients[0]?.trim()
+    if (recipients.length !== 1 || !toUserId || toUserId.startsWith('-') ||
+        (rawArgs.includes('--project') && !getFlag(rawArgs, '--project')?.trim())) {
+      throw new Error('usage: imcli send-capsule <user> [--project <projectId>]')
+    }
+    const value = await requestJson('POST', '/send-capsule', { projectId, toUserId })
+    console.log(`queued time capsule for ${value.toUserId}`)
     return
   }
 

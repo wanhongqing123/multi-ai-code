@@ -24,6 +24,10 @@ MaiChat iOS、Android 或桌面客户端，以及通过 `imcli` 的 AICLI，均�
 
 > `codex` 支持全部命令；`claude` 仅任务注入 + `/status` + `/diff`。仅白名单联系人可下发，桌面端不执行远程 shell。
 
+在 AICLI 中执行 `imcli send-capsule <好友ID>`，可将右上角的「时光胶囊」作为一份 Markdown 文件发送给指定好友。
+内容包含当前账号最近 3,000 条本地记录中的所有会话，排除系统回执。好友 ID 只指定收件人，
+界面筛选和 `--project` 都不会缩小分享范围。图片和文件沿用汇总中的引用或文件名，不额外上传原件。
+
 ## 快速开始
 
 ```bash

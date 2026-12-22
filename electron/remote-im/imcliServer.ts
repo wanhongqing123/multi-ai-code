@@ -2,6 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
+import { sendRemoteImTimeCapsule } from './timeCapsule.js'
+import { getRemoteImSendConnectionError } from './status.js'
 import type { RemoteImConfig, RemoteImMessage, RemoteImStatus } from './types.js'
 
 export const REMOTE_IM_CLI_BRIDGE_FILE = 'imcli-bridge.json'
@@ -17,6 +19,7 @@ export interface RemoteImCliServerDeps {
   getConfig(projectId: string): Promise<RemoteImConfig>
   getStatus(projectId: string): Promise<RemoteImStatus>
   listMessages(projectId: string, limit?: number): RemoteImMessage[]
+  listMessagesForSummary?(projectId: string): RemoteImMessage[]
   sendPeerMessage(projectId: string, text: string, toUserId?: string | null): Promise<RemoteImCliSendResult>
   sendPeerImage?(
     projectId: string,
@@ -299,6 +302,34 @@ export async function startRemoteImCliServer(
               ? { value: { toUserId: result.toUserId ?? toUserId } }
               : { error: result.error ?? 'failed to send IM file' })
           })
+        })
+        return
+      }
+
+      if (req.method === 'POST' && url.pathname === '/send-capsule') {
+        const body = await readBody(req)
+        const projectId = getProjectId(url, body)
+        await withAuthorizedCaller(deps, req, projectId, async () => {
+          const raw = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+          const toUserId = typeof raw.toUserId === 'string' ? raw.toUserId.trim() : ''
+          if (!toUserId) throw new Error('toUserId is required')
+          if (!deps.listMessagesForSummary || !deps.sendPeerFile) {
+            throw new Error('time capsule sending is not available')
+          }
+          // Avoid persisting a private transcript when the account is already offline.
+          const error = getRemoteImSendConnectionError(await deps.getStatus(projectId))
+          if (error) throw new Error(error)
+          const result = await sendRemoteImTimeCapsule({
+            rootDir: deps.rootDir,
+            projectId,
+            toUserId,
+            config: await deps.getConfig(projectId),
+            listMessagesForSummary: deps.listMessagesForSummary,
+            sendFile: deps.sendPeerFile
+          })
+          json(res, result.ok ? 200 : 400, result.ok
+            ? { ok: true, value: { toUserId } }
+            : { ok: false, error: result.error ?? 'failed to send time capsule' })
         })
         return
       }

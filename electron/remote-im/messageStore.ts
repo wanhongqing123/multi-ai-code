@@ -277,7 +277,7 @@ export function createRemoteImMessageStore(database: RemoteImDatabase) {
     return rows.map(mapRow)
   }
 
-  // 汇总视图用：一次取回项目最近的消息全集（升序）。上限独立于 list() 的 500，
+  // 汇总视图和 imcli 时光胶囊按账号取最近的消息（升序）。上限独立于 list() 的 500，
   // 但仍设 5000 硬顶避免超大历史一次性拖爆 IPC。
   function listRecent(_projectId: string, limit = 3000): RemoteImMessage[] {
     const rows = database

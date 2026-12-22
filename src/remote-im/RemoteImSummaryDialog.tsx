@@ -247,7 +247,7 @@ function RemoteImSummaryDialogContent(props: RemoteImSummaryDialogProps): JSX.El
       observer?.disconnect()
     }
   }, [props.open, summary])
-  // 发送人筛选只控制浏览；时光胶囊始终交付项目内全部好友的消息。
+  // 发送人筛选只控制浏览；时光胶囊交付当前账号最近记录中全部好友的消息。
   const markdown = useMemo(
     () =>
       messages?.some(message => message.role !== 'system')

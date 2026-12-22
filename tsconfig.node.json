@@ -17,5 +17,5 @@
       "@electron/*": ["electron/*"]
     }
   },
-  "include": ["electron/**/*.ts", "electron.vite.config.ts", "tests/electron/**/*.ts"]
+  "include": ["electron/**/*.ts", "electron.vite.config.ts", "tests/electron/**/*.ts", "src/remote-im/messageSummary.ts"]
 }

@@ -33,7 +33,7 @@ import type {
 } from '../../electron/studio/types'
 import logo from '../../build/icon.svg'
 import './studio.css'
-import { WeeklyUsage, ApprovalPicker, ModelPicker } from './ComposerControls'
+import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { MessageRail } from './MessageRail'
 import { Timeline } from './Activity'
@@ -360,8 +360,10 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     setTools((old) => ({ ...old, [id]: { ...old[id], ...delta } }))
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [fold, setFold] = useState<string[]>([])
-  const [contact, setContact] = useState<Contact>()
-  const [message, setMessage] = useState('')
+  const [targets, setTargets] = useState<Record<string, Contact | undefined>>({})
+  const [sending, setSending] = useState<Record<string, boolean>>({})
+  const peerTrigger = useRef<HTMLButtonElement>(null)
+  const editor = useRef<HTMLTextAreaElement>(null)
   const [editing, edit] = useState('')
   const stream = useRef<HTMLDivElement>(null)
   const threads = s.threads
@@ -427,11 +429,35 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     if (stick.current && stream.current) stream.current.scrollTop = stream.current.scrollHeight
   }, [id, t?.items.length, t?.items.at(-1)?.text, t?.prompts.length])
   const currentModel = s.models?.find((m) => (t?.model ? m.id === t.model : m.isDefault))
-  const text = drafts[id] || ''
-  const setText = (v: string) => setDrafts((prev) => ({ ...prev, [id]: v }))
-  const canSend = !!(text.trim() || draft.sketch)
+  // A peer draft belongs to both endpoints. Never redirect an unsent message
+  // to the local model if a remote contact goes offline or a session changes.
+  const contacts = s.contacts.filter((c) => c.device !== s.device || c.id !== id)
+  const target = targets[id]
+  const matches = (c: Contact) => c.device === target?.device && c.id === target?.id
+  const contact = contacts.find(matches)
+  const recipient = contact ?? target
+  const draftKey = target ? JSON.stringify([id, target.device, target.id]) : id
+  const text = drafts[draftKey] || ''
+  const setText = (v: string) => setDrafts((prev) => ({ ...prev, [draftKey]: v }))
+  const choosePeer = (peer?: Contact) => {
+    setTargets((prev) => ({ ...prev, [id]: peer }))
+    editor.current?.focus()
+  }
+  const canSend = target ? !!contact && !!text.trim() : !!(text.trim() || draft.sketch)
+  const canStop = !!t && !target && active(t) && !canSend
   async function send() {
-    if (!canSend || s.codex !== 'ready') return
+    if (!canSend || s.codex !== 'ready' || sending[id]) return
+    if (target) {
+      if (!contact) return
+      setSending((prev) => ({ ...prev, [id]: true }))
+      stick.current = true
+      if (await run({ type: 'send', contact, text, id })) {
+        setText('')
+        setTargets((prev) => ({ ...prev, [id]: undefined }))
+      }
+      setSending((prev) => ({ ...prev, [id]: false }))
+      return
+    }
     const extras =
       draft.plan || draft.selection || draft.sketch
         ? {
@@ -488,9 +514,9 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   }
   const chats = t?.items.filter((x) => x.kind === 'peer' || (x.kind === 'user' && x.title)) || []
   const peers = () => {
-    setContact(undefined)
-    setMessage('')
-    show('peers')
+    // All three entry points share the composer's anchored picker.
+    peerTrigger.current?.focus()
+    peerTrigger.current?.click()
   }
   return (
     <>
@@ -706,10 +732,30 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   </div>
                 )}
                 <div className="composer">
-                  <DraftBar thread={t} draft={draft} change={change} />
+                  {recipient ? (
+                    <div className="draft-badges row">
+                      <button
+                        className="peer-target"
+                        title="取消协作对象"
+                        disabled={sending[id]}
+                        onClick={() => choosePeer()}
+                      >
+                        <Avatar id={recipient.id} />
+                        <strong className="cut">@{recipient.name}</strong>
+                        <small className="cut">
+                          {!contact ? '不可用' : recipient.device === s.device ? '本机' : recipient.device}
+                        </small>
+                        <XIcon size={13} />
+                      </button>
+                    </div>
+                  ) : (
+                    <DraftBar thread={t} draft={draft} change={change} />
+                  )}
                   <textarea
+                    ref={editor}
+                    readOnly={sending[id]}
                     value={text}
-                    placeholder={active(t) ? '追加消息…' : '输入消息…'}
+                    placeholder={target ? '发送协作任务…' : active(t) ? '追加消息…' : '输入消息…'}
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.shiftKey) {
@@ -719,25 +765,65 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     }}
                   />
                   <div className="toolbar row">
-                    <AddMenu thread={t} draft={draft} run={run} change={change} reference={addFile} />
-                    <button title="联系其他会话" onClick={peers}>
-                      <MentionIcon />
-                    </button>
-                    <ApprovalPicker id={id} mode={s.approvals?.[id]} run={run} disabled={active(t)} />
-                    <ModelPicker
-                      models={s.models}
-                      model={currentModel}
-                      thread={t}
-                      disabled={active(t)}
-                      run={run}
-                    />
-                    <button
-                      className="primary round"
-                      title={active(t) && !canSend ? '停止' : '发送'}
-                      disabled={s.codex !== 'ready' || (!canSend && !active(t))}
-                      onClick={() => (active(t) && !canSend ? run({ type: 'stop', id }) : send())}
+                    {/* Peer messages are text-only. Leave the local tool draft intact. */}
+                    {target ? (
+                      <button disabled title="协作消息仅支持文字" aria-label="添加">
+                        <PlusIcon size={18} />
+                      </button>
+                    ) : (
+                      <AddMenu thread={t} draft={draft} run={run} change={change} reference={addFile} />
+                    )}
+                    <Popup
+                      className="peer-picker"
+                      title="联系其他会话"
+                      triggerRef={peerTrigger}
+                      button={<MentionIcon />}
+                      disabled={sending[id]}
                     >
-                      {active(t) && !canSend ? <span className="stop" /> : <ArrowUpIcon />}
+                      {(dismiss) => (
+                        <>
+                          <div className="picker-label">会话协作</div>
+                          {contacts.map((c) => (
+                            <button
+                              className="session"
+                              key={JSON.stringify([c.device, c.id])}
+                              aria-pressed={matches(c)}
+                              onClick={() => {
+                                dismiss()
+                                choosePeer(c)
+                              }}
+                            >
+                              <Avatar id={c.id} />
+                              <span className="cut">{c.name}</span>
+                              {matches(c) && <CheckIcon size={14} />}
+                              <small className="push cut">
+                                {c.device === s.device ? '本机' : c.device}
+                              </small>
+                            </button>
+                          ))}
+                          {!contacts.length && <div className="empty-plugin">暂无其他会话</div>}
+                        </>
+                      )}
+                    </Popup>
+                    {!target && (
+                      <>
+                        <ApprovalPicker id={id} mode={s.approvals?.[id]} run={run} disabled={active(t)} />
+                        <ModelPicker
+                          models={s.models}
+                          model={currentModel}
+                          thread={t}
+                          disabled={active(t)}
+                          run={run}
+                        />
+                      </>
+                    )}
+                    <button
+                      className={target ? 'primary round peer-send' : 'primary round'}
+                      title={canStop ? '停止' : '发送'}
+                      disabled={s.codex !== 'ready' || sending[id] || (!canSend && !canStop)}
+                      onClick={() => (canStop ? run({ type: 'stop', id }) : send())}
+                    >
+                      {canStop ? <span className="stop" /> : <ArrowUpIcon />}
                     </button>
                   </div>
                 </div>
@@ -875,42 +961,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           <button className="outline" onClick={() => run({ type: 'logout' })}>
             返回登录页
           </button>
-        </Modal>
-      )}
-      {modal === 'peers' && (
-        <Modal title="会话协作" close={close}>
-          {contact ? (
-            <>
-              <p>{contact.name}</p>
-              <textarea
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="发送协作任务…"
-              />
-              <button
-                className="primary"
-                disabled={!message.trim()}
-                onClick={async () => {
-                  if (await run({ type: 'send', contact, text: message, id })) close()
-                }}
-              >
-                发送
-              </button>
-            </>
-          ) : (
-            <>
-              {s.contacts
-                .filter((c) => c.device !== s.device || c.id !== id)
-                .map((c) => (
-                  <button className="session" key={c.device + c.id} onClick={() => setContact(c)}>
-                    <Avatar id={c.id} />
-                    {c.name}
-                    <small>{c.device === s.device ? '本机' : c.device}</small>
-                  </button>
-                ))}
-              {s.contacts.length < 2 && <p>暂无其他会话</p>}
-            </>
-          )}
         </Modal>
       )}
     </>

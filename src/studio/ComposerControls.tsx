@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -38,6 +38,7 @@ export function Popup({
   title,
   disabled = false,
   openOnHover = false,
+  triggerRef,
   onOpen,
   className = ''
 }: {
@@ -47,6 +48,7 @@ export function Popup({
   title: string
   disabled?: boolean
   openOnHover?: boolean
+  triggerRef?: Ref<HTMLButtonElement>
   onOpen?: () => void
   className?: string
 }) {
@@ -97,6 +99,7 @@ export function Popup({
       }}
     >
       <button
+        ref={triggerRef}
         aria-expanded={!!open}
         aria-haspopup="dialog"
         title={openOnHover ? undefined : title}

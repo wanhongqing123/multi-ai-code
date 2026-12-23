@@ -1267,15 +1267,17 @@ article .patch pre span {
   }
 }
 
-/* Anchor the add menu to the full composer width even when the right panel
+/* Anchor both add and collaboration menus to the full composer width even when the right panel
    is open. The menu scrolls independently of the conversation. */
 .composer {
   position: relative;
 }
-.add-picker {
+.add-picker,
+.peer-picker {
   position: static;
 }
-.add-picker .popover.left {
+.add-picker .popover.left,
+.peer-picker .popover.left {
   left: 0;
   right: 0;
   bottom: calc(100% + 6px);
@@ -1283,7 +1285,8 @@ article .patch pre span {
   max-height: min(440px, 54vh);
   padding: 8px;
 }
-.toolbar .add-picker .popover button {
+.toolbar .add-picker .popover button,
+.toolbar .peer-picker .popover button {
   width: 100%;
   text-align: left;
   gap: 10px;
@@ -1296,6 +1299,7 @@ article .patch pre span {
   margin: 0;
   color: #8993a1;
 }
+.peer-picker .picker-label,
 .add-picker .picker-label,
 .empty-plugin {
   font-size: 13px;
@@ -1314,8 +1318,9 @@ article .patch pre span {
   flex-wrap: wrap;
   margin: 0 0 7px;
 }
-.draft-badges button,
-.draft-badges span,
+/* Nested avatars keep their own size and color inside recipient chips. */
+.draft-badges > button,
+.draft-badges > span,
 .sent-tools {
   color: #2164cd;
   background: #edf4ff;
@@ -1323,6 +1328,23 @@ article .patch pre span {
   font-size: 12px;
   border-radius: 7px;
   max-width: 100%;
+}
+/* Leave the same space for the send button in text-only collaboration mode. */
+.toolbar .peer-send {
+  margin-left: auto;
+}
+.peer-picker small {
+  margin-top: 0;
+  max-width: 40%;
+}
+.peer-target .bot {
+  width: 18px;
+  height: 18px;
+}
+.peer-target small {
+  margin: 0;
+  max-width: 40%;
+  color: #50668c;
 }
 .draft-badges .recording {
   color: #bb3743;

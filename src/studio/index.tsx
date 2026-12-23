@@ -36,6 +36,7 @@ import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { MessageRail } from './MessageRail'
+import { Schedules, ScheduleCard } from './Schedules'
 import { Timeline } from './Activity'
 import { LoginPage, CodexLogin } from './Login'
 
@@ -291,7 +292,7 @@ function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run
             拒绝
           </button>
           <button className="approve-once" onClick={() => reply(true)}>
-            允许一次
+            {p.approval.confirmLabel || '允许一次'}
           </button>
         </div>
       </section>
@@ -364,6 +365,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const peerTrigger = useRef<HTMLButtonElement>(null)
   const editor = useRef<HTMLTextAreaElement>(null)
   const [editing, edit] = useState('')
+  const [schedule, selectSchedule] = useState<string>()
   const stream = useRef<HTMLDivElement>(null)
   const threads = s.threads
   const ownerName = s.ownerProfile?.nickname || s.account || '本地工作区'
@@ -386,6 +388,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const projects = Array.from(new Set(threads.map((x) => x.cwd)))
   const count = threads.filter(pending).length
   const open = (next: string) => {
+    selectSchedule(undefined)
     select(next)
     show('')
   }
@@ -741,7 +744,21 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     {/* The collaboration panel shows senders separately from the message bubbles. */}
                     <Timeline
                       items={t.items}
-                      render={(item) => <Transcript key={item.id} item={item} thread={id} />}
+                      render={(item) =>
+                        item.kind === 'schedule' ? (
+                          <ScheduleCard
+                            key={item.id}
+                            item={item}
+                            task={t.schedules?.find((x) => x.id === item.scheduleId)}
+                            open={() => {
+                              rail(true)
+                              selectSchedule(item.scheduleId)
+                            }}
+                          />
+                        ) : (
+                          <Transcript key={item.id} item={item} thread={id} />
+                        )
+                      }
                     />
                     {t.prompts
                       .filter((p) => !p.approval)
@@ -868,6 +885,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     <PanelIcon right />
                   </button>
                 </div>
+                <Schedules thread={t} selected={schedule} select={selectSchedule} run={run} />
                 {!!t.plan?.length && (
                   <section>
                     <h3 className="row">

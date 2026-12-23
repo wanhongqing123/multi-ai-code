@@ -3,11 +3,18 @@ import { basename } from 'node:path'
 import type { Identity } from './auth'
 import type { Json, Respond, Server } from './codex'
 import { listAdditions, prepareExtras, type NativeEntry } from './additions'
+import { prepareSchedule, describeSchedule } from './schedules'
+import { nextOccurrence, scheduleLabel } from './scheduleTime'
+import type { Schedule, ScheduleRequest } from './types'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, Extras } from './types'
 
+// Item identity stays stable while commands stream and receipts change.
+export type Writes = ReadonlyMap<Item, { sessionId: string; png?: string }>
 type Job = {
+  scheduleId?: string
+  scheduledFor?: number
   additions?: ReturnType<typeof prepareExtras>
   id: string
   text: string
@@ -63,13 +70,15 @@ export class Studio {
   private starting = new Set<string>()
   private closed = false
   private scheduled?: NodeJS.Timeout
+  private alarm?: NodeJS.Timeout
   private server?: Server
+  private writes = new Map<Item, { sessionId: string; png?: string }>()
   constructor(
     readonly self: Identity,
     readonly data: State,
-    private save: (s: State) => void,
+    private save: (s: State, writes: Writes) => void,
     private notify: () => void,
-    private saveSketch?: (id: string, png: string) => void
+    private canSchedule: () => boolean = () => true
   ) {
     this.box = new Mailbox(
       self,
@@ -80,7 +89,8 @@ export class Studio {
         const t = this.thread(p.to.session)
         this.enqueue(t, { id: randomUUID(), text: p.text, origin: p })
       },
-      notify
+      notify,
+      (t, item) => this.track(t, item)
     )
     // Crash recovery is deliberately at-most-once for a submitted turn. Never
     // replay shell side effects when the final receipt could have been lost.
@@ -91,17 +101,23 @@ export class Studio {
   }
   attach(server: Server) {
     this.server = server
+    clearInterval(this.alarm)
+    this.alarm = setInterval(() => this.tick(), 15000)
+    this.alarm.unref()
+    this.tick()
     for (const t of this.data.threads) void this.pump(t)
   }
   close() {
     this.closed = true
+    clearInterval(this.alarm)
     clearTimeout(this.scheduled)
     this.box.close()
     this.server?.close()
     this.callbacks.clear()
-    this.save(this.data)
+    this.commit()
   }
   disconnect(reason: string) {
+    clearInterval(this.alarm)
     if (this.closed) return
     this.server = undefined
     this.loaded.clear()
@@ -109,11 +125,25 @@ export class Studio {
     this.approvals.clear()
     for (const t of this.data.threads) if (this.data.active[t.id]) this.finish(t, 'interrupted', reason)
   }
+  // Append-only transcript. Changes to existing items are upserts and retain
+  // the first timestamp. Clear the write set only after SQLite commits.
+  private track(t: Thread, item: Item, png?: string) {
+    item.timestamp ??= Date.now()
+    if (!this.writes.has(item)) this.writes.set(item, { sessionId: t.id, png })
+  }
+  private append(t: Thread, item: Item, png?: string) {
+    t.items.push(item)
+    this.track(t, item, png)
+  }
+  private commit() {
+    this.save(this.data, this.writes)
+    this.writes.clear()
+  }
   private persist() {
     if (this.closed) return
     clearTimeout(this.scheduled)
     this.scheduled = undefined
-    this.save(this.data)
+    this.commit()
     this.notify()
   }
   private changed() {
@@ -146,18 +176,83 @@ export class Studio {
     this.box.catalogChanged()
     return id
   }
+  // Advance the cursor and persist the queued input in the same transaction.
+  // A sleeping or offline app catches up once, never once per missed day.
+  tick(now = Date.now()) {
+    if (this.closed || !this.server || !this.canSchedule()) return
+    for (const t of this.data.threads)
+      for (const task of t.schedules ?? []) {
+        if (task.nextRun == null || task.nextRun > now) continue
+        const due = task.nextRun
+        task.nextRun = nextOccurrence(task, now)
+        if (this.hasScheduledJob(t, task.id)) this.persist()
+        else this.queueSchedule(t, task, due)
+      }
+  }
+  private hasScheduledJob(t: Thread, key: string) {
+    return (
+      this.data.active[t.id]?.scheduleId === key || this.data.queues[t.id].some((j) => j.scheduleId === key)
+    )
+  }
+  private queueSchedule(t: Thread, task: Schedule, due?: number) {
+    if (this.hasScheduledJob(t, task.id)) throw Error('该任务正在运行或等待执行')
+    task.lastStatus = 'queued'
+    this.enqueue(t, { id: randomUUID(), text: task.prompt, scheduleId: task.id, scheduledFor: due })
+  }
+  schedule(t: Thread, request: ScheduleRequest, source: 'local' | 'codex' = 'local') {
+    if (this.closed || !this.server || !this.canSchedule()) throw Error('请先连接 Codex')
+    const task = prepareSchedule(t, request, Date.now())
+    const tasks = (t.schedules ??= [])
+    if (request.operation === 'run') {
+      this.queueSchedule(t, task)
+      return task
+    }
+    const index = tasks.findIndex((x) => x.id === task.id)
+    if (index >= 0) {
+      // Never replace the instructions underneath a pending or active run.
+      if (this.hasScheduledJob(t, task.id)) throw Error('请等待该任务执行结束')
+      if (request.operation === 'delete') tasks.splice(index, 1)
+      else tasks[index] = task
+    } else {
+      tasks.push(task)
+      this.append(t, {
+        kind: 'schedule',
+        source,
+        id: randomUUID(),
+        scheduleId: task.id,
+        title: task.name,
+        text: scheduleLabel(task),
+        timestamp: Date.now()
+      })
+    }
+    this.persist()
+    return task
+  }
   private enqueue(t: Thread, job: Job) {
     this.data.queues[t.id].push(job)
     const from = job.origin?.from
-    t.items.push({
-      kind: 'user',
-      id: job.id,
-      text: job.text,
-      title: from ? this.box.label(from) : undefined,
-      labels: job.additions?.labels,
-      sketch: job.additions?.parts.some((p) => p.type === 'image'),
-      status: '排队中'
-    })
+    const image = job.additions?.parts.find((p) => p.type === 'image')
+    this.append(
+      t,
+      {
+        kind: 'user',
+        timestamp: Date.now(),
+        jobId: job.id,
+        source: from ? (same(from, phone) ? 'im' : 'peer') : job.scheduleId ? 'schedule' : 'local',
+        scheduleId: job.scheduleId,
+        scheduledFor: job.scheduledFor,
+        link: from ? { ...from, direction: 'in', packetId: job.origin!.id } : undefined,
+        id: job.id,
+        text: job.text,
+        title: from ? this.box.label(from) : undefined,
+        labels: job.scheduleId
+          ? ['定时任务 · ' + t.schedules?.find((x) => x.id === job.scheduleId)?.name]
+          : job.additions?.labels,
+        sketch: !!image,
+        status: '排队中'
+      },
+      image?.url
+    )
     this.persist()
     void this.pump(t)
   }
@@ -179,7 +274,6 @@ export class Studio {
     // Retain the validated PNG once per local message, including turn/steer.
     // Never broadcast image bytes with every streaming workspace snapshot.
     const id = randomUUID()
-    if (extras?.sketch) this.saveSketch?.(id, extras.sketch)
     const active = this.data.active[t.id]
     // Local input may steer its own turn. IM inputs each get a separate job:
     // merging senders into one turn would lose reply attribution.
@@ -187,6 +281,7 @@ export class Studio {
       additions?.plan ||
       !active?.turn ||
       active.origin ||
+      active.scheduleId ||
       t.prompts.length ||
       this.data.queues[t.id].length
     ) {
@@ -199,9 +294,12 @@ export class Studio {
       sketch: !!extras?.sketch,
       labels: additions?.labels,
       kind: 'user',
+      source: 'local',
+      jobId: active.id,
+      turnId: active.turn,
       status: '提交中'
     }
-    t.items.push(item)
+    this.append(t, item, extras?.sketch)
     this.persist()
     try {
       await this.server.call('turn/steer', {
@@ -215,6 +313,7 @@ export class Studio {
       item.status = '未确认'
       throw e
     } finally {
+      this.track(t, item)
       this.persist()
     }
   }
@@ -292,6 +391,11 @@ export class Studio {
     const job = q.shift()!
     this.data.active[t.id] = job
     t.status = 'starting'
+    const schedule = t.schedules?.find((task) => task.id === job.scheduleId)
+    if (schedule) {
+      schedule.lastRun = Date.now()
+      schedule.lastStatus = 'running'
+    }
     t.plan = []
     t.task = job.text.slice(0, 100) || '草图'
     t.updated = Date.now()
@@ -306,7 +410,7 @@ export class Studio {
           : job.text
       // The upstream turn API retains overrides. Explicitly restore all three
       // settings for IM/collaboration jobs and for a return to the default.
-      const mode = job.origin ? 'ask' : (this.approvals.get(t.id) ?? 'ask')
+      const mode = job.origin || job.scheduleId ? 'ask' : (this.approvals.get(t.id) ?? 'ask')
       // Explicitly end Plan on the next ordinary request. Otherwise the
       // upstream session would inherit the prior collaboration mode.
       const planning = !!job.additions?.plan
@@ -324,7 +428,8 @@ export class Studio {
       }
       // Use a turn-only tier. Local acceleration must not become a sticky
       // thread override for incoming IM messages or independent goal turns.
-      const fast = !job.origin && t.fast && this.models.some((m) => m.id === t.model && m.fastSpeed)
+      const fast =
+        !job.origin && !job.scheduleId && t.fast && this.models.some((m) => m.id === t.model && m.fastSpeed)
       const result = await s.call('turn/start', {
         serviceTierForTurn: fast ? 'priority' : undefined,
         collaborationMode,
@@ -341,7 +446,11 @@ export class Studio {
       job.turn = result.turn.id
       if (!t.prompts.length) t.status = 'running'
       const item = t.items.find((x) => x.id === job.id)
-      if (item) item.status = ''
+      if (item) {
+        item.status = ''
+        item.turnId = job.turn
+        this.track(t, item)
+      }
       this.persist()
     } catch (e) {
       if (this.data.active[t.id] === job && !this.closed) this.finish(t, 'failed', errorMessage(e))
@@ -357,10 +466,16 @@ export class Studio {
     for (const p of t.prompts) this.callbacks.delete(p.id)
     t.prompts = []
     t.status = status
+    const schedule = t.schedules?.find((task) => task.id === job.scheduleId)
+    if (schedule) schedule.lastStatus = status
     t.updated = Date.now()
     const item = t.items.find((x) => x.id === job.id)
-    if (item) item.status = ''
-    if (reason) t.items.push(note(reason))
+    if (item) {
+      item.status = ''
+      item.turnId = job.turn
+      this.track(t, item)
+    }
+    if (reason) this.append(t, { ...note(reason), source: 'system', jobId: job.id, turnId: job.turn })
     if (job.origin)
       this.box.finish(
         job.origin,
@@ -397,6 +512,9 @@ export class Studio {
         this.persist()
         break
       }
+      case 'schedule':
+        this.schedule(t, action.request)
+        break
       case 'goal':
         await this.goal(t, action.objective)
         break
@@ -434,14 +552,55 @@ export class Studio {
     if (this.data.active[t.id])
       t.status = t.prompts.length ? (t.prompts[0].questions ? 'question' : 'approval') : 'running'
   }
-  private async tool(t: Thread, job: Job, p: Json, reply: Respond) {
+  private addPrompt(t: Thread, job: Job, prompt: Prompt, reply: Respond) {
+    this.box.progress(job.origin, { state: prompt.questions ? 'question' : 'approval', turnId: job.turn })
+    this.callbacks.set(prompt.id, { reply, prompt, thread: t })
+    t.prompts.push(prompt)
+    t.status = t.prompts[0].questions ? 'question' : 'approval'
+    this.persist()
+  }
+  private async tool(t: Thread, job: Job, p: Json, reply: Respond, requestId?: string | number) {
     const result = (value: unknown, success = true) =>
       reply({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] })
     try {
       if (p.tool === 'studio_session_list') return result(this.box.contacts().filter((c) => c.id !== t.id))
       if (p.tool === 'studio_session_inbox')
         return result(t.items.filter((x) => x.kind === 'peer').slice(-20))
-      if (p.tool !== 'studio_session_send' || (job.origin && !same(job.origin.from, phone)))
+      if (p.tool === 'studio_schedule') {
+        // Schedules are scoped to the invoking session. A delegated or
+        // unattended run cannot grant itself a persistent background task.
+        if (job.scheduleId || (job.origin && !same(job.origin.from, phone)))
+          throw Error('协作和定时任务不可管理定时任务')
+        const request = p.arguments
+        if (request?.operation === 'list') return result(t.schedules ?? [])
+        const proposed = prepareSchedule(t, request, Date.now())
+        const prior = t.schedules?.find((x) => x.id === proposed.id)
+        const description = describeSchedule(request.operation, proposed)
+        const id = JSON.stringify([t.id, requestId])
+        const prompt: Prompt = {
+          id,
+          label: description.label,
+          approval: { reason: description.reason, confirmLabel: description.confirmLabel }
+        }
+        const decide: Respond = (value) => {
+          if ((value as Json)?.decision !== 'accept') return result('用户已拒绝', false)
+          try {
+            if (this.data.active[t.id] !== job || (prior && !t.schedules?.includes(prior)))
+              throw Error('请求已过期')
+            const task = this.schedule(t, request, 'codex')
+            result({ operation: request.operation, ...task, display: scheduleLabel(task) })
+          } catch (e) {
+            result(errorMessage(e), false)
+          }
+        }
+        this.addPrompt(t, job, prompt, decide)
+        return
+      }
+      if (
+        p.tool !== 'studio_session_send' ||
+        job.scheduleId ||
+        (job.origin && !same(job.origin.from, phone))
+      )
         throw Error('不允许自动转发协作任务')
       const a = p.arguments
       if (!checkText(a?.text)) throw Error('消息为空或过长')
@@ -478,6 +637,11 @@ export class Studio {
     }
     if (method === 'turn/started' && !job.turn) {
       job.turn = p.turn?.id
+      const input = t.items.find((x) => x.id === job.id)
+      if (input) {
+        input.turnId = job.turn
+        this.track(t, input)
+      }
       this.box.progress(job.origin, { state: 'running', turnId: job.turn })
     }
     if (method === 'serverRequest/resolved') {
@@ -492,7 +656,7 @@ export class Studio {
     }
     if (reply) {
       if (method === 'item/tool/call') {
-        void this.tool(t, job, p, reply)
+        void this.tool(t, job, p, reply, requestId)
         return
       }
       const id = JSON.stringify([t.id, requestId])
@@ -527,11 +691,7 @@ export class Studio {
         reply(null, true)
         return
       }
-      this.box.progress(job.origin, { state: prompt.questions ? 'question' : 'approval', turnId })
-      this.callbacks.set(id, { reply, prompt, thread: t })
-      t.prompts.push(prompt)
-      t.status = t.prompts[0].questions ? 'question' : 'approval'
-      this.persist()
+      this.addPrompt(t, job, prompt, reply)
       return
     }
     if (method === 'turn/completed') {
@@ -542,7 +702,10 @@ export class Studio {
         const first = t.items.find(
           (x) => (x.kind === 'command' || x.kind === 'tool') && x.id.startsWith(job.id + '/')
         )
-        if (first) first.turnDurationMs = duration
+        if (first) {
+          first.turnDurationMs = duration
+          this.track(t, first)
+        }
       }
       const status =
         p.turn.status === 'completed'
@@ -587,7 +750,8 @@ export class Studio {
         // Completed commentary is visible locally. Only a terminal answer
         // (or an older provider's unphased answer) supplies the IM result.
         if (raw.phase == null || raw.phase === 'final_answer') job.answer = raw.text
-        next = { id: uid, kind: 'assistant', text: limit(raw.text), status }
+        // Chat history keeps the whole message. Only tool previews are capped.
+        next = { id: uid, kind: 'assistant', text: raw.text, phase: raw.phase ?? undefined, status }
       } else if (raw.type === 'commandExecution') {
         next = {
           id: uid,
@@ -639,9 +803,15 @@ export class Studio {
           status: next.status
         })
       }
-      if (prior) Object.assign(prior, next)
-      else t.items.push(next)
-      this.changed()
+      next.source = 'codex'
+      next.jobId = job.id
+      next.turnId = job.turn
+      next.scheduleId = job.scheduleId
+      if (prior) this.track(t, Object.assign(prior, next))
+      else this.append(t, next)
+      // A completed message is durable even if the process stops before turn/completed.
+      if (method === 'item/completed') this.persist()
+      else this.changed()
     }
   }
 }

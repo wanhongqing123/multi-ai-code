@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import type { Identity } from './auth'
-import type { Contact, Thread } from './types'
+import type { Contact, Thread, Item } from './types'
 import {
   same,
   phone,
@@ -39,7 +40,8 @@ export class Mailbox {
     private threads: Thread[],
     private persist: () => void,
     private dispatch: (p: Packet) => void,
-    private notify: () => void
+    private notify: () => void,
+    private track: (t: Thread, item: Item) => void
   ) {}
   get connected() {
     return this.online && !this.closed && !!this.transport
@@ -106,13 +108,19 @@ export class Mailbox {
     const p = frame(this.addr(source.id), target, 'input', text)
     encode(p)
     this.state.outgoing[p.id] = p
-    source.items.push({
+    // Store endpoint IDs separately from mutable, localized display names.
+    const outgoing: Item = {
       id: p.id,
+      source: 'peer',
+      timestamp: Date.now(),
+      link: { ...target, direction: 'out', packetId: p.id },
       kind: 'peer',
       title: '发往 ' + this.label(target),
       text,
       status: '排队中'
-    })
+    }
+    source.items.push(outgoing)
+    this.track(source, outgoing)
     this.deliver(p)
     return { messageId: p.id, status: 'queued' }
   }
@@ -172,9 +180,22 @@ export class Mailbox {
       if (!same(sent.to, p.from) || !same(sent.from, p.to)) return
       const item = target.items.find((i) => i.id === sent.id)
       if (item) item.status = p.kind === 'receipt' ? '已接收' : p.kind === 'result' ? '已完成' : '失败'
+      if (item) this.track(target, item)
       if (p.kind !== 'receipt') {
         delete this.state.outgoing[sent.id]
-        target.items.push({ kind: 'peer', id: p.id, title: this.label(p.from), text: p.text })
+        // A peer's wire ID is scoped to its sender. It must not collide with
+        // another peer's row or replace a local input in the same session.
+        const incoming: Item = {
+          kind: 'peer',
+          id: randomUUID(),
+          title: this.label(p.from),
+          text: p.text,
+          timestamp: Date.now(),
+          source: 'peer',
+          link: { ...p.from, direction: 'in', packetId: p.id, replyTo: p.replyTo }
+        }
+        target.items.push(incoming)
+        this.track(target, incoming)
       }
       this.persist()
     }

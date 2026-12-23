@@ -129,5 +129,38 @@ export const tools = [
     name: 'studio_session_inbox',
     description: 'Read collaboration replies for this session only.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    type: 'function',
+    name: 'studio_schedule',
+    description:
+      'List or manage recurring local tasks for this session. Use when the user requests a schedule. ' +
+      'Changes require user confirmation. Never claim success before confirmation. ' +
+      'Use operation=list first to find existing tasks. For create/update include name, prompt, days, time and ' +
+      'timeZone. Use scheduleId for existing tasks. Daily means days [1,2,3,4,5,6,7].',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['operation'],
+      properties: {
+        operation: {
+          type: 'string',
+          enum: ['list', 'create', 'update', 'pause', 'resume', 'delete', 'run']
+        },
+        scheduleId: { type: 'string' },
+        name: { type: 'string' },
+        prompt: {
+          type: 'string',
+          description: 'The task instruction to repeat, not a request to schedule another task.'
+        },
+        days: {
+          type: 'array',
+          items: { type: 'integer', minimum: 1, maximum: 7 },
+          description: 'Monday=1 through Sunday=7'
+        },
+        time: { type: 'string', description: 'Local 24 hour HH:mm' },
+        timeZone: { type: 'string', description: 'IANA time zone, omit to use the device time zone' }
+      }
+    }
   }
 ]

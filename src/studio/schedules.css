@@ -1,0 +1,107 @@
+/* Keep the schedule list compact in the narrow workspace rail. */
+.schedule-card {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 12px 14px;
+  margin: 14px 0;
+  line-height: 1.5;
+  gap: 12px;
+}
+.schedule-card > svg {
+  color: #697382;
+}
+.schedule-card b {
+  font-size: 14px;
+  font-weight: 550;
+}
+.schedule-card button {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  padding: 4px 9px;
+  flex: none;
+}
+.schedule-row {
+  width: 100%;
+  font-size: 13px;
+  padding: 7px 4px;
+  gap: 6px;
+  text-align: left;
+}
+.schedule-row small {
+  margin-top: 0;
+  max-width: 50%;
+  white-space: normal;
+  text-align: right;
+  flex-shrink: 0;
+}
+.schedule-row[aria-expanded='true'] {
+  background: #edf3ff;
+  color: #185ccf;
+}
+.schedule-editor {
+  background: white;
+  font-size: 13px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-top: 8px;
+}
+.schedule-editor label {
+  margin: 6px 0;
+  font-size: 12px;
+}
+.schedule-editor input,
+.schedule-editor textarea {
+  background: #f6f7fa;
+  font-size: 13px;
+  margin: 3px 0 2px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  outline-color: var(--blue);
+}
+.schedule-editor textarea {
+  height: 80px;
+}
+.schedule-editor small {
+  line-height: 1.55;
+  color: #616d7c;
+}
+.schedule-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.schedule-days button,
+.schedule-controls button,
+.schedule-editor .push {
+  padding: 4px 2px;
+  justify-content: center;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.schedule-days button[aria-pressed='true'] {
+  color: #1253bb;
+  background: #e3efff;
+}
+.schedule-editor .primary,
+.schedule-controls {
+  width: 100%;
+  margin-top: 10px;
+}
+.schedule-controls {
+  display: flex;
+  gap: 3px;
+  justify-content: space-between;
+}
+.schedule-controls button {
+  background: #f3f5f8;
+  padding: 5px;
+}
+.schedule-controls button:hover {
+  background: #e4eaf1;
+}
+.schedule-controls .remove {
+  color: #b32234;
+}

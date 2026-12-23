@@ -24,6 +24,7 @@
     "src/**/*.tsx",
     "electron/preload.ts",
     "electron/studio/types.ts",
+    "electron/studio/scheduleTime.ts",
     "electron/remote-im/types.ts",
     "electron/remote-im/toolForwarding.ts",
     "electron/aicli/toolEvents.ts",

@@ -1,10 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { readFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, hostname } from 'node:os'
 import { join, resolve } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { StudioLogin, installation, type Identity } from './auth'
 import { CodexServer, type Json } from './codex'
 import { QuotaMonitor } from './quota'
@@ -12,7 +11,8 @@ import { CodexAccess } from './access'
 import { connectIm } from './relay'
 import { confirmFullAccess, dismissFullAccess } from './fullAccess'
 import { saveSkill } from './additions'
-import { Studio, initial, type State } from './studio'
+import { Studio } from './studio'
+import { StudioDatabase } from './database'
 import type { Action, Login, OwnerProfile, Snapshot } from './types'
 
 // Keep both application state and Codex homes separate from 2.x, the global
@@ -34,6 +34,7 @@ const device = installation(dir)
 const localAllowed =
   !app.isPackaged && (!process.env.MAISTUDIO_AUTH_ORIGIN || !!process.env.MAISTUDIO_TEST_DIR)
 let win: BrowserWindow
+let storage: StudioDatabase | undefined
 let studio: Studio | undefined, server: CodexServer | undefined
 let login: Login = { status: 'offline' },
   problem = ''
@@ -99,7 +100,12 @@ function shutdown() {
   imStarted = false
   ownerProfile = undefined
   server?.close()
-  studio?.close()
+  try {
+    studio?.close()
+  } finally {
+    storage?.close()
+    storage = undefined
+  }
   studio = undefined
   server = undefined
   problem = ''
@@ -113,29 +119,25 @@ function home(identity: Identity) {
 }
 function activate(identity: Identity) {
   shutdown()
-  const root = home(identity)
-  mkdirSync(root, { recursive: true, mode: 0o700 })
-  const path = join(root, 'workspace.json')
-  const data: State = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : initial()
-  // A crash cannot leave a partially written session/receipt map.
-  const active = new Studio(
-    identity,
-    data,
-    (state) => {
-      writeFileSync(path + '.tmp', JSON.stringify(state), { mode: 0o600 })
-      renameSync(path + '.tmp', path)
-    },
-    update,
-    (id, png) => {
-      const folder = join(root, 'sketches')
-      mkdirSync(folder, { recursive: true, mode: 0o700 })
-      writeFileSync(join(folder, id + '.png'), Buffer.from(png.split(',')[1], 'base64'), {
-        mode: 0o600,
-        flag: 'wx'
-      })
-    }
-  )
+  // Each installation/owner pair opens a new Studio schema. Never import
+  // legacy workspace snapshots, Codex rollouts, or another account's mailbox.
+  const db = new StudioDatabase(home(identity))
+  let active: Studio
+  try {
+    active = new Studio(
+      identity,
+      db.load(),
+      (state, writes) => db.save(state, writes),
+      update,
+      // A login recheck can temporarily close the gate without disconnecting the server.
+      () => studio === active && access?.phase === 'ready'
+    )
+  } catch (error) {
+    db.close()
+    throw error
+  }
   studio = active
+  storage = db
   if (identity.im) {
     const expire = () => {
       if (studio !== active) return
@@ -327,10 +329,7 @@ async function invoke(a: Action): Promise<string | undefined> {
     // Only host-created local message IDs may address this profile's private drawings.
     const item = active.thread(a.id).items.find((x) => x.id === a.message && x.kind === 'user' && x.sketch)
     if (!item || !/^[a-f0-9-]{36}$/.test(item.id)) throw Error('草图不存在')
-    const data = await readFile(join(home(active.self), 'sketches', item.id + '.png'))
-    if (active === studio && access?.phase === 'ready')
-      return 'data:image/png;base64,' + data.toString('base64')
-    return
+    return storage!.sketch(a.id, item.id)
   }
   if (a.type === 'refreshQuota') {
     await quota.refresh()

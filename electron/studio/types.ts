@@ -16,11 +16,37 @@ export type CommandAction =
   | { type: 'search'; query?: string | null; path?: string | null }
   | { type: 'listFiles'; path?: string | null }
   | { type: 'unknown' }
+export type ScheduleSpec = {
+  name: string
+  prompt: string
+  time: string
+  // ISO weekdays (Monday = 1). The timezone belongs to the schedule, not the viewer.
+  days: number[]
+  timeZone: string
+}
+export type Schedule = ScheduleSpec & {
+  id: string
+  nextRun: number | null
+  lastRun?: number
+  lastStatus?: Status | 'queued'
+}
+export type ScheduleRequest =
+  | ({ operation: 'create' } & ScheduleSpec)
+  | ({ operation: 'update'; scheduleId: string } & ScheduleSpec)
+  | { operation: 'pause' | 'resume' | 'delete' | 'run'; scheduleId: string }
+
 export type Item = {
+  source?: 'local' | 'im' | 'peer' | 'codex' | 'system' | 'schedule'
+  jobId?: string
+  turnId?: string
+  phase?: string
+  scheduleId?: string
+  scheduledFor?: number
+  link?: { device: string; session: string; direction: 'in' | 'out'; packetId: string; replyTo?: string }
   labels?: string[]
   sketch?: boolean
   id: string
-  kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan'
+  kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan' | 'schedule'
   text: string
   title?: string
   timestamp?: number
@@ -44,6 +70,7 @@ export type Prompt = {
   label: string
   questions?: Question[]
   approval?: {
+    confirmLabel?: string
     command?: string
     cwd?: string
     reason?: string
@@ -79,6 +106,7 @@ export type Thread = {
   status: Status
   items: Item[]
   prompts: Prompt[]
+  schedules?: Schedule[]
 }
 export type Contact = { device: string; id: string; name: string }
 export type Login = {
@@ -126,6 +154,7 @@ export type Action =
   | { type: 'approvalMode'; id: string; mode: ApprovalMode }
   | { type: 'rename'; id: string; name: string }
   | { type: 'input'; id: string; text: string; extras?: Extras }
+  | { type: 'schedule'; id: string; request: ScheduleRequest }
   | { type: 'goal'; id: string; objective: string | null }
   | { type: 'saveSkill'; id: string; name: string; description: string; steps: string }
   | { type: 'catalog'; id: string }

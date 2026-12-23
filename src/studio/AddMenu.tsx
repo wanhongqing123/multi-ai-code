@@ -74,7 +74,7 @@ export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
     // Never record model output, IM messages, tool results or other sessions.
     const local = t.items
       .slice(draft.recordFrom)
-      .filter((x) => x.kind === 'user' && !x.title && x.text.trim())
+      .filter((x) => x.kind === 'user' && x.source === 'local' && x.text.trim())
     setSteps(local.map((x, i) => i + 1 + '. ' + x.text).join('\n\n'))
     setName('')
     setDescription('')

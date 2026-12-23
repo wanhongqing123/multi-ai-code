@@ -76,7 +76,12 @@ const server = createServer(async (req, res) => {
   if (label === 'F') assert.equal(p.service_tier, 'priority')
   else {
     const tools = p.tools.filter((t) => t.name?.startsWith('studio_')).map((x) => x.name)
-    assert.deepEqual(tools.sort(), ['studio_session_inbox', 'studio_session_list', 'studio_session_send'])
+    assert.deepEqual(tools.sort(), [
+      'studio_schedule',
+      'studio_session_inbox',
+      'studio_session_list',
+      'studio_session_send'
+    ])
   }
   if (label === 'P') assert(JSON.stringify(p.input).includes('input_image'), 'missing drawing')
   if (label === 'D') assert(JSON.stringify(p.input).includes('OK_B'), 'resumed native thread lacks B')
@@ -89,6 +94,36 @@ const server = createServer(async (req, res) => {
       item = { id: 'msg_' + label, role: 'assistant', type: 'message', content: [] },
       text = 'OK_' + label
     emit('response.created', { response: { id } })
+    if (
+      label === 'Z' &&
+      !p.input.some((i) => i.type === 'function_call_output' && i.call_id === 'schedule_test')
+    ) {
+      const call = {
+        id: 'fc_schedule',
+        type: 'function_call',
+        name: 'studio_schedule',
+        call_id: 'schedule_test',
+        arguments: JSON.stringify({
+          operation: 'create',
+          name: '夜间检查',
+          prompt: 'CASE_R',
+          days: [1, 2, 3, 4, 5, 6, 7],
+          time: '20:00',
+          timeZone: 'Asia/Shanghai'
+        })
+      }
+      emit('response.output_item.added', { output_index: 0, item: call })
+      emit('response.output_item.done', { output_index: 0, item: call })
+      emit('response.completed', {
+        response: {
+          id,
+          status: 'completed',
+          usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 }
+        }
+      })
+      res.end()
+      return
+    }
     if (label === 'T') {
       const output = p.input.find((i) => i.type === 'function_call_output' && i.call_id === 'testcall')
       if (!output) {
@@ -220,6 +255,9 @@ const test = async () => {
   const home = join(root, 'profiles', hash, 'codex')
   // Reproduce the old race in a clean, unsigned profile. The renderer and
   // IPC must both stay locked before the first account/read completes.
+  mkdirSync(join(home, '..'), { recursive: true })
+  const legacy = join(home, '../workspace.json')
+  writeFileSync(legacy, 'ignored legacy fixture')
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
   const blocked = await page.evaluate(async () => {
     const visible = !!document.querySelector('nav,textarea')
@@ -413,8 +451,24 @@ const test = async () => {
   assert.equal(await page.locator('dialog select').inputValue(), '')
   await page.keyboard.press('Escape')
   await shot('board')
-  const readState = () => JSON.parse(readFileSync(join(home, '../workspace.json'), 'utf8'))
-  const before = readState().threads.map((t) => t.threadId)
+  // Read the native database with Electron's ABI. The test runner itself uses Node.
+  const threadIds = () =>
+    JSON.parse(
+      execFileSync(
+        require('electron'),
+        [
+          '-e',
+          `
+    const db=require('better-sqlite3')(process.argv[1],{readonly:true})
+    console.log(JSON.stringify(db.prepare('SELECT codex_thread_id FROM sessions ORDER BY rowid').pluck().all()))
+    db.close()
+  `,
+          join(home, '../maistudio.sqlite')
+        ],
+        { encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
+      )
+    )
+  const before = threadIds()
   assert.equal(new Set(before).size, 2)
   await app.close()
   scanned = false
@@ -425,10 +479,7 @@ const test = async () => {
   await input('D')
   await ok('D')
   assert.equal(await page.locator('.session.selected').innerText(), '扫码登录')
-  assert.deepEqual(
-    readState().threads.map((t) => t.threadId),
-    before
-  )
+  assert.deepEqual(threadIds(), before)
   await input('T')
   await ok('T')
   assert(toolReceived)
@@ -557,6 +608,37 @@ const test = async () => {
   )
   assert.equal(await restored.last().getAttribute('src'), original)
   assert.equal(await page.getByTitle('审批方式').innerText(), '请求批准')
+  // Use an isolated thread and mock model. No live or user-owned task is created.
+  await open('自动化测试')
+  await input('Z')
+  const approvalCard = page.locator('.approval-card')
+  await approvalCard.getByText('创建定时任务？').waitFor({ timeout: 60000 })
+  assert.equal(await page.locator('.schedule-row').count(), 0)
+  await approvalCard.getByText('确认创建').click()
+  await ok('Z')
+  const card = page.locator('.schedule-card')
+  await card.getByText('打开').click()
+  assert((await card.innerText()).includes('每天 20:00'))
+  const panel = page.locator('.schedule-editor')
+  await panel.getByRole('button', { name: '暂停', exact: true }).click()
+  await card.getByText(/已暂停/).waitFor()
+  await panel.locator('input[type=time]').fill('10:15')
+  await panel.getByText('保存修改').click()
+  await card.getByText(/每天 10:15/).waitFor()
+  await card.getByText('打开').click()
+  await panel.getByText('恢复', { exact: true }).click()
+  await panel.getByText('暂停', { exact: true }).waitFor()
+  await shot('schedule')
+  await panel.getByText('立即运行').click()
+  await ok('R')
+  await panel.getByText('删除', { exact: true }).click()
+  await panel.getByText('确认删除').click()
+  await card.getByText('已删除').waitFor()
+  await page.getByTitle('新建定时任务').click()
+  await panel.getByPlaceholder('任务名称').fill('手动创建')
+  await panel.locator('textarea').fill('CASE_R')
+  await panel.getByText('创建任务').click()
+  await page.locator('.schedule-row').filter({ hasText: '手动创建' }).waitFor()
   await open('测试加速与重置')
   await page.getByTitle('模型和推理强度').click()
   const slider = page.getByRole('slider', { name: '推理强度' })
@@ -583,6 +665,7 @@ const test = async () => {
   await page.keyboard.press('Escape')
   await input('F')
   await ok('F')
+  assert.equal(readFileSync(legacy, 'utf8'), 'ignored legacy fixture')
   console.log('GUI PASS')
 }
 test()

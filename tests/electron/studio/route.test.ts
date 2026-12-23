@@ -1,0 +1,299 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Studio, initial, type State } from '../../../electron/studio/studio'
+import { encode, frame, phone, type Packet } from '../../../electron/studio/protocol'
+import type { Identity } from '../../../electron/studio/auth'
+import type { Json } from '../../../electron/studio/codex'
+
+// Loop back C2C bytes at exactly the SDK sender boundary. The device account,
+// the user and other instances must not be taken from untrusted message text.
+const identity = (id: string): Identity => ({
+  device: id,
+  owner: 'whq',
+  im: {
+    sdkAppId: 1,
+    human: 'A',
+    self: 'im-' + id,
+    sig: 'fixture',
+    expires: Date.now() + 60000,
+    peers: id === 'B' ? { C: 'im-C' } : { B: 'im-B' }
+  }
+})
+const messages: Packet[] = []
+const calls: { method: string; p: Json }[] = []
+function start(device = 'B', state: State = initial()) {
+  let serial = 0
+  const host = new Studio(
+    identity(device),
+    state,
+    () => {},
+    () => {}
+  )
+  host.attach({
+    close() {},
+    async call(method, p) {
+      calls.push({ method, p })
+      if (method === 'thread/start' || method === 'thread/resume')
+        return { thread: { id: p.threadId ?? device + '-' + ++serial } }
+      return { turn: { id: device + '-turn-' + ++serial } }
+    }
+  })
+  return host
+}
+function observe(host: Studio) {
+  host.box.attach({
+    close() {},
+    async send(_, data) {
+      messages.push(JSON.parse(data))
+    }
+  })
+  host.box.onlineChanged(true)
+}
+function done(h: Studio, id: string, text: string) {
+  const threadId = h.thread(id).threadId,
+    turnId = h.data.active[id].turn
+  h.receive('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'output', text } })
+  h.receive('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } })
+}
+const tick = () => new Promise<void>((r) => setTimeout(r, 0))
+beforeEach(() => {
+  calls.length = 0
+  messages.length = 0
+})
+describe('MaiStudio device and session routing', () => {
+  it('routes same-project phone input by exact session, ignores duplicates during and after restart', async () => {
+    const h = start()
+    observe(h)
+    const a = h.create('/project', 'A'),
+      b = h.create('/project', 'B')
+    const input = frame(phone, h.box.addr(a), 'input', 'first')
+    h.box.receive('A', encode(input))
+    h.box.receive('A', encode(input))
+    await tick()
+    expect(h.thread(b).items).toHaveLength(0)
+    expect(calls.map((x) => x.method)).toEqual(['thread/start', 'turn/start'])
+    done(h, a, 'answer')
+    await tick()
+    const answer = messages.find((p) => p.kind === 'result')!
+    expect(answer).toMatchObject({ from: input.to, to: phone, replyTo: input.id, text: 'answer' })
+    h.close()
+    const fresh = start('B', structuredClone(h.data))
+    observe(fresh)
+    fresh.box.receive('A', encode(input))
+    await tick()
+    expect(messages.filter((p) => p.kind === 'result')).toEqual([answer, answer])
+    expect(calls).toHaveLength(2)
+  })
+  it('serializes nine IM inputs, and a late completion never clears the next job', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/work', 'nine')
+    const inputs = Array.from({ length: 9 }, (_, i) => frame(phone, h.box.addr(id), 'input', String(i)))
+    for (const p of [...inputs, ...inputs]) h.box.receive('A', encode(p))
+    for (let i = 0; i < 9; i++) {
+      await tick()
+      expect(h.data.active[id].text).toBe(String(i))
+      const turn = h.data.active[id].turn
+      done(h, id, 'ok' + i)
+      await tick()
+      h.receive('turn/completed', {
+        threadId: h.thread(id).threadId,
+        turn: { id: turn, status: 'completed' }
+      })
+    }
+    expect(messages.filter((p) => p.kind === 'result').map((p) => p.replyTo)).toEqual(
+      inputs.map((p) => p.id)
+    )
+    expect(calls.filter((c) => c.method === 'turn/start')).toHaveLength(9)
+    expect(h.data.queues[id]).toEqual([])
+  })
+  it('rejects old frames, wrong targets, self-claimed owner, malformed and expired packets', async () => {
+    const h = start()
+    const id = h.create('/repo', 'x'),
+      p = frame(phone, h.box.addr(id), 'input', 'msg')
+    h.box.receive('im-C', encode(p))
+    for (const patch of [
+      { ns: 'remote-im' },
+      { v: 2 },
+      { to: { ...p.to, device: 'other' } },
+      { to: {} },
+      { text: '' },
+      { kind: 'other' }
+    ]) {
+      h.box.receive('A', JSON.stringify({ ...p, ...patch }))
+    }
+    h.box.receive('A', 'hello')
+    h.box.receive('A', 'X'.repeat(11000))
+    h.box.receive('A', encode(frame(phone, h.box.addr('no-session'), 'input', 'lost')))
+    h.self.im!.expires = 0
+    h.box.receive('A', encode(p))
+    await tick()
+    expect(calls).toHaveLength(0)
+  })
+  it('separates two simultaneous threads, routes prompts and blocks stale decisions', async () => {
+    const h = start(),
+      a = h.create('/x', 'a'),
+      b = h.create('/x', 'b')
+    await Promise.all([h.input(h.thread(a), 'a'), h.input(h.thread(b), 'b')])
+    await tick()
+    const reply = vi.fn(),
+      threadId = h.thread(a).threadId,
+      turnId = h.data.active[a].turn
+    h.receive('item/commandExecution/requestApproval', { threadId, turnId, command: 'pwd' }, reply, 0)
+    const prompt = h.thread(a).prompts[0].id
+    expect(h.thread(a).status).toBe('approval')
+    done(h, b, 'B')
+    await expect(h.handle({ type: 'reply', id: b, prompt, allow: true })).rejects.toThrow()
+    await h.handle({ type: 'reply', id: a, prompt, allow: false })
+    await expect(h.handle({ type: 'reply', id: a, prompt, allow: true })).rejects.toThrow()
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith({ decision: 'decline' })
+    await h.input(h.thread(a), 'extra')
+    expect(calls.at(-1)).toMatchObject({ method: 'turn/steer', p: { threadId, expectedTurnId: turnId } })
+    done(h, a, 'A')
+    expect(h.thread(a).items.at(-1)?.text).toBe('A')
+    expect(h.thread(b).items.at(-1)?.text).toBe('B')
+  })
+  it('routes dynamic tools through the same local mailbox, blocks automatic cycles', async () => {
+    const h = start(),
+      a = h.create('/a', 'a'),
+      b = h.create('/b', 'b')
+    await h.input(h.thread(a), 'ask')
+    await tick()
+    const send = (id: string, target: string, cb: () => void) =>
+      h.receive(
+        'item/tool/call',
+        {
+          threadId: h.thread(id).threadId,
+          turnId: h.data.active[id].turn,
+          tool: 'studio_session_send',
+          arguments: { device: 'B', id: target, text: 'task' }
+        },
+        cb,
+        4
+      )
+    const first = vi.fn(),
+      loop = vi.fn()
+    send(a, b, first)
+    await tick()
+    expect(first).toHaveBeenCalledWith(expect.objectContaining({ success: true }))
+    send(b, a, loop)
+    await tick()
+    expect(loop).toHaveBeenCalledWith(expect.objectContaining({ success: false }))
+    done(h, b, 'completed by B')
+    expect(h.thread(a).items.at(-1)?.text).toBe('completed by B')
+    expect(calls.filter((c) => c.method === 'turn/start')).toHaveLength(2)
+  })
+  it('discovers sibling device sessions and routes outcomes by both ends and reply id', async () => {
+    const b = start('B'),
+      c = start('C')
+    const x = b.create('/project', 'X'),
+      y = c.create('/project', 'Y')
+    for (const [one, two] of [
+      [b, c],
+      [c, b]
+    ]) {
+      one.box.attach({
+        close() {},
+        async send(to, data) {
+          expect(to).toBe(two.self.im!.self)
+          two.box.receive(one.self.im!.self, data)
+        }
+      })
+    }
+    b.box.onlineChanged(true)
+    c.box.onlineChanged(true)
+    await tick()
+    const target = b.box.contacts().find((t) => t.id === y)!
+    expect(target.name).toBe('Y')
+    await b.handle({ type: 'send', id: x, contact: target, text: 'hello' })
+    await tick()
+    const sent = Object.values(b.data.mail.outgoing)[0]
+    b.box.receive('im-C', encode(frame(c.box.addr('wrong'), sent.from, 'result', 'leak', sent.id)))
+    expect(b.thread(x).items.some((i) => i.text === 'leak')).toBe(false)
+    done(c, y, 'ok')
+    await tick()
+    expect(b.thread(x).items.at(-1)?.text).toBe('ok')
+    expect(b.data.active[x]).toBeUndefined()
+  })
+})
+
+it('publishes catalog updates after creation and rename and isolates phone requests', async () => {
+  const b = start('B'),
+    c = start('C')
+  for (const [one, two] of [
+    [b, c],
+    [c, b]
+  ]) {
+    one.box.attach({
+      close() {},
+      async send(to, data) {
+        if (to === 'A') messages.push(JSON.parse(data))
+        else two.box.receive(one.self.im!.self, data)
+      }
+    })
+  }
+  b.box.onlineChanged(true)
+  c.box.onlineChanged(true)
+  const id = b.create('/private/testdir', 'day 1')
+  await tick()
+  expect(c.box.contacts().map((x) => x.name)).toEqual(['day 1'])
+  await b.handle({ type: 'rename', id, name: 'day 2' })
+  await tick()
+  expect(c.box.contacts().map((x) => x.name)).toEqual(['day 2'])
+  const list = frame(phone, b.box.addr('catalog'), 'list', 'sessions')
+  b.box.receive('A', encode(list))
+  await tick()
+  const replies = messages.filter((x) => x.replyTo === list.id)
+  expect(replies.map((p) => p.kind)).toEqual(['session', 'end'])
+  expect(replies[0]).toMatchObject({ from: b.box.addr(id), to: phone, text: 'day 2' })
+  expect(JSON.stringify(replies)).not.toContain('/private/testdir')
+})
+
+it('survives interrupted runtime without resubmitting unconfirmed work', async () => {
+  const h = start()
+  const id = h.create('/repo', 'test')
+  const p = frame(phone, h.box.addr(id), 'input', 'once')
+  h.box.receive('A', encode(p))
+  await tick()
+  h.close()
+  const restored = start('B', structuredClone(h.data))
+  observe(restored)
+  restored.box.receive('A', encode(p))
+  await tick()
+  expect(calls.filter((c) => c.method === 'turn/start')).toHaveLength(1)
+  expect(restored.thread(id).status).toBe('interrupted')
+  expect(messages.at(-1)).toMatchObject({ replyTo: p.id, kind: 'error' })
+})
+
+it('preserves streamed text, command snapshots, changes and structured questions', async () => {
+  const h = start(),
+    id = h.create('/a', 'one')
+  await h.input(h.thread(id), 'go')
+  await tick()
+  const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+  const answer = vi.fn()
+  h.receive(
+    'item/tool/requestUserInput',
+    { ...ids, questions: [{ id: 'opt', question: 'Q', options: [{ label: 'A' }] }] },
+    answer,
+    9
+  )
+  const prompt = h.thread(id).prompts[0]
+  await h.handle({ type: 'reply', id, prompt: prompt.id, allow: true, answers: { opt: 'A' } })
+  expect(answer).toHaveBeenCalledWith({ answers: { opt: { answers: ['A'] } } })
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'assistant', delta: '好' })
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'assistant', delta: '的' })
+  h.receive('item/started', { ...ids, item: { type: 'commandExecution', command: 'pwd', id: 'shell' } })
+  h.receive('item/commandExecution/outputDelta', { ...ids, itemId: 'shell', delta: '/a' })
+  h.receive('item/completed', {
+    ...ids,
+    item: { id: 'patch', type: 'fileChange', changes: [{ path: 'b', diff: '-x\n+y' }] }
+  })
+  expect(
+    h
+      .thread(id)
+      .items.slice(1)
+      .map((x) => x.text)
+  ).toEqual(['好的', '/a', 'b\n-x\n+y'])
+  done(h, id, 'done')
+})

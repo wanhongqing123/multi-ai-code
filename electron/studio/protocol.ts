@@ -1,0 +1,133 @@
+import { randomUUID } from 'node:crypto'
+import { validId, type Identity } from './auth'
+import type { Contact } from './types'
+
+// New C2C custom data only. Never interpret ordinary chat, 2.x text tags,
+// guessed senders, project names or a missing session as a routing instruction.
+export const namespace = 'maistudio.session'
+export type Address = { device: string; session: string }
+export type Packet = {
+  ns: typeof namespace
+  v: 1
+  id: string
+  from: Address
+  to: Address
+  kind: 'list' | 'session' | 'input' | 'receipt' | 'result' | 'error' | 'end' | 'changed' | 'progress'
+  text: string
+  replyTo?: string
+}
+export interface Transport {
+  send(user: string, data: string): Promise<void>
+  close(): void
+}
+export const phone: Address = { device: 'owner', session: 'inbox' }
+export function frame(
+  from: Address,
+  to: Address,
+  kind: Packet['kind'],
+  text: string,
+  replyTo?: string
+): Packet {
+  return { ns: namespace, v: 1, id: randomUUID(), from, to, kind, text, replyTo }
+}
+export function same(a: Address, b: Address) {
+  return a.device === b.device && a.session === b.session
+}
+export function contactAddress(c: Contact) {
+  return { device: c.device, session: c.id }
+}
+export function checkText(t: unknown): t is string {
+  return typeof t === 'string' && !!t.trim() && Buffer.byteLength(t) <= 8000
+}
+export function encode(p: Packet) {
+  const data = JSON.stringify(p)
+  if (Buffer.byteLength(data) > 10000 || !checkText(p.text)) throw Error('协作消息过长或为空')
+  return data
+}
+function address(a: unknown): a is Address {
+  const x = a as Address
+  return (
+    !!x && typeof x === 'object' && Object.keys(x).length === 2 && validId(x.device) && validId(x.session)
+  )
+}
+export function parse(wire: string, sender: string, self: Identity): Packet | null {
+  if (
+    typeof wire !== 'string' ||
+    Buffer.byteLength(wire) > 10000 ||
+    !self.im ||
+    self.im.expires <= Date.now()
+  )
+    return null
+  let p: Packet
+  try {
+    p = JSON.parse(wire)
+  } catch {
+    return null
+  }
+  if (
+    p?.ns !== namespace ||
+    p.v !== 1 ||
+    !validId(p.id) ||
+    !checkText(p.text) ||
+    !address(p.from) ||
+    !address(p.to) ||
+    p.to.device !== self.device ||
+    !['list', 'session', 'input', 'receipt', 'result', 'error', 'end', 'changed'].includes(p.kind)
+  )
+    return null
+  if (p.kind === 'input' || p.kind === 'list' || p.kind === 'changed') {
+    if (p.replyTo !== undefined) return null
+  } else if (!validId(p.replyTo)) return null
+  // Identity comes from the authenticated SDK sender and the owner's roster,
+  // never the packet alone. Device sessions cannot impersonate the phone.
+  if (sender === self.im.human) {
+    if (!same(p.from, phone) || !['list', 'input'].includes(p.kind)) return null
+  } else if (
+    p.from.device === 'owner' ||
+    !Object.hasOwn(self.im.peers, p.from.device) ||
+    self.im.peers[p.from.device] !== sender ||
+    same(p.from, phone)
+  )
+    return null
+  if (
+    (p.kind === 'list' || p.kind === 'session' || p.kind === 'end' || p.kind === 'changed') !==
+    (p.to.session === 'catalog')
+  )
+    return null
+  if (p.kind === 'changed') return p.to.session === 'catalog' && p.from.session === 'catalog' ? p : null
+  if (p.kind === 'list' && sender !== self.im.human && p.from.session !== 'catalog') return null
+  if (
+    (p.kind === 'input' || p.kind === 'receipt' || p.kind === 'result' || p.kind === 'error') &&
+    p.from.session === 'catalog'
+  )
+    return null
+  return p
+}
+
+// Only a user turn may invoke a new collaboration. Agent results go to the
+// initiating session's inbox and do not recursively start another model turn.
+export const tools = [
+  {
+    type: 'function',
+    name: 'studio_session_list',
+    description: 'List contactable MaiStudio sessions under this owner.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    type: 'function',
+    name: 'studio_session_send',
+    description: 'Send one task to a session. Acknowledgement is not completion.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: { type: 'string' }, id: { type: 'string' }, text: { type: 'string' } },
+      required: ['device', 'id', 'text'],
+      additionalProperties: false
+    }
+  },
+  {
+    type: 'function',
+    name: 'studio_session_inbox',
+    description: 'Read collaboration replies for this session only.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  }
+]

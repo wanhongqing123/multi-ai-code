@@ -1,0 +1,225 @@
+import type { Identity } from './auth'
+import type { Contact, Thread } from './types'
+import {
+  same,
+  phone,
+  parse,
+  contactAddress,
+  frame,
+  encode,
+  type Address,
+  type Packet,
+  type Transport
+} from './protocol'
+
+export interface Mail {
+  // Delivery IDs include the verified sender. Deduplication survives restarts.
+  seen: Record<string, Packet>
+  outgoing: Record<string, Packet>
+  pending: Packet[]
+}
+export function mail(): Mail {
+  return { seen: {}, outgoing: {}, pending: [] }
+}
+export function key(p: Packet) {
+  return JSON.stringify([p.from.device, p.from.session, p.id])
+}
+
+export class Mailbox {
+  private remote = new Map<string, Map<string, Contact>>()
+  private requests = new Map<string, { id: string; entries: Map<string, Contact> }>()
+  private sending = false
+  private transport?: Transport
+  private online = false
+  private closed = false
+  private retry?: NodeJS.Timeout
+  constructor(
+    private self: Identity,
+    private state: Mail,
+    private threads: Thread[],
+    private persist: () => void,
+    private dispatch: (p: Packet) => void,
+    private notify: () => void
+  ) {}
+  get connected() {
+    return this.online && !this.closed && !!this.transport
+  }
+  attach(t: Transport) {
+    if (this.closed) {
+      t.close()
+      return
+    }
+    this.transport = t
+    if (this.online) this.onlineChanged(true)
+  }
+  onlineChanged(online: boolean) {
+    if (this.closed) return
+    this.online = online
+    if (this.connected) {
+      for (const other of Object.keys(this.self.im?.peers ?? {})) {
+        this.refresh(other)
+      }
+      void this.flush()
+    }
+    this.notify()
+  }
+  // Catalog data is reconstructed, not replayed as authority after relogin.
+  private refresh(device: string) {
+    const p = frame(this.addr('catalog'), { device, session: 'catalog' }, 'list', 'sessions')
+    this.requests.set(device, { id: p.id, entries: new Map() })
+    this.deliver(p)
+  }
+  catalogChanged() {
+    if (!this.connected) return
+    for (const device of Object.keys(this.self.im!.peers))
+      this.deliver(frame(this.addr('catalog'), { device, session: 'catalog' }, 'changed', 'sessions'))
+    this.deliver(frame(this.addr('catalog'), phone, 'changed', 'sessions'))
+  }
+  progress(input: Packet | undefined, event: object) {
+    if (!input || !same(input.from, phone) || !this.connected) return
+    // Private progress is only for the phone that submitted this exact job.
+    // Never forward raw command output, approval secrets or arbitrary tool JSON.
+    const p = frame(input.to, phone, 'progress', JSON.stringify(event), input.id)
+    void this.transport!.send(this.self.im!.human, encode(p)).catch(() => {})
+  }
+  close() {
+    this.closed = true
+    clearTimeout(this.retry)
+    this.transport?.close()
+  }
+  addr(session: string) {
+    return { device: this.self.device, session }
+  }
+  contacts(): Contact[] {
+    return [
+      ...this.threads.map((t) => ({ id: t.id, device: this.self.device, name: t.name })),
+      ...Array.from(this.remote.values()).flatMap((entries) => [...entries.values()])
+    ]
+  }
+  async send(source: Thread, target: Address, text: string) {
+    if (
+      this.closed ||
+      same(this.addr(source.id), target) ||
+      !this.contacts().some((c) => same(contactAddress(c), target))
+    )
+      throw Error('目标会话不可用')
+    const p = frame(this.addr(source.id), target, 'input', text)
+    encode(p)
+    this.state.outgoing[p.id] = p
+    source.items.push({
+      id: p.id,
+      kind: 'peer',
+      title: '发往 ' + this.label(target),
+      text,
+      status: '排队中'
+    })
+    this.deliver(p)
+    return { messageId: p.id, status: 'queued' }
+  }
+  label(a: Address) {
+    if (same(a, phone)) return 'MaiChat'
+    return this.contacts().find((c) => same(contactAddress(c), a))?.name ?? a.session
+  }
+  receive(sender: string, wire: string) {
+    const p = parse(wire, sender, this.self)
+    if (!p || this.closed) return
+    if (p.kind === 'changed') {
+      this.refresh(p.from.device)
+      return
+    }
+    if (p.kind === 'list') {
+      for (const t of this.threads) this.deliver(frame(this.addr(t.id), p.from, 'session', t.name, p.id))
+      this.deliver(frame(this.addr('catalog'), p.from, 'end', 'sessions', p.id))
+      return
+    }
+    if (p.kind === 'session' || p.kind === 'end') {
+      const request = this.requests.get(p.from.device)
+      if (!request || request.id !== p.replyTo) return
+      if (p.kind === 'end') {
+        this.remote.set(p.from.device, request.entries)
+        this.requests.delete(p.from.device)
+        this.notify()
+        return
+      }
+      request.entries.set(p.from.session, {
+        device: p.from.device,
+        id: p.from.session,
+        name: p.text.slice(0, 80)
+      })
+      return
+    }
+    this.route(p)
+  }
+  private route(p: Packet) {
+    const target = this.threads.find((t) => t.id === p.to.session)
+    if (p.kind === 'input') {
+      const prior = this.state.seen[key(p)]
+      if (prior) {
+        if (same(prior.from, p.to)) this.deliver(prior)
+        return
+      }
+      if (!target) {
+        this.finish(p, '会话不存在', true)
+        return
+      }
+      // No await between reserving this ID and durably queuing its input.
+      const receipt = frame(p.to, p.from, 'receipt', '已接收', p.id)
+      this.state.seen[key(p)] = receipt
+      this.dispatch(p)
+      this.deliver(receipt)
+    } else if (target && p.replyTo && Object.hasOwn(this.state.outgoing, p.replyTo)) {
+      const sent = this.state.outgoing[p.replyTo]
+      if (!same(sent.to, p.from) || !same(sent.from, p.to)) return
+      const item = target.items.find((i) => i.id === sent.id)
+      if (item) item.status = p.kind === 'receipt' ? '已接收' : p.kind === 'result' ? '已完成' : '失败'
+      if (p.kind !== 'receipt') {
+        delete this.state.outgoing[sent.id]
+        target.items.push({ kind: 'peer', id: p.id, title: this.label(p.from), text: p.text })
+      }
+      this.persist()
+    }
+  }
+  finish(p: Packet, text: string, error = false) {
+    if (this.closed) return
+    let reply = frame(p.to, p.from, error ? 'error' : 'result', text || '任务已完成', p.id)
+    try {
+      encode(reply)
+    } catch {
+      reply = frame(p.to, p.from, 'error', '结果过长，请在原会话查看', p.id)
+    }
+    this.state.seen[key(p)] = reply
+    this.deliver(reply)
+  }
+  private deliver(p: Packet) {
+    if (this.closed) return
+    if (p.to.device === this.self.device) {
+      this.route(p)
+      this.persist()
+      return
+    }
+    this.state.pending.push(p)
+    this.persist()
+    void this.flush()
+  }
+  private async flush() {
+    if (this.sending || !this.connected) return
+    this.sending = true
+    try {
+      while (this.connected && this.state.pending.length) {
+        const p = this.state.pending[0]
+        const user = same(p.to, phone) ? this.self.im!.human : this.self.im!.peers[p.to.device]
+        if (user) await this.transport!.send(user, encode(p))
+        if (this.closed) return
+        this.state.pending.shift()
+        this.persist()
+      }
+    } catch {
+      if (!this.closed) {
+        clearTimeout(this.retry)
+        this.retry = setTimeout(() => void this.flush(), 10000)
+      }
+    } finally {
+      this.sending = false
+    }
+  }
+}

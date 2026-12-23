@@ -1,0 +1,74 @@
+// Only plain presentation data crosses the sandbox. Login secrets, IM keys,
+// native filesystem access and Codex RPC handles stay in the main process.
+export type Status =
+  | 'idle'
+  | 'starting'
+  | 'running'
+  | 'approval'
+  | 'question'
+  | 'completed'
+  | 'failed'
+  | 'interrupted'
+export type Item = {
+  id: string
+  kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan'
+  text: string
+  title?: string
+  status?: string
+}
+export type Question = {
+  id: string
+  question: string
+  options?: { label: string; description?: string }[] | null
+  isSecret?: boolean
+}
+export type Prompt = { id: string; label: string; questions?: Question[] }
+export type Model = { id: string; label: string; efforts: string[]; defaultEffort: string }
+export type Thread = {
+  id: string
+  name: string
+  cwd: string
+  project: string
+  threadId?: string
+  model?: string
+  effort?: string
+  context?: number
+  plan?: Array<{ step: string; status: string }>
+  task: string
+  updated: number
+  status: Status
+  items: Item[]
+  prompts: Prompt[]
+}
+export type Contact = { device: string; id: string; name: string }
+export type Login = {
+  localAllowed?: boolean
+  status: 'offline' | 'pending' | 'scanned' | 'expired' | 'denied' | 'failed'
+  png?: string
+  code?: string
+}
+export type Snapshot = {
+  deviceName: string
+  login?: Login
+  account?: string
+  device?: string
+  models?: Model[]
+  connected?: boolean
+  codex?: string
+  problem?: string
+  threads: Thread[]
+  contacts: Contact[]
+}
+export type Action =
+  | { type: 'qr' | 'local' | 'logout' | 'modelLogin' | 'workspace' | 'snapshot' | 'reconnect' }
+  | { type: 'create'; name: string; cwd: string }
+  | { type: 'configure'; id: string; model: string; effort: string }
+  | { type: 'rename'; id: string; name: string }
+  | { type: 'input'; id: string; text: string }
+  | { type: 'stop'; id: string }
+  | { type: 'reply'; id: string; prompt: string; allow: boolean; answers?: Record<string, string> }
+  | { type: 'send'; id: string; contact: Contact; text: string }
+export interface StudioApi {
+  invoke(action: Action): Promise<string | undefined>
+  watch(listener: (s: Snapshot) => void): () => void
+}

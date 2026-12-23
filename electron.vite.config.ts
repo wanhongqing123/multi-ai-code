@@ -7,7 +7,7 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: resolve(__dirname, 'electron/main.ts')
+        input: resolve(__dirname, 'electron/studio/main.ts')
       },
       outDir: 'out/main'
     },
@@ -21,7 +21,8 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: resolve(__dirname, 'electron/preload.ts')
+        input: resolve(__dirname, 'electron/studio/preload.ts'),
+        output: { format: 'cjs', entryFileNames: 'preload.cjs' }
       },
       outDir: 'out/preload'
     }

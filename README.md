@@ -1,41 +1,36 @@
-# Multi-AI Code
+# MaiStudio
 
-> 本地优先的 AI CLI 工作台，支持从 IM 远程操控本机 AICLI。桌面端围绕本地仓库驱动 `codex` / `claude` 开发；离开电脑时，用手机或另一端 IM 直接给这台机器的 AICLI 发任务、切模型、看 diff、收结果。
+`refactor/3.0` 是 Multi-AI Code 的 Codex 单内核重构分支。2.x 的维护入口留在 main。新窗口、预加载和宿主入口分别在 src/studio、electron/studio/preload.ts 和 electron/studio/main.ts。2.x 历史源码用于回归对照，不在新版窗口启动链路内。
 
-**核心是 IM + AICLI**：它不内置大模型，而是驱动 AI CLI 干活；每台机器登录一个 IM 身份，你把它当聊天联系人，发消息即可驱动它的当前 AICLI，结果清成 Markdown 回传。多台机器就是多个联系人，各自独立驱动。
+## 开发启动
 
-> **`codex` 只用随应用打包的内置版本**（已做大量定制，不再兼容宿主机上自行安装的版本）；缺少内置二进制会直接报错、绝不回退宿主机版本。`claude` 仍使用你本机安装并登录的版本。
+需要 Node.js 22、Python 3.11+、Rust 1.99.1 和本平台的编译工具。先构建官方内核，再启动 Electron。
 
-![远程 IM 客户端：多台机器作为联系人，AICLI 回传控制命令结果](docs/readme/qt-im-remote.png)
-
-## IM 控制命令
-
-MaiChat iOS、Android 或桌面客户端，以及通过 `imcli` 的 AICLI，均可给目标机器发消息。MaiChat 客户端、MaiAgent 与配套服务的源码位于独立的 [MaiChat 仓库](https://github.com/wanhongqing123/MaiChat)；双方沿用远程 IM 互操作协议。除直接发任务文本外：
-
-| 命令 | 作用 |
-| --- | --- |
-| `/status` | 查看 AICLI 状态 |
-| `/plan` · `/build` | 切换计划 / 执行模式 |
-| `/models` · `/model <序号\|ID\|档位>` | 查看 / 切换模型或推理档位 |
-| `/goal [目标\|clear\|pause\|resume]` | 管理 Goal |
-| `/btw <任务>` | 起子 Agent 处理并回传 |
-| `/diff [--stat] [路径]` | 发送未提交改动 |
-| `/interrupt` · `/compact` · `/clear` | 中断 / 压缩 / 清空会话 |
-
-> `codex` 支持全部命令；`claude` 仅任务注入 + `/status` + `/diff`。仅白名单联系人可下发，桌面端不执行远程 shell。
-
-在 AICLI 中执行 `imcli send-capsule <好友ID>`，可将右上角的「时光胶囊」作为一份 Markdown 文件发送给指定好友。
-内容包含当前账号最近 3,000 条本地记录中的所有会话，排除系统回执。好友 ID 只指定收件人，
-界面筛选和 `--project` 都不会缩小分享范围。图片和文件沿用汇总中的引用或文件名，不额外上传原件。
-
-## 快速开始
-
-```bash
-npm install
-npm run dev      # 开发启动
-npm run build    # 构建
+```sh
+npm ci
+npm run icons
+npm run build:aicli -- --dev
+npm run dev
 ```
 
-`codex` 用随应用打包的内置定制版——源码开发需先构建：`git submodule update --init --recursive && npm run build:aicli`（生成 `bin/aicli`），否则启动会报「未找到内置可执行文件」。`claude` 需本机安装并登录。数据按 IM 账号隔离存本机。
+- 从当前 Codex 子模块的 Git 对象或官方上游提取固定提交，独立构建到 bin/aicli/studio。无需切换子模块。构建缓存位于 .cache/maistudio。
+- 未配置账号服务时，源码开发窗口提供「本地开发」。扫码账号和本地开发分开保存。独立授权 Codex 后，选择项目目录并新建会话。通过输入框旁的 @ 联系其他会话。
+- `MAISTUDIO_AUTH_ORIGIN` 指向实现了[设备授权和会话协议](docs/design/maistudio.md)的服务源。服务地址不带路径或尾斜杠。该接口仍待 MaiChat 端实现。不要把现有 MaiChat 登录接口配置为替代服务。
+- 构建正式内核使用 `npm run build:aicli`。正式包检查内核版本、平台文件和摘要，拒绝开发内核。当前分支未正式发布。
 
-Multi-AI Code 安装包见本仓库的 [Releases](https://github.com/wanhongqing123/multi-ai-code/releases)（Electron tag `electron-<日期>`）。MaiChat 的源码和发布信息见 [MaiChat 仓库](https://github.com/wanhongqing123/MaiChat)。
+## 验证
+
+```sh
+npm run typecheck
+npm run check:line-width
+npm run test:studio
+npm test
+npm run build
+```
+
+全量测试沿用匹配 Electron 原生模块的运行时。桌面回环脚本额外使用开发机上的 qrencode 和 Playwright Core，下面是 macOS 例子。脚本启动本地模拟扫码服务和模型，运行构建出的真实窗口与内核，结果保存在 .cache/maistudio/probe-*。
+
+```sh
+npm install --no-save --ignore-scripts --prefix .cache/maistudio/qa playwright-core@1.58.0
+NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-desktop.cjs
+```

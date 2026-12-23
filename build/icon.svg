@@ -1,49 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="MaiStudio">
+  <title>MaiStudio · Six-blade aperture</title>
   <defs>
-    <linearGradient id="outer" x1="12%" y1="8%" x2="88%" y2="92%">
-      <stop offset="0%" stop-color="#f8fcff"/>
-      <stop offset="100%" stop-color="#eaf5ff"/>
+    <linearGradient id="blue" x1="0.48" y1="0" x2="0.52" y2="1">
+      <stop stop-color="#2687FA"/>
+      <stop offset=".5" stop-color="#1169F2"/>
+      <stop offset="1" stop-color="#0452E7"/>
     </linearGradient>
-    <linearGradient id="mark" x1="18%" y1="10%" x2="88%" y2="92%">
-      <stop offset="0%" stop-color="#12c8ff"/>
-      <stop offset="55%" stop-color="#1396f2"/>
-      <stop offset="100%" stop-color="#2563eb"/>
-    </linearGradient>
-    <linearGradient id="chip" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#e9fbff"/>
-      <stop offset="100%" stop-color="#d8edff"/>
-    </linearGradient>
+    <!-- One swept vane in local coordinates, repeated in 60-degree increments for a uniform aperture. -->
+    <path id="vane" d="M-73 -63 C-85 -152 -34 -241 36 -244 A246.64 246.64 0 0 1 218 -116 C157 -161 77 -147 1 -98 C-25 -81 -47 -68 -73 -63 Z"/>
   </defs>
-
-  <rect x="60" y="60" width="904" height="904" rx="222" ry="222" fill="url(#outer)" />
-  <rect
-    x="72"
-    y="72"
-    width="880"
-    height="880"
-    rx="210"
-    ry="210"
-    fill="none"
-    stroke="#d7e8f8"
-    stroke-width="12"
-  />
-
-  <rect x="184" y="180" width="656" height="656" rx="172" ry="172" fill="url(#mark)" />
-  <path
-    d="M306 684V340h110l96 166 96-166h110v344H604V526l-62 108h-60l-62-108v158H306Z"
-    fill="#ffffff"
-  />
-
-  <rect x="638" y="626" width="188" height="132" rx="48" ry="48" fill="url(#chip)" />
-  <path
-    d="M694 716l-42-42 42-42M764 632l42 42-42 42"
-    fill="none"
-    stroke="#1677d2"
-    stroke-width="26"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-  <circle cx="618" cy="408" r="20" fill="#b7ecff" opacity="0.9" />
-  <circle cx="684" cy="408" r="20" fill="#b7ecff" opacity="0.72" />
-  <circle cx="750" cy="408" r="20" fill="#b7ecff" opacity="0.54" />
+  <rect width="1024" height="1024" rx="237" fill="url(#blue)"/>
+  <g transform="translate(512 512) scale(1.577)" fill="white">
+    <use xlink:href="#vane"/>
+    <use xlink:href="#vane" transform="rotate(60)"/>
+    <use xlink:href="#vane" transform="rotate(120)"/>
+    <use xlink:href="#vane" transform="rotate(180)"/>
+    <use xlink:href="#vane" transform="rotate(240)"/>
+    <use xlink:href="#vane" transform="rotate(300)"/>
+  </g>
 </svg>

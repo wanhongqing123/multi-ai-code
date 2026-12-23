@@ -1,0 +1,239 @@
+// Exercise the built Electron entry and bundled official Codex. Only the
+// QR issuer, native folder picker and Responses service are local fixtures.
+// This script never touches the primary app profile or sends a real IM.
+const { _electron: electron } = require('playwright-core')
+const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = require('fs')
+const { createServer } = require('http')
+const { execFileSync } = require('child_process')
+const { createHash, randomUUID } = require('crypto')
+const { join } = require('path')
+const assert = require('assert/strict')
+const output = join(__dirname, '..', '.cache', 'maistudio')
+mkdirSync(output, { recursive: true })
+const root = mkdtempSync(join(output, 'probe-')),
+  project = join(root, 'sample')
+mkdirSync(project)
+const png = execFileSync('qrencode', [
+  '-o',
+  '-',
+  '-s',
+  '8',
+  'maistudio-test://local-only/' + randomUUID()
+]).toString('base64')
+let toolReceived = false,
+  scanned = false,
+  app,
+  page,
+  port,
+  request,
+  started,
+  releaseA
+const began = new Promise((resolve) => (started = resolve))
+const server = createServer(async (req, res) => {
+  let data = ''
+  for await (const chunk of req) data += chunk
+  const json = (code, obj) => {
+    res.writeHead(code, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(obj))
+  }
+  if (req.method !== 'POST') return json(404, {})
+  const p = JSON.parse(data)
+  if (req.url === '/v1/auth/studio/request') {
+    request = p
+    return json(200, {
+      request_id: randomUUID(),
+      qr_png_base64: png,
+      display_code: '397268',
+      expires_in: 90
+    })
+  }
+  if (req.url === '/v1/auth/studio/claim') {
+    assert.equal(
+      createHash('sha256').update(Buffer.from(p.verifier, 'base64url')).digest('base64url'),
+      request.code_challenge
+    )
+    return json(202, { status: scanned ? 'scanned' : 'pending' })
+  }
+  if (!req.url.endsWith('/responses')) return json(200, {})
+  const users = p.input.filter((x) => x.role === 'user')
+  const label = JSON.stringify(users.at(-1)).match(/CASE_([A-Z])/)?.[1] || 'X'
+  const tools = p.tools.filter((t) => t.name?.startsWith('studio_')).map((x) => x.name)
+  assert.deepEqual(tools.sort(), ['studio_session_inbox', 'studio_session_list', 'studio_session_send'])
+  if (label === 'D') assert(JSON.stringify(p.input).includes('OK_B'), 'resumed native thread lacks B')
+  if (label === 'B') assert(!JSON.stringify(p.input).includes('CASE_A'), 'different thread leaked into B')
+  const answer = () => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const emit = (type, payload) =>
+      res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...payload }) + '\n\n')
+    const id = 'resp_' + label,
+      item = { id: 'msg_' + label, role: 'assistant', type: 'message', content: [] },
+      text = 'OK_' + label
+    emit('response.created', { response: { id } })
+    if (label === 'T') {
+      const output = p.input.find((i) => i.type === 'function_call_output' && i.call_id === 'testcall')
+      if (!output) {
+        const call = {
+          id: 'fc_studio',
+          type: 'function_call',
+          name: 'studio_session_list',
+          call_id: 'testcall',
+          arguments: '{}'
+        }
+        emit('response.output_item.added', { output_index: 0, item: call })
+        emit('response.output_item.done', { output_index: 0, item: call })
+        emit('response.completed', {
+          response: {
+            id,
+            status: 'completed',
+            usage: { input_tokens: 64, output_tokens: 4, total_tokens: 68 }
+          }
+        })
+        res.end()
+        return
+      }
+      toolReceived = JSON.stringify(output).includes('消息队列修复')
+      console.log('tool received correct sibling', toolReceived)
+    }
+    emit('response.output_item.added', { output_index: 0, item })
+    emit('response.output_text.delta', { item_id: item.id, output_index: 0, content_index: 0, delta: text })
+    emit('response.output_item.done', {
+      output_index: 0,
+      item: { ...item, content: [{ type: 'output_text', text }] }
+    })
+    emit('response.completed', {
+      response: { id, status: 'completed', usage: { input_tokens: 21, output_tokens: 5, total_tokens: 26 } }
+    })
+    res.end()
+  }
+  if (label === 'A') {
+    releaseA = answer
+    started()
+  } else answer()
+})
+const shot = async (n) => page.screenshot({ scale: 'css', path: join(root, n + '.png') })
+const start = async () => {
+  const env = {
+    PATH: process.env.PATH,
+    USER: process.env.USER,
+    HOME: root,
+    TMPDIR: root,
+    LANG: 'zh_CN.UTF-8',
+    MAISTUDIO_TEST_DIR: root,
+    MAISTUDIO_AUTH_ORIGIN: 'http://127.0.0.1:' + port,
+    HTTP_PROXY: 'http://127.0.0.1:1',
+    HTTPS_PROXY: 'http://127.0.0.1:1',
+    NO_PROXY: '127.0.0.1,localhost'
+  }
+  app = await electron.launch({
+    executablePath: require('electron'),
+    args: [process.cwd()],
+    env,
+    timeout: 25000
+  })
+
+  page = await app.firstWindow()
+  page.setDefaultTimeout(12500)
+  page.on('pageerror', (e) => console.log('pageerror', e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') console.log('error', m.text().slice(0, 180))
+  })
+  await page.locator('.qr img').waitFor()
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, project)
+}
+const open = async (name) => {
+  await page.locator('nav .outline').click()
+  await page.getByText('选择文件夹', { exact: true }).click()
+  await page.locator('dialog input').fill(name)
+  await page.locator('dialog .primary').click()
+  await page.getByText(name, { exact: true }).first().waitFor()
+}
+const input = async (label) => {
+  await page.locator('textarea').fill('CASE_' + label)
+  await page.locator('textarea').press('Enter')
+}
+const ok = async (l) =>
+  page
+    .getByText('OK_' + l, { exact: true })
+    .first()
+    .waitFor({ timeout: 35000 })
+const test = async () => {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  port = server.address().port
+  console.log('start', root)
+  await start()
+  const hint = page.locator('.scanHint')
+  assert.equal(await hint.innerText(), '用 MaiChat 扫码')
+  assert(await hint.locator('img').evaluate(img => img.naturalWidth > 0))
+  assert.equal(await page.locator('.tagline,.local,.loginPanel h1').count(), 0)
+  await shot('login')
+  scanned = true
+  await page.locator('.success').waitFor()
+  await shot('scanned')
+  const hash = createHash('sha256')
+    .update(JSON.stringify(['local', '本地工作区', request.device_id]))
+    .digest('hex')
+  const home = join(root, 'profiles', hash, 'codex')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(
+    join(home, 'config.toml'),
+    'model="gpt-5.4"\nmodel_provider="loop"\n[features]\nplugins=false\n[model_providers.loop]\nname="local"\nwire_api="responses"\nbase_url="http://127.0.0.1:' +
+      port +
+      '/v1"\n'
+  )
+  await page.evaluate(() => window.studio.invoke({ type: 'local' }))
+  await page.locator('nav').waitFor()
+  await open('消息队列修复')
+  await input('A')
+  await Promise.race([began, page.waitForTimeout(20000)])
+  if (!releaseA) throw Error('A not started')
+  await open('扫码登录')
+  await input('B')
+  await ok('B')
+  assert(!(await page.getByText('OK_A').count()))
+  releaseA()
+  await page.locator('.session').filter({ hasText: '消息队列修复' }).click()
+  await ok('A')
+  await page.getByTitle('联系其他会话').click()
+  await page.locator('dialog .session').click()
+  await page.locator('dialog textarea').fill('CASE_C')
+  await page.locator('dialog .primary').click()
+  await page.locator('article .peer').filter({ hasText: 'OK_C' }).waitFor()
+  await page.getByText('工作台', { exact: true }).first().click()
+  await shot('board')
+  const readState = () => JSON.parse(readFileSync(join(home, '../workspace.json'), 'utf8'))
+  const before = readState().threads.map((t) => t.threadId)
+  assert.equal(new Set(before).size, 2)
+  await app.close()
+  scanned = false
+  await start()
+  await page.evaluate(() => window.studio.invoke({ type: 'local' }))
+  await page.locator('.session').filter({ hasText: '扫码登录' }).click()
+  await ok('B')
+  await input('D')
+  await ok('D')
+  assert.deepEqual(
+    readState().threads.map((t) => t.threadId),
+    before
+  )
+  await input('T')
+  await ok('T')
+  assert(toolReceived)
+  await shot('chat')
+  console.log('GUI PASS')
+}
+test()
+  .catch(async (e) => {
+    console.error(e)
+    process.exitCode = 1
+    try {
+      console.log((await page.locator('body').innerText({ timeout: 1200 })).slice(-580))
+      await shot('failure')
+    } catch {}
+  })
+  .finally(async () => {
+    if (app) await app.close().catch(() => {})
+    server.closeAllConnections()
+    server.close()
+  })

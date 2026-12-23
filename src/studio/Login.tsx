@@ -1,0 +1,110 @@
+import { CheckIcon, DeviceDesktopIcon, SyncIcon } from '@primer/octicons-react'
+import type { Login, Action } from '../../electron/studio/types'
+import logo from '../../build/icon.svg'
+// The companion app mark stays outside the QR quiet zone, so even small
+// mobile camera previews can identify the scanner without obscuring modules.
+import maiChat from '../assets/maichat.png'
+
+// Echo the approved six-blade mark in the illustration. Only the QR area
+// changes during confirmation, so the controls don't jump as polling progresses.
+function StudioArt() {
+  return (
+    <div className="studio-art" aria-hidden="true">
+      <div className="wordmark">
+        <img src={logo} width={40} alt="" />
+        MaiStudio
+      </div>
+      <svg className="aperture" viewBox="0 0 400 480" preserveAspectRatio="xMidYMax slice">
+        <defs>
+          <linearGradient id="glass" x1=".18" y1=".03" x2=".72" y2="1">
+            <stop stopColor="#fff" stopOpacity=".93" />
+            <stop offset=".42" stopColor="#92c9ff" stopOpacity=".87" />
+            <stop offset=".81" stopColor="#478dff" stopOpacity=".93" />
+            <stop offset="1" stopColor="#2166fa" />
+          </linearGradient>
+          <linearGradient id="edge" x1=".76" y1="0" x2=".22" y2=".92">
+            <stop stopColor="#fff" />
+            <stop offset="1" stopColor="#fff" stopOpacity=".16" />
+          </linearGradient>
+          <path
+            id="blade"
+            d="M-73 -63 C-85 -152 -34 -241 36 -244 A246.64 246.64 0 0 1 218 -116
+     C157 -161 77 -147 1 -98 C-25 -81 -47 -68 -73 -63Z"
+          />
+        </defs>
+        <g
+          transform="translate(184 432) rotate(-18) scale(1.05)"
+          fill="url(#glass)"
+          stroke="url(#edge)"
+          strokeWidth="1"
+        >
+          {[0, 60, 120, 180, 240, 300].map((angle) => (
+            <use key={angle} href="#blade" transform={'rotate(' + angle + ')'} />
+          ))}
+        </g>
+      </svg>
+    </div>
+  )
+}
+
+type Props = { login: Login; deviceName: string; run: (a: Action) => Promise<string | undefined> }
+export function LoginPage({ login, deviceName, run }: Props) {
+  const scanned = login.status === 'scanned'
+  const waiting = scanned || login.status === 'pending'
+  const hint = {
+    offline: '登录服务尚未接入',
+    pending: login.png ? <>用 <b>MaiChat</b> 扫码</> : '正在获取二维码',
+    scanned: <>请在 <b>MaiChat</b> 确认</>,
+    failed: '无法连接登录服务',
+    expired: '二维码已过期',
+    denied: '已取消登录'
+  }[login.status]
+  return (
+    <div className="signin">
+      <StudioArt />
+      <div className="loginPanel">
+        <div className="qr-slot">
+          {login.status === 'offline' ? (
+            login.localAllowed ? (
+              <button className="primary local" onClick={() => run({ type: 'local' })}>
+                本地开发
+              </button>
+            ) : (
+              <DeviceDesktopIcon size={32} />
+            )
+          ) : scanned ? (
+            <div className="confirmed">
+              <div className="success">
+                <CheckIcon size={32} />
+              </div>
+              <strong className="code" aria-label="核对码">
+                {login.code}
+              </strong>
+              <span className="row device">
+                <DeviceDesktopIcon />
+                {deviceName}
+              </span>
+            </div>
+          ) : waiting ? (
+            login.png ? (
+              <div className="qr">
+                <img src={login.png} alt="MaiChat 登录二维码" />
+              </div>
+            ) : (
+              <i className="spinner" />
+            )
+          ) : (
+            <button className="outline" onClick={() => run({ type: 'qr' })}>
+              <SyncIcon />
+              {login.status === 'failed' ? '重新连接' : '刷新二维码'}
+            </button>
+          )}
+        </div>
+        <p className="scanHint" aria-live="polite">
+          {waiting && login.png && <img src={maiChat} alt="" width={24} height={24} />}
+          <span>{hint}</span>
+        </p>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,761 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import {
+  AppsIcon,
+  ArrowUpIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ColumnsIcon,
+  FileDirectoryIcon,
+  GearIcon,
+  MentionIcon,
+  PencilIcon,
+  PlusIcon,
+  SearchIcon,
+  SidebarCollapseIcon,
+  SidebarExpandIcon,
+  ShieldCheckIcon,
+  TerminalIcon,
+  FileDiffIcon,
+  XIcon,
+  CheckIcon
+} from '@primer/octicons-react'
+import type {
+  Action,
+  Contact,
+  Item,
+  Prompt,
+  Snapshot,
+  Status,
+  StudioApi,
+  Thread
+} from '../../electron/studio/types'
+import logo from '../../build/icon.svg'
+import './studio.css'
+import { LoginPage } from './Login'
+
+declare global {
+  interface Window {
+    studio: StudioApi
+  }
+}
+const labels: Record<Status, string> = {
+  idle: '空闲',
+  starting: '启动中',
+  running: '运行中',
+  question: '待回复',
+  approval: '待审批',
+  completed: '已完成',
+  interrupted: '已中断',
+  failed: '失败'
+}
+const active = (t: Thread) => ['starting', 'running', 'approval', 'question'].includes(t.status)
+const pending = (t: Thread) => t.prompts.length > 0
+const relative = (ts: number) => {
+  const m = Math.floor((Date.now() - ts) / 60000)
+  return m < 1
+    ? '刚刚'
+    : m < 60
+      ? m + ' 分钟前'
+      : m < 1440
+        ? Math.floor(m / 60) + ' 小时前'
+        : new Date(ts).toLocaleDateString()
+}
+function Avatar({ id }: { id: string }) {
+  // Stable accents distinguish sessions even after a rename or reorder.
+  const hue = [214, 256, 163, 28, 326, 198][Array.from(id).reduce((n, c) => n + c.charCodeAt(0), 0) % 6]
+  return (
+    <span className="bot" style={{ '--h': hue } as React.CSSProperties}>
+      <svg viewBox="0 0 32 32">
+        <path stroke="currentColor" strokeWidth="2" d="M16 4v6" />
+        <circle cx="16" cy="4" r="2.4" fill="currentColor" />
+        <rect x="3" y="8" width="26" height="20" rx="8" fill="currentColor" />
+        <rect x="0" y="14" width="32" height="8" rx="3" fill="currentColor" />
+        <rect x="6" y="12" width="20" height="12" rx="6" fill="#142249" opacity=".62" />
+        <path stroke="white" strokeLinecap="round" strokeWidth="2.5" d="M12 16.6v3m8-3v3" />
+      </svg>
+    </span>
+  )
+}
+function Modal({
+  title,
+  close,
+  children
+}: {
+  title: string
+  close: () => void
+  children: React.ReactNode
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    ref.current?.showModal()
+  }, [])
+  return (
+    <dialog ref={ref} onCancel={close}>
+      <div className="row">
+        <h2>{title}</h2>
+        <button className="push" onClick={close} aria-label="关闭">
+          <XIcon />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  )
+}
+type Run = (a: Action) => Promise<string | undefined>
+function StatusView({ t }: { t: Thread }) {
+  return (
+    <span className={'status ' + t.status}>
+      <i />
+      {labels[t.status]}
+    </span>
+  )
+}
+function Transcript({ item }: { item: Item }) {
+  if (item.kind === 'assistant')
+    return (
+      <div className="prose">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={{
+            // Model text cannot load tracking images or navigate the Electron window.
+            img: ({ alt }) => <span>{alt}</span>,
+            a: ({ children }) => <span>{children}</span>
+          }}
+        >
+          {item.text}
+        </ReactMarkdown>
+      </div>
+    )
+  if (item.kind === 'user')
+    return (
+      <div className="bubble">
+        {item.title && <small>{item.title}</small>}
+        {item.text}
+        {item.status && <small>{item.status}</small>}
+      </div>
+    )
+  if (item.kind === 'command' || item.kind === 'diff' || item.kind === 'tool' || item.kind === 'plan') {
+    return (
+      <details className="activity">
+        <summary>
+          {item.kind === 'diff' ? <FileDiffIcon /> : <TerminalIcon />}{' '}
+          <span className="cut">{item.title}</span>
+          {item.status === 'inProgress' ? (
+            <i className="spinner" />
+          ) : item.status === 'failed' ? (
+            '失败'
+          ) : (
+            <ChevronRightIcon />
+          )}
+        </summary>
+        {item.kind === 'diff' ? (
+          <pre>
+            {item.text.split('\n').map((l, i) => (
+              <span key={i} className={l.startsWith('+') ? 'added' : l.startsWith('-') ? 'removed' : ''}>
+                {l + '\n'}
+              </span>
+            ))}
+          </pre>
+        ) : (
+          <pre>{item.text || '暂无输出'}</pre>
+        )}
+      </details>
+    )
+  }
+  return (
+    <div className={'note ' + item.kind}>
+      {item.title && <b>{item.title}　</b>}
+      {item.text}
+      {item.status && <small>{item.status}</small>}
+    </div>
+  )
+}
+function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run }) {
+  const [answers, set] = useState<Record<string, string>>({})
+  const reply = (allow: boolean) => run({ type: 'reply', id: t.id, prompt: p.id, allow, answers })
+  return (
+    <div className="prompt">
+      <b>{p.label}</b>
+      {p.questions?.map((q) => (
+        <label key={q.id}>
+          {q.question}
+          {q.options?.map((o) => (
+            <button
+              className={answers[q.id] === o.label ? 'selected' : ''}
+              key={o.label}
+              onClick={() => set({ ...answers, [q.id]: o.label })}
+              title={o.description}
+            >
+              {o.label}
+            </button>
+          ))}
+          <input
+            type={q.isSecret ? 'password' : 'text'}
+            value={answers[q.id] || ''}
+            placeholder="输入回答"
+            onChange={(e) => set({ ...answers, [q.id]: e.target.value })}
+          />
+        </label>
+      ))}
+      <div className="actions">
+        <button onClick={() => reply(false)}>{p.questions ? '取消' : '拒绝'}</button>
+        <button
+          className="primary"
+          disabled={p.questions?.some((q) => !answers[q.id]?.trim())}
+          onClick={() => reply(true)}
+        >
+          {p.questions ? '提交回答' : '允许一次'}
+        </button>
+      </div>
+    </div>
+  )
+}
+function Workspace({ s, run }: { s: Snapshot; run: Run }) {
+  const [id, select] = useState(''),
+    [modal, show] = useState(''),
+    [query, filter] = useState('')
+  const [name, setName] = useState(''),
+    [cwd, setCwd] = useState(''),
+    [left, toggle] = useState(true),
+    [right, rail] = useState(true)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [fold, setFold] = useState<string[]>([])
+  const [contact, setContact] = useState<Contact>()
+  const [message, setMessage] = useState('')
+  const [editing, edit] = useState('')
+  const stream = useRef<HTMLDivElement>(null)
+  const threads = s.threads
+  const t = threads.find((r) => r.id === id)
+  const projects = Array.from(new Set(threads.map((x) => x.cwd)))
+  const count = threads.filter(pending).length
+  const open = (next: string) => {
+    select(next)
+    show('')
+  }
+  const close = () => show('')
+  const create = (dir = '') => {
+    setName('')
+    setCwd(dir)
+    show('create')
+  }
+  const rename = (x: Thread) => {
+    setName(x.name)
+    edit(x.id)
+    show('rename')
+  }
+  const search = () => {
+    filter('')
+    show('search')
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || document.querySelector('dialog')) return
+      if (e.key === 'k') {
+        e.preventDefault()
+        search()
+      }
+      if (e.key === 'n') {
+        e.preventDefault()
+        create()
+      }
+    }
+
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  const stick = useRef(true)
+  useEffect(() => {
+    stick.current = true
+  }, [id])
+  useEffect(() => {
+    if (stick.current && stream.current) stream.current.scrollTop = stream.current.scrollHeight
+  }, [id, t?.items.length, t?.items.at(-1)?.text, t?.prompts.length])
+  const currentModel = s.models?.find((m) => m.id === t?.model)
+  const text = drafts[id] || ''
+  const setText = (v: string) => setDrafts((prev) => ({ ...prev, [id]: v }))
+  async function send() {
+    if (!text.trim() || s.codex === '登录 Codex') return
+    setText('')
+    stick.current = true
+    if ((await run({ type: 'input', id, text })) === undefined)
+      setDrafts((prev) => ({ ...prev, [id]: prev[id] || text }))
+  }
+  const row = (x: Thread) => (
+    <button
+      key={x.id}
+      title={x.name}
+      className={'session ' + (x.id === id ? 'selected' : '')}
+      onClick={() => open(x.id)}
+    >
+      <Avatar id={x.id} />
+      <span className="cut">{x.name}</span>
+      <span className={'push status ' + x.status} title={labels[x.status]}>
+        <i />
+      </span>
+    </button>
+  )
+  const choose = async () => {
+    const path = await run({ type: 'workspace' })
+    if (path) setCwd(path)
+  }
+  const confirm = async () => {
+    if (modal === 'create') {
+      const next = await run({ type: 'create', name, cwd })
+      if (next) {
+        setFold(fold.filter((x) => x !== cwd))
+        open(next)
+      }
+    } else if (await run({ type: 'rename', id: editing, name })) close()
+  }
+  const changes = t?.items.filter((x) => x.kind === 'diff') || []
+  const chats = t?.items.filter((x) => x.kind === 'peer' || (x.kind === 'user' && x.title)) || []
+  const peers = () => {
+    setContact(undefined)
+    setMessage('')
+    show('peers')
+  }
+  return (
+    <>
+      {left && (
+        <aside>
+          <div className="brand">
+            <img width={25} src={logo} alt="" />
+            MaiStudio
+            <button className="push" onClick={() => toggle(false)} title="收起侧栏">
+              <SidebarCollapseIcon />
+            </button>
+          </div>
+          <nav>
+            <button className="outline" onClick={() => create()}>
+              <PlusIcon />
+              新建会话
+            </button>
+            <button className={!t ? 'selected' : ''} onClick={() => open('')}>
+              <AppsIcon />
+              工作台
+              {count > 0 && <small className="push">{count}</small>}
+            </button>
+            <button onClick={search}>
+              <SearchIcon />
+              搜索会话
+            </button>
+          </nav>
+          <div className="scroll projects">
+            {projects.map((dir) => {
+              const sessions = threads.filter((x) => x.cwd === dir)
+              return (
+                <section key={dir}>
+                  <div className="folder row">
+                    <button
+                      className="cut"
+                      title={dir}
+                      onClick={() =>
+                        setFold(fold.includes(dir) ? fold.filter((x) => x !== dir) : [...fold, dir])
+                      }
+                    >
+                      {fold.includes(dir) ? <ChevronRightIcon /> : <ChevronDownIcon />}
+                      <FileDirectoryIcon />
+                      <span className="cut">{sessions[0].project}</span>
+                    </button>
+                    <button title="在此项目新建会话" className="push" onClick={() => create(dir)}>
+                      <PlusIcon />
+                    </button>
+                  </div>
+                  {!fold.includes(dir) && sessions.map(row)}
+                </section>
+              )
+            })}
+          </div>
+          <div className="account row">
+            <b className="cut">{s.account}</b>
+            <i className={s.connected ? 'online' : ''} />
+            <button className="push" onClick={() => show('settings')} title="设置">
+              <GearIcon />
+            </button>
+          </div>
+        </aside>
+      )}
+      <main>
+        <header>
+          {!left && (
+            <button className="expand" onClick={() => toggle(true)}>
+              <SidebarExpandIcon />
+            </button>
+          )}
+          <h1 className="cut" title={t?.cwd}>
+            {t?.name || '工作台'}
+          </h1>
+          {t && (
+            <button onClick={() => rename(t)} title="重命名">
+              <PencilIcon size={14} />
+            </button>
+          )}
+          <div className="push row">
+            {!s.codex ? (
+              <button onClick={() => run({ type: 'reconnect' })}>重新连接</button>
+            ) : s.codex === '登录 Codex' ? (
+              <button className="primary" onClick={() => run({ type: 'modelLogin' })}>
+                登录 Codex
+              </button>
+            ) : null}
+            {t ? (
+              <>
+                <StatusView t={t} />
+                <button onClick={() => rail(!right)} title="工作区">
+                  <ColumnsIcon />
+                </button>
+              </>
+            ) : (
+              <button title="新建会话" onClick={() => create()}>
+                <PlusIcon />
+              </button>
+            )}
+          </div>
+        </header>
+        {s.problem && <div className="error">{s.problem}</div>}
+        {!t ? (
+          <div className="board scroll">
+            {!threads.length ? (
+              <div className="empty">
+                <img src={logo} alt="" width={54} />
+                <h2>MaiStudio</h2>
+                <button className="primary" onClick={() => create()}>
+                  <PlusIcon />
+                  新建会话
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="entry heading">
+                  <span>会话名称</span>
+                  <span>账号 / 项目</span>
+                  <span>当前任务</span>
+                  <span>状态</span>
+                  <span>最近更新</span>
+                </div>
+                {[...threads]
+                  .sort((a, b) => Number(pending(b)) - Number(pending(a)) || b.updated - a.updated)
+                  .map((x) => (
+                    <div className="entry" key={x.id}>
+                      <div className="row">
+                        <button className="cut" onClick={() => open(x.id)}>
+                          <Avatar id={x.id} />
+                          <b className="cut">{x.name}</b>
+                        </button>
+                        <button className="edit" title="重命名" onClick={() => rename(x)}>
+                          <PencilIcon size={13} />
+                        </button>
+                      </div>
+                      <div className="cut">
+                        {s.account}
+                        <small title={x.cwd}>{x.project}</small>
+                      </div>
+                      <button className="cut" onClick={() => open(x.id)}>
+                        <span className="cut">{x.task || '—'}</span>
+                      </button>
+                      <button onClick={() => open(x.id)}>
+                        <StatusView t={x} />
+                      </button>
+                      <time>{relative(x.updated)}</time>
+                    </div>
+                  ))}
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="pane">
+            <div className="chat" key={id}>
+              <div
+                ref={stream}
+                className="scroll stream"
+                onScroll={(e) => {
+                  const el = e.currentTarget
+                  stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72
+                }}
+              >
+                <article>
+                  {t.items.length === 0 && (
+                    <div className="empty">
+                      <Avatar id={id} />
+                      <h2>{t.name}</h2>
+                      <small>{t.cwd}</small>
+                    </div>
+                  )}
+                  {t.items.map((item) => (
+                    <Transcript key={item.id} item={item} />
+                  ))}
+                  {t.prompts.map((p) => (
+                    <PromptView key={p.id} prompt={p} t={t} run={run} />
+                  ))}
+                </article>
+              </div>
+              <footer>
+                <div className="composer">
+                  <textarea
+                    value={text}
+                    placeholder={active(t) ? '追加消息…' : '输入消息…'}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.shiftKey) {
+                        e.preventDefault()
+                        void send()
+                      }
+                    }}
+                  />
+                  <div className="row">
+                    <button title="联系其他会话" onClick={peers}>
+                      <MentionIcon />
+                    </button>
+
+                    <button
+                      disabled={!s.models?.length || active(t)}
+                      title="模型"
+                      onClick={() => show('models')}
+                    >
+                      {currentModel?.label || t.model || 'Codex'}
+                      <ChevronDownIcon size={12} />
+                    </button>
+                    {currentModel?.efforts.length ? (
+                      <button disabled={active(t)} title="推理强度" onClick={() => show('effort')}>
+                        {t.effort || currentModel.defaultEffort}
+                        <ChevronDownIcon size={12} />
+                      </button>
+                    ) : null}
+                    <span title="按需审批">
+                      <ShieldCheckIcon />
+                    </span>
+                    {t.context != null && <small>上下文 {t.context}%</small>}
+                    <button
+                      className="primary push round"
+                      title={active(t) && !text ? '停止' : '发送'}
+                      disabled={s.codex === '登录 Codex' || (!text.trim() && !active(t))}
+                      onClick={() => (active(t) && !text ? run({ type: 'stop', id }) : send())}
+                    >
+                      {active(t) && !text ? <span className="stop" /> : <ArrowUpIcon />}
+                    </button>
+                  </div>
+                </div>
+              </footer>
+            </div>
+            {right && (
+              <div className="rail scroll">
+                <h3>工作区</h3>
+                <small>{t.cwd}</small>
+                {!!t.plan?.length && (
+                  <section>
+                    <h3>任务进度</h3>
+                    {t.plan.map((step, i) => (
+                      <p className="row" key={i}>
+                        {step.status === 'completed' ? (
+                          <CheckIcon />
+                        ) : step.status === 'inProgress' ? (
+                          <i className="spinner" />
+                        ) : null}
+                        {step.step}
+                      </p>
+                    ))}
+                  </section>
+                )}
+                <section>
+                  <h3>文件变更 · {changes.length}</h3>
+                  {changes.map((m) => (
+                    <Transcript key={m.id} item={m} />
+                  ))}
+                </section>
+                <section>
+                  <h3>协作消息</h3>
+                  {chats.map((m) => (
+                    <Transcript key={m.id} item={m} />
+                  ))}
+                  <button className="outline" onClick={peers}>
+                    <MentionIcon />
+                    联系其他会话
+                  </button>
+                </section>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+      {(modal === 'create' || modal === 'rename') && (
+        <Modal title={modal === 'create' ? '新建会话' : '重命名'} close={close}>
+          {modal === 'create' && (
+            <>
+              <label>项目</label>
+              <select value={cwd} onChange={(e) => setCwd(e.target.value)}>
+                <option value="">选择项目</option>
+                {Array.from(new Set([...projects, ...(cwd ? [cwd] : [])])).map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+              <button className="outline" onClick={choose}>
+                <FileDirectoryIcon />
+                选择文件夹
+              </button>
+            </>
+          )}
+          <label>
+            会话名称
+            <input
+              autoFocus
+              maxLength={64}
+              value={name}
+              placeholder="例如，消息队列修复"
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.nativeEvent.isComposing &&
+                  name.trim() &&
+                  (cwd || modal === 'rename')
+                )
+                  void confirm()
+              }}
+            />
+          </label>
+          <div className="actions">
+            <button onClick={close}>取消</button>
+            <button
+              className="primary"
+              disabled={!name.trim() || (!cwd && modal === 'create')}
+              onClick={confirm}
+            >
+              {modal === 'create' ? '创建' : '保存'}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {modal === 'search' && (
+        <Modal title="搜索会话" close={close}>
+          <input autoFocus value={query} onChange={(e) => filter(e.target.value)} />
+          {threads
+            .filter((x) =>
+              [x.name, x.cwd, x.task].some((v) => v.toLowerCase().includes(query.toLowerCase()))
+            )
+            .map(row)}
+        </Modal>
+      )}
+      {t && modal === 'models' && (
+        <Modal title="模型" close={close}>
+          {s.models?.map((m) => (
+            <button
+              className="session"
+              key={m.id}
+              onClick={async () => {
+                if (await run({ type: 'configure', id, model: m.id, effort: m.defaultEffort || '' }))
+                  close()
+              }}
+            >
+              {m.label}
+              {m.id === t.model && <CheckIcon />}
+            </button>
+          ))}
+        </Modal>
+      )}
+      {t && modal === 'effort' && (
+        <Modal title="推理强度" close={close}>
+          {currentModel?.efforts.map((e) => (
+            <button
+              className="session"
+              key={e}
+              onClick={async () => {
+                if (await run({ type: 'configure', id, model: currentModel.id, effort: e })) close()
+              }}
+            >
+              {e}
+              {e === (t.effort || currentModel.defaultEffort) && <CheckIcon />}
+            </button>
+          ))}
+        </Modal>
+      )}
+      {modal === 'settings' && (
+        <Modal title="设置" close={close}>
+          <p>
+            {s.account} · {s.deviceName}
+          </p>
+          <p>{s.codex || 'Codex 未连接'}</p>
+          <button className="outline" onClick={() => run({ type: 'logout' })}>
+            返回登录页
+          </button>
+        </Modal>
+      )}
+      {modal === 'peers' && (
+        <Modal title="会话协作" close={close}>
+          {contact ? (
+            <>
+              <p>{contact.name}</p>
+              <textarea
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="发送协作任务…"
+              />
+              <button
+                className="primary"
+                disabled={!message.trim()}
+                onClick={async () => {
+                  if (await run({ type: 'send', contact, text: message, id })) close()
+                }}
+              >
+                发送
+              </button>
+            </>
+          ) : (
+            <>
+              {s.contacts
+                .filter((c) => c.device !== s.device || c.id !== id)
+                .map((c) => (
+                  <button className="session" key={c.device + c.id} onClick={() => setContact(c)}>
+                    <Avatar id={c.id} />
+                    {c.name}
+                    <small>{c.device === s.device ? '本机' : c.device}</small>
+                  </button>
+                ))}
+              {s.contacts.length < 2 && <p>暂无其他会话</p>}
+            </>
+          )}
+        </Modal>
+      )}
+    </>
+  )
+}
+function App() {
+  const [snapshot, set] = useState<Snapshot>()
+  const [err, warn] = useState('')
+  const run: Run = async (a) => {
+    try {
+      warn('')
+      return (await window.studio.invoke(a)) ?? (a.type === 'workspace' ? undefined : 'ok')
+    } catch (e) {
+      warn(String(e))
+      return undefined
+    }
+  }
+  useEffect(() => {
+    const stop = window.studio.watch(set)
+    void run({ type: 'snapshot' })
+    return stop
+  }, [])
+  if (!snapshot) return null
+  return (
+    <>
+      {snapshot.login ? (
+        <LoginPage login={snapshot.login} deviceName={snapshot.deviceName} run={run} />
+      ) : (
+        <Workspace key={snapshot.account} s={snapshot} run={run} />
+      )}
+      {err && (
+        <button className="toast" onClick={() => warn('')}>
+          {err}
+          <XIcon />
+        </button>
+      )}
+    </>
+  )
+}
+if (navigator.platform.startsWith('Mac')) document.body.classList.add('mac')
+createRoot(document.getElementById('root')!).render(<App />)

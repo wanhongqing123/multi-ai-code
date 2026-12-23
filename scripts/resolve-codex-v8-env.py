@@ -17,7 +17,8 @@ import urllib.request
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CODEX_ROOT = REPO_ROOT / "third_party" / "aicli" / "codex"
+# Studio resolves pins from its independent, unmodified upstream checkout.
+CODEX_ROOT = Path(os.environ.get("MAISTUDIO_CODEX_SOURCE", REPO_ROOT / "third_party/aicli/codex"))
 CODEX_SCRIPTS = CODEX_ROOT / "scripts"
 sys.path.insert(0, str(CODEX_SCRIPTS))
 

@@ -968,7 +968,9 @@ describe('tencent IM client helpers', () => {
       to: 'desktop-b',
       conversationType: 'C2C',
       payload: { file },
-      cloudCustomData: createRemoteImCloudCustomData('human')
+      cloudCustomData: createRemoteImCloudCustomData('human', undefined, undefined, {
+        kind: 'image', name: file.name, size: file.size
+      })
     })
     expect(sdkMock.chat.sendMessage).toHaveBeenCalledTimes(1)
   })
@@ -1032,7 +1034,9 @@ describe('tencent IM client helpers', () => {
       to: 'desktop-b',
       conversationType: 'C2C',
       payload: { file },
-      cloudCustomData: createRemoteImCloudCustomData('machine', undefined, artifact)
+      cloudCustomData: createRemoteImCloudCustomData('machine', undefined, artifact, {
+        kind: 'file', name: file.name, size: file.size
+      })
     })
     expect(sdkMock.chat.sendMessage).toHaveBeenCalledTimes(1)
   })
@@ -1969,4 +1973,25 @@ describe('tencent IM roamed history helpers', () => {
     expect(getSentRemoteMessageId({})).toBeNull()
     expect(getSentRemoteMessageId(null)).toBeNull()
   })
+})
+
+it('keeps session-addressed Tencent files out of active project execution', () => {
+  const attachment = { kind: 'image' as const, name: '图.png', size: 123 }
+  const meta = createRemoteImCloudCustomData('human', undefined, undefined, attachment)
+  expect(parseRemoteImCloudMetadata(meta)?.attachment).toEqual(attachment)
+  const msg = { from: 'phone', type: 'TIMFileElem', payload: { fileUrl: 'https://example.com/p.png' } }
+  expect(extractTencentImFileMessages({ data: [msg] })).toHaveLength(1)
+  const original = {
+    ...msg, cloudCustomData: meta, payload: { ...msg.payload, fileName: '图.png', fileSize: 123 }
+  }
+  expect(extractTencentImImageMessages({ data: [original] })).toHaveLength(1)
+  expect(extractTencentImFileMessages({ data: [original] })).toHaveLength(0)
+  expect(extractTencentImMessageParts(original).image?.imageUrl).toBe(msg.payload.fileUrl)
+  expect(extractTencentImMessageParts({ ...msg, cloudCustomData: meta }).image).toBeNull()
+  for (const studio of [null, { ns: 'maistudio.session', v: 1, kind: 'input' }]) {
+    const cloudCustomData = JSON.stringify({ ...JSON.parse(meta), studio })
+    const routed = { ...msg, cloudCustomData }
+    expect(extractTencentImFileMessages({ data: [routed] })).toHaveLength(0)
+    expect(extractTencentImMessageParts(routed).file).toBeNull()
+  }
 })

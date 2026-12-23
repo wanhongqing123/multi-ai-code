@@ -1,3 +1,4 @@
+import { hasStudioRoute, imageMime, validMedia, type MediaDescriptor } from '../../electron/remote-im/attachment.js'
 import type {
   RemoteImConfig,
   RemoteImIncomingAudioMessage,
@@ -88,6 +89,7 @@ export function parseRemoteImActivityData(value: unknown): RemoteImActivitySigna
 }
 
 interface RemoteImCloudMetadata {
+  attachment?: MediaDescriptor
   namespace: typeof REMOTE_IM_CLOUD_METADATA_NAMESPACE
   /** The sender's protocol version. May be newer than ours; see the gate in the parser. */
   version: number
@@ -136,15 +138,22 @@ function parseRemoteImMessageQuote(value: unknown): RemoteImMessageQuote | undef
 export function createRemoteImCloudCustomData(
   origin: RemoteImMessageOrigin,
   interaction?: RemoteImTextInteraction,
-  artifact?: RemoteImGitDiffArtifact
+  artifact?: RemoteImGitDiffArtifact,
+  attachment?: MediaDescriptor
 ): string {
-  return JSON.stringify({
+  const data = JSON.stringify({
     namespace: REMOTE_IM_CLOUD_METADATA_NAMESPACE,
     version: REMOTE_IM_CLOUD_METADATA_VERSION,
     origin,
+    ...(attachment && validMedia(attachment) ? { attachment } : {}),
     ...(interaction ? { interaction } : {}),
     ...(artifact ? { artifact } : {})
   } satisfies RemoteImCloudMetadata)
+  // Match iOS. Never displace a diff or approval when the optional file
+  // descriptor would put an ordinary message over the metadata budget.
+  return attachment && new TextEncoder().encode(data).length > 1000
+    ? createRemoteImCloudCustomData(origin, interaction, artifact)
+    : data
 }
 
 const APPROVAL_TOKEN_PATTERN = /^approval-[A-Za-z0-9_-]{1,191}$/
@@ -302,6 +311,7 @@ export function parseRemoteImCloudMetadata(value: unknown): RemoteImCloudMetadat
       namespace: REMOTE_IM_CLOUD_METADATA_NAMESPACE,
       version,
       origin,
+      ...(validMedia(raw.attachment) ? { attachment: raw.attachment } : {}),
       ...(captionAbove ? { captionAbove } : {}),
       ...(artifact ? { artifact } : {}),
       ...(quote ? { quote } : {})
@@ -686,6 +696,25 @@ function getImageInfoScore(info: Record<string, unknown>): number {
 function getImagePayload(
   message: Record<string, unknown>
 ): Omit<TencentImImageMessage, 'remoteMessageId' | 'fromUserId' | 'toUserId' | 'createdAt'> | null {
+  // An original image can arrive as TIMFileElem. Match both native fields
+  // before routing it as a picture, and never submit it a second time as a file.
+  if (isTencentFileMessage(message)) {
+    const meta = messageMetadata(message)
+    const image = meta?.attachment
+    if (meta?.version !== 2 || image?.kind !== 'image') return null
+    const file = getFilePayload(message)
+    if (!file || file.fileName !== image.name || file.sizeBytes !== image.size) return null
+    return {
+      imageUrl: file.fileUrl,
+      thumbnailUrl: null,
+      width: null,
+      height: null,
+      uuid: file.uuid,
+      fileName: image.name,
+      sizeBytes: image.size,
+      mimeType: imageMime(image.name) ?? null
+    }
+  }
   if (!isTencentImageMessage(message)) return null
   const payload = message.payload
   if (!payload || typeof payload !== 'object') return null
@@ -841,6 +870,7 @@ export function extractTencentImMessageParts(message: Record<string, unknown>): 
     caption: null,
     captionAbove: false
   }
+  if (hasStudioRoute(message.cloudCustomData)) return parts
   const elements = getTencentImMessageElements(message)
   for (let index = 0; index < elements.length; index += 1) {
     const element = elements[index]
@@ -890,6 +920,7 @@ export function extractTencentImTextMessages(event: unknown): TencentImTextMessa
   return data.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const message = item as Record<string, unknown>
+    if (hasStudioRoute(message.cloudCustomData)) return []
     const text = getTextPayload(message)
     if (!text) return []
     const from = typeof message.from === 'string' ? message.from : ''
@@ -930,6 +961,7 @@ export function extractTencentImRoamedTextMessages(
   return messageList.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const message = item as Record<string, unknown>
+    if (hasStudioRoute(message.cloudCustomData)) return []
     const text = getTextPayload(message)
     if (!text) return []
     const remoteMessageId = typeof message.ID === 'string' && message.ID.trim() ? message.ID : null
@@ -959,6 +991,7 @@ export function extractTencentImImageMessages(event: unknown): TencentImImageMes
   return data.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const message = item as Record<string, unknown>
+    if (hasStudioRoute(message.cloudCustomData)) return []
     const image = getImagePayload(message)
     if (!image) return []
     const from = typeof message.from === 'string' ? message.from : ''
@@ -984,8 +1017,9 @@ export function extractTencentImFileMessages(event: unknown): TencentImFileMessa
   return data.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const message = item as Record<string, unknown>
+    if (hasStudioRoute(message.cloudCustomData)) return []
     const file = getFilePayload(message)
-    if (!file) return []
+    if (!file || getImagePayload(message)) return []
     const from = typeof message.from === 'string' ? message.from : ''
     if (!from) return []
     const metadata = messageMetadata(message)
@@ -1010,6 +1044,7 @@ export function extractTencentImAudioMessages(event: unknown): TencentImAudioMes
   return data.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const message = item as Record<string, unknown>
+    if (hasStudioRoute(message.cloudCustomData)) return []
     const audio = getAudioPayload(message)
     if (!audio) return []
     const from = typeof message.from === 'string' ? message.from : ''
@@ -1588,6 +1623,7 @@ export async function connectTencentImClient(input: {
     for (const item of data) {
       if (!item || typeof item !== 'object') continue
       const message = item as Record<string, unknown>
+      if (hasStudioRoute(message.cloudCustomData)) continue
       const fromUserId = typeof message.from === 'string' ? message.from : ''
       if (!fromUserId) continue
       const remoteMessageId = typeof message.ID === 'string' ? message.ID : null
@@ -2078,7 +2114,9 @@ export async function connectTencentImClient(input: {
               to: toUserId,
               conversationType: TencentCloudChat.TYPES?.CONV_C2C ?? 'C2C',
               payload: { file },
-              cloudCustomData: createRemoteImCloudCustomData(options.origin ?? 'machine')
+              cloudCustomData: createRemoteImCloudCustomData(options.origin ?? 'machine', undefined, undefined, {
+                kind: 'image', name: file.name, size: file.size
+              })
             })
         })
         emitRuntimeLog('send:image:resolved', {
@@ -2122,7 +2160,8 @@ export async function connectTencentImClient(input: {
               cloudCustomData: createRemoteImCloudCustomData(
                 options.origin ?? 'machine',
                 undefined,
-                options.artifact
+                options.artifact,
+                { kind: 'file', name: file.name, size: file.size }
               )
             })
         })

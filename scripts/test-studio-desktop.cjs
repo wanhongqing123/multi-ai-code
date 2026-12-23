@@ -29,6 +29,9 @@ let toolReceived = false,
   started,
   releaseA
 const began = new Promise((resolve) => (started = resolve))
+let notifyPartial, finishMessage
+const partial = new Promise((resolve) => (notifyPartial = resolve))
+const resume = new Promise((resolve) => (finishMessage = resolve))
 const server = createServer(async (req, res) => {
   let data = ''
   for await (const chunk of req) data += chunk
@@ -78,7 +81,7 @@ const server = createServer(async (req, res) => {
   if (label === 'P') assert(JSON.stringify(p.input).includes('input_image'), 'missing drawing')
   if (label === 'D') assert(JSON.stringify(p.input).includes('OK_B'), 'resumed native thread lacks B')
   if (label === 'B') assert(!JSON.stringify(p.input).includes('CASE_A'), 'different thread leaked into B')
-  const answer = () => {
+  const answer = async () => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, payload) =>
       res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...payload }) + '\n\n')
@@ -112,7 +115,16 @@ const server = createServer(async (req, res) => {
       console.log('tool received correct sibling', toolReceived)
     }
     emit('response.output_item.added', { output_index: 0, item })
-    emit('response.output_text.delta', { item_id: item.id, output_index: 0, content_index: 0, delta: text })
+    // Hold B between chunks, long enough for the workspace to publish a
+    // snapshot if assistant deltas ever start leaking into the transcript.
+    const chunk = (delta) =>
+      emit('response.output_text.delta', { item_id: item.id, output_index: 0, content_index: 0, delta })
+    if (label === 'B') {
+      chunk(text.slice(0, 2))
+      notifyPartial()
+      await resume
+      chunk(text.slice(2))
+    } else chunk(text)
     emit('response.output_item.done', {
       output_index: 0,
       item: { ...item, content: [{ type: 'output_text', text }] }
@@ -343,7 +355,12 @@ const test = async () => {
   await open('扫码登录')
   assert.equal(await approval.innerText(), '请求批准')
   await input('B')
+  await Promise.race([partial, page.waitForTimeout(35000)])
+  await page.waitForTimeout(250)
+  assert.equal(await page.locator('article .prose').count(), 0)
+  finishMessage()
   await ok('B')
+  assert.deepEqual(await page.locator('article .prose').allTextContents(), ['OK_B'])
   assert(!(await page.getByText('OK_A').count()))
   releaseA()
   await page.locator('.session').filter({ hasText: '消息队列修复' }).click()
@@ -542,6 +559,7 @@ test()
     } catch {}
   })
   .finally(async () => {
+    finishMessage()
     if (app) await app.close().catch(() => {})
     server.closeAllConnections()
     server.close()

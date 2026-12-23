@@ -265,7 +265,7 @@ it('survives interrupted runtime without resubmitting unconfirmed work', async (
   expect(messages.at(-1)).toMatchObject({ replyTo: p.id, kind: 'error' })
 })
 
-it('preserves streamed text, command snapshots, changes and structured questions', async () => {
+it('publishes completed messages while streaming command output and preserving changes and questions', async () => {
   const h = start(),
     id = h.create('/a', 'one')
   await h.input(h.thread(id), 'go')
@@ -283,6 +283,10 @@ it('preserves streamed text, command snapshots, changes and structured questions
   expect(answer).toHaveBeenCalledWith({ answers: { opt: { answers: ['A'] } } })
   h.receive('item/agentMessage/delta', { ...ids, itemId: 'assistant', delta: '好' })
   h.receive('item/agentMessage/delta', { ...ids, itemId: 'assistant', delta: '的' })
+  expect(h.thread(id).items.filter((x) => x.kind === 'assistant')).toEqual([])
+  const comment = { type: 'agentMessage', id: 'assistant', phase: 'commentary', text: '好的' }
+  h.receive('item/completed', { ...ids, item: comment })
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'assistant', delta: '迟到的文本' })
   h.receive('item/started', { ...ids, item: { type: 'commandExecution', command: 'pwd', id: 'shell' } })
   h.receive('item/commandExecution/outputDelta', { ...ids, itemId: 'shell', delta: '/a' })
   h.receive('item/completed', {
@@ -296,6 +300,37 @@ it('preserves streamed text, command snapshots, changes and structured questions
       .map((x) => x.text)
   ).toEqual(['好的', '/a', 'b\n-x\n+y'])
   done(h, id, 'done')
+})
+
+// A replacement answer may have a different item ID. Text similarity cannot
+// distinguish a superseded draft from two intentional completed messages.
+it('publishes each completed item once and returns just the final answer to IM', async () => {
+  const h = start()
+  observe(h)
+  const id = h.create('/repo', 'retry')
+  const input = frame(phone, h.box.addr(id), 'input', 'question')
+  h.box.receive('A', encode(input))
+  await tick()
+  const thread = h.thread(id)
+  const ids = { threadId: thread.threadId, turnId: h.data.active[id].turn }
+  h.receive('item/started', { ...ids, item: { type: 'agentMessage', id: 'draft', text: '' } })
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'draft', delta: 'abandoned' })
+  expect(thread.items.filter((x) => x.kind === 'assistant')).toEqual([])
+  expect(JSON.stringify(h.data)).not.toContain('abandoned')
+  const comment = { type: 'agentMessage', id: 'note', phase: 'commentary', text: 'checking' }
+  h.receive('item/completed', { ...ids, item: comment })
+  const final = { type: 'agentMessage', id: 'final', phase: 'final_answer', text: 'result' }
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'final', delta: 'res' })
+  expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking'])
+  h.receive('item/completed', { ...ids, item: final })
+  h.receive('item/completed', { ...ids, item: final })
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'draft', delta: 'late' })
+  expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking', 'result'])
+  expect(messages.filter((m) => m.kind === 'result')).toHaveLength(0)
+  h.receive('turn/completed', { threadId: ids.threadId, turn: { id: ids.turnId, status: 'completed' } })
+  await tick()
+  expect(messages.filter((m) => m.kind === 'result')).toMatchObject([{ text: 'result', replyTo: input.id }])
+  h.close()
 })
 
 it('applies reviewer and sandbox per local turn, isolating IM and other sessions', async () => {

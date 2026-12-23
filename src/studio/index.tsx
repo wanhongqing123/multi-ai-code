@@ -35,6 +35,7 @@ import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { MessageRail } from './MessageRail'
+import { transcriptItems } from './transcript'
 import { LoginPage, CodexLogin } from './Login'
 
 declare global {
@@ -646,7 +647,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       </div>
                     )}
                     {/* The header identifies this session. Only collaboration messages need a sender. */}
-                    {t.items.map((item) => (
+                    {transcriptItems(t.items).map((item) => (
                       <Transcript key={item.id} item={item} thread={id} />
                     ))}
                     {t.prompts.map((p) => (

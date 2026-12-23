@@ -546,23 +546,28 @@ export class Studio {
       }
       return
     }
+    // A retry can abandon a streamed agent item and finish under another ID.
+    // Only item/completed carries the authoritative body. Keep partial text
+    // out of workspace snapshots, disk and the final IM receipt.
+    if (method === 'item/agentMessage/delta') return
     const raw = p.item
     const id = raw?.id ?? p.itemId
     if (!id) return
     const uid = job.id + '/' + id
     const prior = t.items.find((x) => x.id === uid)
     let next: Item | undefined
-    if (method === 'item/agentMessage/delta' || method === 'item/commandExecution/outputDelta') {
+    if (method === 'item/commandExecution/outputDelta') {
       if (prior?.status === 'completed') return
-      const kind = method === 'item/agentMessage/delta' ? 'assistant' : 'command'
-      next = { id: uid, kind, title: prior?.title, text: limit((prior?.text ?? '') + p.delta) }
+      next = { id: uid, kind: 'command', title: prior?.title, text: limit((prior?.text ?? '') + p.delta) }
     } else if (method === 'item/started' || method === 'item/completed') {
       const done = method === 'item/completed'
       const status = done ? (raw.status ?? 'completed') : 'inProgress'
       if (raw.type === 'agentMessage') {
-        const text = raw.text || prior?.text || ''
-        if (done && raw.phase !== 'commentary' && text) job.answer = text
-        next = { id: uid, kind: 'assistant', text: limit(text), status }
+        if (!done || prior?.status === 'completed' || !raw.text?.trim()) return
+        // Completed commentary is visible locally. Only a terminal answer
+        // (or an older provider's unphased answer) supplies the IM result.
+        if (raw.phase == null || raw.phase === 'final_answer') job.answer = raw.text
+        next = { id: uid, kind: 'assistant', text: limit(raw.text), status }
       } else if (raw.type === 'commandExecution') {
         const explored = raw.commandActions?.filter((a: Json) =>
           ['read', 'listFiles', 'search'].includes(a.type)

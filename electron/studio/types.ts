@@ -58,6 +58,8 @@ export type Login = {
   code?: string
 }
 export type CodexPhase = 'checking' | 'required' | 'authorizing' | 'ready' | 'disconnected'
+// Display-only MaiChat owner data, never the device account or the Codex identity.
+export type OwnerProfile = { nickname?: string; avatar?: string }
 export type Snapshot = {
   fullScreen: boolean
   codexHome?: string
@@ -66,6 +68,7 @@ export type Snapshot = {
   deviceName: string
   login?: Login
   account?: string
+  ownerProfile?: OwnerProfile
   device?: string
   models?: Model[]
   connected?: boolean

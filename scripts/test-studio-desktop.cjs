@@ -212,6 +212,10 @@ const test = async () => {
   await page.getByTitle('展开侧栏').click()
   await page.getByTitle('收起工作区').click()
   await page.getByTitle('展开工作区').click()
+  // The owner badge is separate from the per-session robot icons.
+  assert.equal(await page.locator('.account-avatar').innerText(), '本')
+  await page.locator('.account-profile').click()
+  await page.getByLabel('关闭', { exact: true }).click()
   await page.getByTitle('设置').click()
   assert.equal(await page.locator('.path-link').innerText(), home)
   await page.getByLabel('关闭', { exact: true }).click()

@@ -10,7 +10,7 @@ import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
 import { connectIm } from './relay'
 import { Studio, initial, type State } from './studio'
-import type { Action, Login, Snapshot } from './types'
+import type { Action, Login, OwnerProfile, Snapshot } from './types'
 
 // Keep both application state and Codex homes separate from 2.x, the global
 // CLI, and other owners. The userData override is only for development QA.
@@ -37,6 +37,7 @@ let login: Login = { status: 'offline' },
 let access: CodexAccess | undefined
 let workspaceVisible = false
 let imStarted = false
+let ownerProfile: OwnerProfile | undefined
 let expires: NodeJS.Timeout | undefined
 const picked = new Set<string>()
 const quota = new QuotaMonitor(update)
@@ -71,6 +72,7 @@ function update() {
     deviceName: hostname(),
     login: studio ? undefined : { ...login, localAllowed: localAllowed && login.status === 'offline' },
     account: studio?.self.owner,
+    ownerProfile: ready ? ownerProfile : undefined,
     device: studio?.self.device,
     connected: studio?.box.connected,
     models: ready?.models,
@@ -90,6 +92,7 @@ function shutdown() {
   access?.close()
   access = undefined
   imStarted = false
+  ownerProfile = undefined
   server?.close()
   studio?.close()
   studio = undefined
@@ -147,7 +150,12 @@ function startIm(active: Studio) {
       (from, data) => {
         if (studio === active && access?.phase === 'ready') active.box.receive(from, data)
       },
-      (ready) => active.box.onlineChanged(ready)
+      (ready) => active.box.onlineChanged(ready),
+      (profile) => {
+        if (studio !== active) return
+        ownerProfile = profile
+        update()
+      }
     )
       .then((t) => active.box.attach(t))
       .catch(() => {

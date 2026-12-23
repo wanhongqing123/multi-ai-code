@@ -8,6 +8,7 @@ const { mock, events } = vi.hoisted(() => {
   const events = new Map<string, (payload?: unknown) => void>()
   const mock = {
     on: (key: string, fn: () => void) => events.set(key, fn),
+    getUserProfile: vi.fn(),
     destroy: vi.fn(async () => {}),
     login: vi.fn(async () => {}),
     createCustomMessage: vi.fn((m) => m),
@@ -19,6 +20,7 @@ vi.mock('@tencentcloud/lite-chat', () => ({
   default: {
     create: () => mock,
     EVENT: {
+      FRIEND_LIST_UPDATED: 'friends',
       SDK_READY: 'ready',
       SDK_NOT_READY: 'offline',
       KICKED_OUT: 'logout',
@@ -75,4 +77,40 @@ it('accepts only incoming C2C custom data for the logged-in IM account and drops
   transport.close()
   events.get('message')!(valid)
   expect(recv).toHaveBeenCalledTimes(1)
+})
+
+it('reads only the human owner profile, rejecting stale updates and non-HTTPS photos', async () => {
+  const identity: Identity = {
+    owner: 'whq',
+    device: 'device',
+    im: {
+      sdkAppId: 1,
+      self: 'device-im',
+      human: 'owner-im',
+      peers: {},
+      sig: 'fixture',
+      expires: Date.now() + 60000
+    }
+  }
+  const notify = vi.fn()
+  const transport = await connectIm(identity, vi.fn(), vi.fn(), notify)
+  const photo = 'https://images.invalid/person.jpg'
+  const data = [
+    { userID: 'device-im', nick: 'wrong' },
+    { userID: 'owner-im', nick: '  昵称  ', avatar: photo, custom: 'private' }
+  ]
+  mock.getUserProfile.mockResolvedValueOnce({ data })
+  events.get('ready')!()
+  await Promise.resolve()
+  expect(mock.getUserProfile).toHaveBeenCalledWith({ userIDList: ['owner-im'] })
+  expect(notify).toHaveBeenCalledWith({ nickname: '昵称', avatar: photo })
+  mock.getUserProfile.mockResolvedValueOnce({ data: [{ userID: 'owner-im', avatar: 'file:///blocked' }] })
+  events.get('friends')!()
+  await Promise.resolve()
+  expect(notify).toHaveBeenLastCalledWith({ nickname: undefined, avatar: undefined })
+  mock.getUserProfile.mockResolvedValueOnce({ data })
+  events.get('friends')!()
+  transport.close()
+  await Promise.resolve()
+  expect(notify).toHaveBeenCalledTimes(2)
 })

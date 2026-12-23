@@ -1,13 +1,30 @@
 import type { Identity } from './auth'
 import type { Json } from './codex'
 import type { Transport } from './protocol'
+import type { OwnerProfile } from './types'
+
+// Studio logs into IM as a device. getMyProfile would return the wrong face.
+// Only forward the owner's presentation fields, not the full SDK profile.
+function ownerProfile(data: unknown, human: string): OwnerProfile | undefined {
+  if (!Array.isArray(data)) return
+  const row = data.find((p) => p?.userID === human)
+  if (!row) return
+  const nickname = typeof row.nick === 'string' ? row.nick.trim() || undefined : undefined
+  let avatar: string | undefined
+  if (typeof row.avatar === 'string' && URL.canParse(row.avatar)) {
+    const url = new URL(row.avatar)
+    if (url.protocol === 'https:' && !url.username && !url.password) avatar = url.href
+  }
+  return { nickname, avatar }
+}
 
 // Keep the Tencent device identity in the main process. No raw IM signing
 // material is exposed to the UI, model, child process or persisted transcript.
 export async function connectIm(
   self: Identity,
   onPacket: (from: string, data: string) => void,
-  onStatus: (ready: boolean) => void
+  onStatus: (ready: boolean) => void,
+  onOwner?: (profile: OwnerProfile) => void
 ): Promise<Transport> {
   const im = self.im
   if (!im) throw Error('未授权')
@@ -15,13 +32,29 @@ export async function connectIm(
   const chat = sdk.create({ SDKAppID: im.sdkAppId })
   let closed = false,
     ready = false
+  let profileRequest = 0
+  async function refreshOwner() {
+    if (!onOwner || closed || !ready || !im) return
+    const request = ++profileRequest
+    try {
+      const result = await chat.getUserProfile({ userIDList: [im.human] })
+      const profile = ownerProfile(result.data, im.human)
+      if (profile && !closed && ready && profileRequest === request && im.expires > Date.now()) {
+        onOwner(profile)
+      }
+    } catch {
+      // Missing profile support or a transient lookup failure must not break chat.
+    }
+  }
   function update(value: boolean) {
     if (!closed) {
       ready = value
       onStatus(value)
+      if (ready) void refreshOwner()
     }
   }
   chat.on(sdk.EVENT.SDK_READY, () => update(true))
+  if (onOwner) chat.on(sdk.EVENT.FRIEND_LIST_UPDATED, () => void refreshOwner())
   chat.on(sdk.EVENT.SDK_NOT_READY, () => update(false))
   chat.on(sdk.EVENT.KICKED_OUT, () => update(false))
   chat.on(sdk.EVENT.MESSAGE_RECEIVED, (e: Json) => {

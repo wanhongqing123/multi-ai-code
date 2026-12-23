@@ -341,19 +341,50 @@ nav .outline {
 }
 .account {
   border-top: 1px solid var(--line);
-  padding: 15px 20px;
+  padding: 12px 15px;
+  gap: 5px;
 }
-.account i,
+.account-profile {
+  padding: 4px 5px;
+  gap: 10px;
+  color: #485469;
+  font-weight: 500;
+}
+.account-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #246aed;
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+}
+.account-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.account-avatar i,
 .status i {
   width: 7px;
   height: 7px;
   background: currentColor;
   border-radius: 50%;
 }
-.account i {
+.account-avatar i {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  box-shadow: 0 0 0 2px #f5f6f9;
   color: #a2abb9;
 }
-.account i.online {
+.account-avatar i.online {
   color: #14b77c;
 }
 .status {
@@ -928,6 +959,9 @@ article .patch pre span {
 }
 .picker > button[aria-expanded='true'] {
   background: #edf1f7;
+}
+.weekly {
+  flex: none;
 }
 .weekly > button {
   width: 32px;

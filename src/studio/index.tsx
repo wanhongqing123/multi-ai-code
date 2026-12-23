@@ -97,6 +97,22 @@ function Avatar({ id }: { id: string }) {
     </span>
   )
 }
+// A missing or broken owner photo falls back to the first visible character.
+// This is independent of the robot icons identifying individual sessions.
+function AccountAvatar({ name, photo, online }: { name: string; photo?: string; online: boolean }) {
+  const [failed, setFailed] = useState(false)
+  const initial = Array.from(name.trim())[0]?.toUpperCase() || '?'
+  return (
+    <span className="account-avatar" aria-hidden="true">
+      {photo && !failed ? (
+        <img src={photo} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+      ) : (
+        initial
+      )}
+      <i className={online ? 'online' : ''} />
+    </span>
+  )
+}
 function Modal({
   title,
   close,
@@ -259,6 +275,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const [editing, edit] = useState('')
   const stream = useRef<HTMLDivElement>(null)
   const threads = s.threads
+  const ownerName = s.ownerProfile?.nickname || s.account || '本地工作区'
   const t = threads.find((r) => r.id === id)
   const [branch, setBranch] = useState('')
   useEffect(() => {
@@ -431,8 +448,19 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             })}
           </div>
           <div className="account row">
-            <b className="cut">{s.account}</b>
-            <i className={s.connected ? 'online' : ''} />
+            <button
+              className="account-profile"
+              onClick={() => show('settings')}
+              title={ownerName + (s.connected ? ' · 在线' : ' · 未连接')}
+            >
+              <AccountAvatar
+                key={s.ownerProfile?.avatar}
+                name={ownerName}
+                photo={s.ownerProfile?.avatar}
+                online={!!s.connected}
+              />
+              <span className="cut">{ownerName}</span>
+            </button>
             <WeeklyUsage weekly={s.weekly} run={run} />
             <button onClick={() => show('settings')} title="设置">
               <GearIcon />

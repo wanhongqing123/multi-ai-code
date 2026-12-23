@@ -11,6 +11,11 @@ export type Status =
   | 'interrupted'
 export type CatalogEntry = { key: string; label: string; description: string }
 export type Extras = { selection?: string; plan?: boolean; sketch?: string }
+export type CommandAction =
+  | { type: 'read'; name: string; path: string }
+  | { type: 'search'; query?: string | null; path?: string | null }
+  | { type: 'listFiles'; path?: string | null }
+  | { type: 'unknown' }
 export type Item = {
   labels?: string[]
   sketch?: boolean
@@ -19,6 +24,10 @@ export type Item = {
   text: string
   title?: string
   timestamp?: number
+  commandActions?: CommandAction[]
+  durationMs?: number
+  turnDurationMs?: number
+  step?: string
   paths?: string[]
   status?: string
 }
@@ -28,7 +37,20 @@ export type Question = {
   options?: { label: string; description?: string }[] | null
   isSecret?: boolean
 }
-export type Prompt = { id: string; label: string; questions?: Question[] }
+// Approval details stay separate from the trusted action label. Shell text
+// and paths may contain newlines and must not be parsed out of a display string.
+export type Prompt = {
+  id: string
+  label: string
+  questions?: Question[]
+  approval?: {
+    command?: string
+    cwd?: string
+    reason?: string
+    networkHost?: string
+    grantRoot?: string
+  }
+}
 export type Model = {
   id: string
   label: string

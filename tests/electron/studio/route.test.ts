@@ -429,3 +429,50 @@ it('validates the model tier and limits priority to opted-in local turns', async
   expect(calls.at(-1)?.p.serviceTierForTurn).toBeUndefined()
   h.close()
 })
+
+// Display metadata is independent of the approval callback and its scope.
+it('keeps approval fields intact and reports the original plan step and kernel timing', async () => {
+  const h = start()
+  const t = h.thread(h.create('/work', 'review'))
+  await h.input(t, 'check')
+  await tick()
+  const ids = { threadId: t.threadId, turnId: h.data.active[t.id].turn }
+  const command = "cat 'file with spaces'\npwd"
+  const item = {
+    type: 'commandExecution',
+    id: 'cmd',
+    command,
+    commandActions: [{ type: 'read', name: 'file with spaces', path: '/work/file with spaces', command }]
+  }
+  h.receive('turn/plan/updated', { ...ids, plan: [{ step: 'Inspect', status: 'inProgress' }] })
+  h.receive('item/started', { ...ids, item })
+  const reply = vi.fn()
+  h.receive(
+    'item/commandExecution/requestApproval',
+    { ...ids, command, cwd: '/work', reason: 'read only' },
+    reply,
+    2
+  )
+  const prompt = t.prompts[0]
+  expect(prompt.label).toBe('允许执行命令？')
+  expect(prompt.approval).toMatchObject({ command, cwd: '/work', reason: 'read only' })
+  await h.handle({ type: 'reply', id: t.id, prompt: prompt.id, allow: true })
+  expect(reply).toHaveBeenCalledWith({ decision: 'accept' })
+  h.receive('turn/plan/updated', { ...ids, plan: [{ step: 'Test', status: 'inProgress' }] })
+  h.receive('item/completed', { ...ids, item: { ...item, durationMs: 1250, aggregatedOutput: 'ok' } })
+  h.receive('turn/completed', {
+    threadId: ids.threadId,
+    turn: { id: ids.turnId, status: 'completed', durationMs: 142000 }
+  })
+  expect(t.items[1]).toMatchObject({
+    step: 'Inspect',
+    title: command,
+    text: 'ok',
+    durationMs: 1250,
+    turnDurationMs: 142000
+  })
+  expect(t.items[1].commandActions).toEqual([
+    { type: 'read', name: 'file with spaces', path: '/work/file with spaces' }
+  ])
+  h.close()
+})

@@ -14,6 +14,7 @@ import {
   PencilIcon,
   PlusIcon,
   SearchIcon,
+  ShieldCheckIcon,
   PeopleIcon,
   TerminalIcon,
   FileDiffIcon,
@@ -35,7 +36,7 @@ import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { MessageRail } from './MessageRail'
-import { transcriptItems } from './transcript'
+import { Timeline } from './Activity'
 import { LoginPage, CodexLogin } from './Login'
 
 declare global {
@@ -221,7 +222,7 @@ function Transcript({ item, compact = false, thread }: { item: Item; compact?: b
         {feedback && <small>{feedback}</small>}
       </div>
     )
-  if (item.kind === 'command' || item.kind === 'diff' || item.kind === 'tool' || item.kind === 'plan') {
+  if (item.kind === 'diff' || item.kind === 'plan') {
     return (
       <details
         className={item.kind === 'diff' ? 'activity patch' : 'activity'}
@@ -263,6 +264,40 @@ function Transcript({ item, compact = false, thread }: { item: Item; compact?: b
 function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run }) {
   const [answers, set] = useState<Record<string, string>>({})
   const reply = (allow: boolean) => run({ type: 'reply', id: t.id, prompt: p.id, allow, answers })
+  // The model's reason is explanatory text, separate from the exact host command.
+  if (p.approval) {
+    const { command, cwd, reason, networkHost, grantRoot } = p.approval
+    return (
+      <section className="approval-card" aria-label={p.label}>
+        <div className="row approval-title">
+          <ShieldCheckIcon size={16} />
+          <b>{p.label}</b>
+        </div>
+        {reason && <p>{reason}</p>}
+        {command && <pre aria-label="待审批命令">{command}</pre>}
+        {networkHost && <div>网络目标　{networkHost}</div>}
+        {grantRoot && <div>写入范围　{grantRoot}</div>}
+        <div className="row approval-actions">
+          {cwd && (
+            <details className="approval-directory">
+              <summary title={cwd}>
+                <FileDirectoryIcon size={14} />
+                <span className="cut">{cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span>
+                <ChevronDownIcon size={13} />
+              </summary>
+              <div>{cwd}</div>
+            </details>
+          )}
+          <button className="push" onClick={() => reply(false)}>
+            拒绝
+          </button>
+          <button className="approve-once" onClick={() => reply(true)}>
+            允许一次
+          </button>
+        </div>
+      </section>
+    )
+  }
   return (
     <div className="prompt">
       <b>{p.label}</b>
@@ -647,16 +682,29 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       </div>
                     )}
                     {/* The header identifies this session. Only collaboration messages need a sender. */}
-                    {transcriptItems(t.items).map((item) => (
-                      <Transcript key={item.id} item={item} thread={id} />
-                    ))}
-                    {t.prompts.map((p) => (
-                      <PromptView key={p.id} prompt={p} t={t} run={run} />
-                    ))}
+                    <Timeline
+                      items={t.items}
+                      render={(item) => <Transcript key={item.id} item={item} thread={id} />}
+                    />
+                    {t.prompts
+                      .filter((p) => !p.approval)
+                      .map((p) => (
+                        <PromptView key={p.id} prompt={p} t={t} run={run} />
+                      ))}
                   </article>
                 </div>
               </div>
               <footer>
+                {/* Decisions stay reachable even with the transcript folded or scrolled up. */}
+                {t.prompts.some((p) => p.approval) && (
+                  <div className="approvals scroll">
+                    {t.prompts
+                      .filter((p) => p.approval)
+                      .map((p) => (
+                        <PromptView key={p.id} prompt={p} t={t} run={run} />
+                      ))}
+                  </div>
+                )}
                 <div className="composer">
                   <DraftBar thread={t} draft={draft} change={change} />
                   <textarea

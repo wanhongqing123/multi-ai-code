@@ -1355,3 +1355,138 @@ article .patch pre span {
   flex-shrink: 0;
   max-width: 52%;
 }
+
+/* Keep operational details quieter than the answer, with independent
+   disclosure controls for the turn, the group, and the original output. */
+.turn-work > summary,
+.activity-group > summary,
+.operation > summary {
+  color: #72777e;
+  gap: 7px;
+  font-size: 13.5px;
+  line-height: 21px;
+}
+.turn-work > summary {
+  width: fit-content;
+}
+.activity-group > div {
+  padding-left: 24px;
+}
+.activity-file {
+  text-decoration: underline dotted #a4a9b2;
+  text-underline-offset: 3px;
+}
+.operation:not([open]) > summary:not(:hover, :focus-visible) svg:last-child {
+  opacity: 0;
+}
+.operation > summary:hover,
+.activity-group > summary:hover,
+.turn-work > summary:hover {
+  background: transparent;
+  color: #34383e;
+}
+.turn-work[open] > summary svg,
+.activity-group[open] > summary svg:last-child {
+  transform: rotate(90deg);
+}
+.operation .outcome,
+.activity-group .outcome {
+  color: #a54825;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.operation pre {
+  margin: 4px 0 10px 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(320px, 40vh);
+}
+.operation pre code {
+  color: #1e2735;
+  font-weight: 600;
+}
+.operation .spinner,
+.activity-group .spinner {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
+/* Bound the approval area when several commands ask at once, without
+   clipping the command or pushing the composer below the window. */
+.approvals {
+  max-height: min(360px, 42vh);
+  margin: 0 0 10px;
+  border-radius: 17px;
+  box-shadow: 0 3px 12px #151e3010;
+}
+.approval-card {
+  border: 1px solid #e1e3e6;
+  border-radius: 17px;
+  padding: 14px 16px 12px;
+  background: white;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #525963;
+  overflow-wrap: anywhere;
+}
+.approval-card + .approval-card {
+  margin-top: 8px;
+}
+.approval-title {
+  color: #202329;
+  gap: 7px;
+  font-size: 14px;
+}
+.approval-card p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.approval-card pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f5f5f6;
+  color: #282b30;
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin: 10px 0;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.approval-actions {
+  margin-top: 9px;
+  gap: 8px;
+}
+.approval-actions button {
+  flex: none;
+  border-radius: 18px;
+  padding: 6px 16px;
+  font-weight: 500;
+  background: #f1f1f2;
+  color: #202329;
+}
+.approval-actions button:hover {
+  background: #e6e6e8;
+}
+.approval-actions .approve-once {
+  background: #202329;
+  color: white;
+}
+.approval-actions .approve-once:hover {
+  background: #383b41;
+}
+.approval-directory {
+  min-width: 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.approval-directory summary {
+  font-size: 12px;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  color: #63676d;
+}
+.approval-directory[open] summary svg:last-child {
+  transform: rotate(180deg);
+}

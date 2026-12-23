@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Item } from '../../../electron/studio/types'
-import { transcriptItems } from '../../../src/studio/transcript'
+import { activitySummary, elapsed, transcriptItems, transcriptTurns } from '../../../src/studio/transcript'
 
 const reply = (id: string, status?: string, text = 'same'): Item => ({
   kind: 'assistant',
@@ -32,4 +32,56 @@ it('does not collapse completed messages, empty replacements or unrelated IDs', 
     reply('job2/m5', 'completed')
   ]
   expect(transcriptItems(items)).toBe(items)
+})
+
+// Plan and commentary boundaries must survive grouping, including old history
+// with no timing data, so summaries never merge separate turns or hide answers.
+it('groups adjacent commands by plan and turn, leaving commentary and diffs in order', () => {
+  const cmd = (id: string, step?: string): Item => ({ kind: 'command', id, step, text: '' })
+  const turns = transcriptTurns([
+    { ...cmd('a/1', 'Review'), turnDurationMs: 142000 },
+    cmd('a/2', 'Review'),
+    cmd('a/3', 'Test'),
+    reply('a/comment', 'completed'),
+    cmd('a/4'),
+    reply('a/final', 'completed'),
+    cmd('b/1'),
+    { kind: 'diff', id: 'b/patch', text: '' },
+    cmd('b/2')
+  ])
+  expect(turns[0].blocks.map((b) => (b.kind === 'message' ? b.item.id : b.items.length))).toEqual([
+    2,
+    1,
+    'a/comment',
+    1,
+    'a/final'
+  ])
+  expect(turns.slice(1).map((t) => t.id)).toEqual(['b/1', 'b/patch', 'b/2'])
+  expect(turns[0].durationMs).toBe(142000)
+  expect(turns[1].durationMs).toBeUndefined()
+  expect(elapsed(142000)).toBe('2 分钟 22 秒')
+  expect(elapsed(30)).toBe('不到 1 秒')
+})
+
+it('summarizes parsed actions without counting failed or pending commands as successes', () => {
+  const command: Item = { kind: 'command', id: 'a/1', text: '', status: 'completed' }
+  expect(
+    activitySummary([
+      {
+        ...command,
+        commandActions: [
+          { type: 'read', name: 'demo', path: 'demo' },
+          { type: 'search' },
+          { type: 'listFiles' }
+        ]
+      },
+      { ...command, commandActions: [{ type: 'read', name: 'other', path: 'other' }, { type: 'unknown' }] },
+      { ...command, kind: 'tool' },
+      { ...command, status: 'inProgress' },
+      { ...command, status: 'failed' },
+      { ...command, status: 'declined' }
+    ])
+  ).toBe(
+    '已调用 1 个工具 · 已读取 1 个文件 · 已搜索 1 次 · 已列出文件 1 次 · 已运行 1 条命令 · 1 项进行中 · 1 项失败 · 1 项已拒绝'
+  )
 })

@@ -508,7 +508,18 @@ export class Studio {
           : p.kind === 'writeStdin'
             ? '允许向进程写入？'
             : '允许执行命令？'
-        prompt = { id, label: [action, p.command, p.cwd, p.reason].filter(Boolean).join('\n') }
+        // Keep the exact command (including the shell wrapper) available for review.
+        prompt = {
+          id,
+          label: action,
+          approval: {
+            command: p.command ?? undefined,
+            cwd: p.cwd ?? undefined,
+            reason: p.reason ?? undefined,
+            networkHost: p.networkApprovalContext?.host,
+            grantRoot: p.grantRoot ?? undefined
+          }
+        }
       } else if (method === 'item/permissions/requestApproval') {
         reply({ permissions: {}, scope: 'turn' })
         return
@@ -524,6 +535,15 @@ export class Studio {
       return
     }
     if (method === 'turn/completed') {
+      // Use the kernel's elapsed time, not a sum of parallel command durations.
+      // Keep it on one activity item so it survives a restart without a new chat row.
+      const duration = p.turn.durationMs
+      if (Number.isFinite(duration) && duration >= 0) {
+        const first = t.items.find(
+          (x) => (x.kind === 'command' || x.kind === 'tool') && x.id.startsWith(job.id + '/')
+        )
+        if (first) first.turnDurationMs = duration
+      }
       const status =
         p.turn.status === 'completed'
           ? 'completed'
@@ -569,14 +589,15 @@ export class Studio {
         if (raw.phase == null || raw.phase === 'final_answer') job.answer = raw.text
         next = { id: uid, kind: 'assistant', text: limit(raw.text), status }
       } else if (raw.type === 'commandExecution') {
-        const explored = raw.commandActions?.filter((a: Json) =>
-          ['read', 'listFiles', 'search'].includes(a.type)
-        )
-        const title = explored?.length ? '探索 · ' + raw.command : raw.command
         next = {
           id: uid,
           kind: 'command',
-          title,
+          title: raw.command ?? prior?.title,
+          // The command may contain several actions. Keep the complete shell
+          // text once and use only structured metadata for the short labels.
+          commandActions:
+            raw.commandActions?.map(({ type, name, path, query }: Json) => ({ type, name, path, query })) ??
+            prior?.commandActions,
           status,
           text: limit(raw.aggregatedOutput ?? prior?.text ?? '')
         }
@@ -602,6 +623,11 @@ export class Studio {
       }
     }
     if (next) {
+      if (next.kind === 'command' || next.kind === 'tool') {
+        // A plan can advance while a command is still running.
+        next.step = prior ? prior.step : t.plan?.find((x) => x.status === 'inProgress')?.step
+        if (raw?.durationMs != null) next.durationMs = raw.durationMs
+      }
       // Preserve the first event time as deltas and the final snapshot replace one another.
       next.timestamp = prior?.timestamp ?? p.startedAtMs ?? Date.now()
       if (method === 'item/completed' && ['command', 'diff', 'tool', 'plan'].includes(next.kind)) {

@@ -17,3 +17,80 @@ export function transcriptItems(items: Item[]): Item[] {
   }
   return hidden.size ? items.filter((item) => !hidden.has(item)) : items
 }
+
+// Never fold a user bubble, file diff or unrelated turn into an activity group.
+// Assistant commentary separates adjacent runs. Keep the final reply outside.
+export type TranscriptBlock = { kind: 'message'; item: Item } | { kind: 'activity'; items: Item[] }
+export type TurnBlock = { id: string; durationMs?: number; blocks: TranscriptBlock[] }
+
+export function transcriptTurns(items: Item[]): TurnBlock[] {
+  const turns: TurnBlock[] = []
+  let current: TurnBlock | undefined
+  let job: string | undefined
+  for (const item of transcriptItems(items)) {
+    const activity = item.kind === 'command' || item.kind === 'tool'
+    const owner = activity || item.kind === 'assistant' ? item.id.split('/', 1)[0] : undefined
+    if (!current || !owner || owner !== job) {
+      current = { id: item.id, blocks: [] }
+      turns.push(current)
+      job = owner
+    }
+    if (item.turnDurationMs != null) current.durationMs = item.turnDurationMs
+    const last = current.blocks.at(-1)
+    if (!activity) current.blocks.push({ kind: 'message', item })
+    else if (last?.kind === 'activity' && last.items[0].step === item.step) last.items.push(item)
+    else current.blocks.push({ kind: 'activity', items: [item] })
+  }
+  return turns
+}
+
+export function elapsed(ms: number) {
+  if (ms < 1000) return '不到 1 秒'
+  const seconds = Math.floor(ms / 1000)
+  return [
+    seconds >= 3600 && Math.floor(seconds / 3600) + ' 小时',
+    Math.floor(seconds / 60) % 60 && (Math.floor(seconds / 60) % 60) + ' 分钟',
+    seconds % 60 && (seconds % 60) + ' 秒'
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+// Unknown or mixed shell operations stay commands so a compound command
+// that also writes files is never summarized as merely a read or search.
+export function activitySummary(items: Item[]) {
+  let reads = 0,
+    searches = 0,
+    lists = 0,
+    tools = 0,
+    commands = 0,
+    failed = 0,
+    declined = 0,
+    running = 0
+  for (const item of items) {
+    if (item.status === 'failed') failed++
+    else if (item.status === 'declined') declined++
+    else if (item.status === 'inProgress') running++
+    else if (item.kind === 'tool') tools++
+    else if (!item.commandActions?.length || item.commandActions.some((a) => a.type === 'unknown'))
+      commands++
+    else
+      for (const action of item.commandActions) {
+        if (action.type === 'read') reads++
+        if (action.type === 'search') searches++
+        if (action.type === 'listFiles') lists++
+      }
+  }
+  return [
+    tools && '已调用 ' + tools + ' 个工具',
+    reads && '已读取 ' + reads + ' 个文件',
+    searches && '已搜索 ' + searches + ' 次',
+    lists && '已列出文件 ' + lists + ' 次',
+    commands && '已运行 ' + commands + ' 条命令',
+    running && running + ' 项进行中',
+    failed && failed + ' 项失败',
+    declined && declined + ' 项已拒绝'
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}

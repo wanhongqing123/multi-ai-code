@@ -472,10 +472,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             </button>
           </div>
           <nav>
-            <button className="outline" onClick={() => create()}>
-              <PlusIcon />
-              新建会话
-            </button>
+            {/* Creation stays on the workbench and each project row. */}
             <button className={!t ? 'selected' : ''} onClick={() => open('')}>
               <AppsIcon />
               工作台

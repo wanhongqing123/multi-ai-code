@@ -259,10 +259,17 @@ function ModelMenu({
   run: Run
   close: () => void
 }) {
-  const efforts = model?.efforts ?? []
   const [list, show] = useState(!model)
   const selected = thread.effort || model?.defaultEffort || ''
   const [preview, set] = useState(selected)
+  // Delegation and persistence are separate behaviors, not steps beyond max.
+  // Keep a saved special mode visible in the last slot until the user changes it.
+  const available = model?.efforts ?? []
+  const levels = available.filter((level) => level !== 'ultra' && level !== 'persistent')
+  const efforts = levels.length ? levels : available
+  if (levels.length && available.includes(preview) && !levels.includes(preview)) {
+    efforts[efforts.length - 1] = preview
+  }
   const fast = !!(model?.fastSpeed && thread.fast)
   const choose = async (m: Model, effort: string, finish = true, speed = m.id === model?.id && fast) => {
     if (await run({ type: 'configure', id: thread.id, model: m.id, effort, fast: speed })) {

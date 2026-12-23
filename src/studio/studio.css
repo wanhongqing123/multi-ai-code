@@ -295,10 +295,6 @@ nav button {
   gap: 11px;
   font-weight: 500;
 }
-nav .outline {
-  justify-content: flex-start;
-  margin-bottom: 9px;
-}
 .projects {
   flex: 1;
   padding: 0 12px;

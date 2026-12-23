@@ -165,8 +165,16 @@ const start = async () => {
   }, project)
 }
 const open = async (name) => {
-  await page.locator('nav .outline').click()
-  await page.getByText('选择文件夹', { exact: true }).click()
+  // The workbench adds a project. A project row starts another session in it.
+  assert.equal(await page.locator('nav').getByText('新建会话').count(), 0)
+  const projectAdd = page.getByTitle('在此项目新建会话')
+  if (await projectAdd.count()) {
+    await projectAdd.first().click()
+    assert.equal(await page.locator('dialog select').inputValue(), project)
+  } else {
+    await page.getByTitle('新建会话', { exact: true }).click()
+    await page.getByText('选择文件夹', { exact: true }).click()
+  }
   await page.locator('dialog input').fill(name)
   await page.locator('dialog .primary').click()
   await page.getByText(name, { exact: true }).first().waitFor()
@@ -468,7 +476,14 @@ const test = async () => {
   await page.getByTitle('模型和推理强度').click()
   const slider = page.getByRole('slider', { name: '推理强度' })
   const speed = page.getByRole('button', { name: '快速模式', exact: true })
+  // The bundled default model advertises two extra task behaviors beyond max.
   const initial = await slider.inputValue()
+  assert.equal(await page.locator('.effort-track i').count(), 5)
+  await slider.press('Home')
+  await slider.press('ArrowRight')
+  await slider.press('ArrowRight')
+  assert.equal(await slider.getAttribute('aria-valuetext'), '高')
+  assert.equal(await slider.getAttribute('max'), '4')
   await slider.press(initial === '0' ? 'End' : 'Home')
   assert.notEqual(await slider.inputValue(), initial)
   await speed.hover()

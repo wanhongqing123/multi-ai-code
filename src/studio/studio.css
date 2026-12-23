@@ -303,6 +303,21 @@ nav .outline {
   flex: 1;
   padding: 0 12px;
 }
+/* Only the unused space below the list is a drag handle. Keep the scrolling
+   rows and buttons interactive, and never intercept input through a modal. */
+.mac .projects {
+  display: flex;
+  flex-direction: column;
+}
+.mac .projects > section {
+  flex: none;
+}
+.mac:not(:has(dialog[open])) .projects::after {
+  content: '';
+  flex: 1;
+  margin-inline: -12px;
+  -webkit-app-region: drag;
+}
 .folder {
   margin: 12px 0 3px;
   font-size: 13px;
@@ -813,10 +828,16 @@ header {
   background: #dce1ea;
   margin: 0 5px;
 }
+/* Editors open inside the toolbar. Their primary actions must keep their own contrast. */
+.add-editor .primary:disabled {
+  background: #e6ebf2;
+  color: #535e70;
+  opacity: 1;
+}
 .toolbar {
   gap: 2px;
 }
-.toolbar button:not(.round) {
+.toolbar button:not(.round, dialog button) {
   gap: 5px;
   color: #566173;
   font-size: 13px;
@@ -909,7 +930,7 @@ article:has(> .empty) {
     width: 260px;
     box-shadow: -8px 6px 20px #243b600c;
   }
-  .toolbar button:not(.round) {
+  .toolbar button:not(.round, dialog button) {
     padding: 5px;
   }
 }
@@ -1071,31 +1092,69 @@ article .patch pre span {
 .toolbar .permissions .option.full {
   color: #a24817;
 }
-.model-menu {
-  padding: 2px 8px 9px;
-}
+/* Let the two hints float above the card. Only the nested model list scrolls. */
 .model-picker .popover {
   width: 256px;
+  overflow: visible;
+  bottom: calc(100% + 5px);
+  padding: 8px 12px 12px;
+}
+.model-list {
+  max-height: min(320px, 45vh);
 }
 .effort-heading {
   position: relative;
   text-align: center;
-  line-height: 28px;
-  color: var(--blue);
+  line-height: 21px;
+  color: #0e56ae;
 }
-.effort-heading button {
+.toolbar .effort-heading button {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: -1px;
+  right: -5px;
+  padding: 0;
+  width: 26px;
+  height: 26px;
+  justify-content: center;
+  color: #81858b;
+}
+.toolbar .effort-heading .speed-toggle {
+  left: -5px;
+  right: auto;
+}
+.speed-toggle[aria-disabled='true'] {
+  cursor: default;
+  color: #a0a4aa;
+}
+.effort-heading [role='tooltip'] {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 5px);
+  background: #202429;
+  box-shadow: 0 5px 20px #0002;
+  color: white;
+  line-height: 18px;
+  border-radius: 15px;
+  padding: 6px 12px;
+  pointer-events: none;
+}
+.effort-heading [role='tooltip'] span {
+  display: block;
+  color: #ceced0;
+}
+.effort-heading button:is(:hover, :focus-visible) [role='tooltip'] {
+  display: block;
 }
 .toolbar .model-menu button.change-model {
   margin: auto;
-  max-width: 100%;
+  max-width: 84%;
+  font-size: 12px;
+  gap: 1px;
   padding: 2px 6px;
-  color: #63718a;
+  color: #64686d;
 }
 .effort-track {
-  margin: 16px 0 0;
+  margin: 12px 0 0;
   height: 24px;
   position: relative;
 }
@@ -1105,11 +1164,12 @@ article .patch pre span {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 11px;
+  padding: 0 12px;
+  box-shadow: inset 0 0 0 1px #00000008;
 }
 .track i {
   border-radius: 50%;
-  background: #929eb580;
+  background: #9ea2a799;
   width: 4px;
   height: 4px;
 }
@@ -1121,14 +1181,16 @@ article .patch pre span {
   padding: 0;
   border: 0;
   height: 24px;
+  border-radius: 24px;
+  outline-offset: 3px;
   cursor: pointer;
   background: transparent;
 }
 .effort-track input::-webkit-slider-thumb {
   appearance: none;
   background: white;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   border: 1px solid #e2e6ee;
   box-shadow: 0 1px 4px #0c215226;

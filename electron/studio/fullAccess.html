@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'" />
+    <title>完全访问权限</title>
+    <style>
+      /* The host provides a transparent, isolated surface over the entire workspace. */
+      body {
+        margin: 0;
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          'PingFang SC',
+          'Microsoft YaHei',
+          sans-serif;
+        color: #63676e;
+      }
+      dialog {
+        box-sizing: border-box;
+        width: min(520px, 94vw);
+        border: 0;
+        border-radius: 20px;
+        padding: 20px;
+        color: inherit;
+        background: #fdfcfc;
+        box-shadow:
+          0 3px 9px #0001,
+          0 0 0 1px #0001;
+      }
+      dialog::backdrop {
+        background: #0002;
+      }
+      h1,
+      li,
+      footer,
+      button {
+        display: flex;
+        align-items: center;
+      }
+      h1 {
+        margin: 0;
+        color: #202328;
+        font-size: 20px;
+        gap: 8px;
+      }
+      p {
+        margin: 12px 0 0;
+        overflow-wrap: anywhere;
+      }
+      ul {
+        margin: 12px 0 0;
+        list-style: none;
+        padding: 3px 16px;
+        background: #f2f1f1;
+        border-radius: 16px;
+      }
+      li {
+        padding: 7px 0;
+        gap: 13px;
+        font-size: 12px;
+        line-height: 18px;
+      }
+      li + li {
+        border-top: 1px solid #0001;
+      }
+      b {
+        display: block;
+        font-size: 13px;
+        color: #202328;
+      }
+      svg {
+        width: 22px;
+        height: 22px;
+        flex: none;
+      }
+      h1 svg {
+        width: 18px;
+        height: 18px;
+      }
+      footer {
+        margin-top: 14px;
+        gap: 12px;
+        justify-content: flex-end;
+      }
+      button {
+        font: inherit;
+        color: #202328;
+        border: 0;
+        border-radius: 22px;
+        height: 36px;
+        padding: 0 21px;
+        background: #f1f1f1;
+        gap: 5px;
+        cursor: pointer;
+      }
+      button:hover {
+        filter: brightness(0.96);
+      }
+      button:focus-visible {
+        outline: 2px solid #2866bf;
+        outline-offset: 2px;
+      }
+      #more {
+        display: inline;
+        padding: 0;
+        background: none;
+        color: #14559c;
+        height: auto;
+      }
+      #allow {
+        background: #f9dbdc;
+        color: #86191e;
+      }
+      #allow svg {
+        width: 15px;
+        height: 15px;
+      }
+    </style>
+  </head>
+  <body>
+    <svg style="display: none">
+      <symbol
+        id="warning"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path
+          d="M8.6 3.4a1.6 1.6 0 0 1 2.8 0L18 15a1.6 1.6 0 0 1-1.4 2.4H3.4A1.6 1.6 0 0 1 2 15Z M10 7v4m0 3v.1"
+        />
+      </symbol>
+    </svg>
+    <dialog aria-labelledby="title" aria-describedby="scope risk">
+      <h1 id="title">
+        <svg><use href="#warning" /></svg>要开启完整访问权限吗？
+      </h1>
+      <p id="scope">
+        开启后，Codex 在「<bdi id="name"></bdi
+        >」的本机任务中无需再次询问，即可执行以下操作。仅在本次运行期间有效。
+      </p>
+      <ul>
+        <li>
+          <svg viewBox="0 0 22 22">
+            <path fill="#289ef5" d="M1 6a4 4 0 0 1 4-4h4l3 2h5a4 4 0 0 1 4 4v7H1Z" />
+            <rect x="1" y="8" width="20" height="12" rx="3" fill="#63c3ff" />
+          </svg>
+          <span><b>文件和文件夹</b>读取、创建、修改、上传或删除工作区内外的文件</span>
+        </li>
+        <li>
+          <svg viewBox="0 0 22 22">
+            <rect x="2" y="2" width="18" height="18" rx="4" fill="#4d4d4d" />
+            <path
+              d="m7 9 2 2-2 2m5 0h3"
+              stroke="white"
+              fill="none"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+          <span><b>终端命令</b>运行命令、安装软件和更改系统设置</span>
+        </li>
+        <li>
+          <svg viewBox="0 0 22 22" fill="none" stroke="#33c4ed" stroke-width="1.8">
+            <circle cx="11" cy="11" r="9" />
+            <ellipse cx="11" cy="11" rx="4" ry="9" />
+            <path d="M2 11h18" />
+          </svg>
+          <span><b>互联网和已连接的应用</b>访问网站、发送数据并使用已启用的插件</span>
+        </li>
+      </ul>
+      <p id="risk">
+        可能导致敏感数据丢失或泄露，也有提示注入风险。
+        <button id="more" aria-expanded="false" aria-controls="help">了解更多</button>
+      </p>
+      <p id="help" hidden>
+        文件和网页可能包含误导模型的指令。请只在可信项目中开启。任务结束后，可在输入框的权限菜单中切回「请求批准」。远程消息仍需审批。
+      </p>
+      <footer>
+        <button id="cancel" autofocus>取消</button>
+        <button id="allow">
+          <svg><use href="#warning" /></svg>确认
+        </button>
+      </footer>
+    </dialog>
+  </body>
+</html>

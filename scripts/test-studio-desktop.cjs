@@ -59,10 +59,22 @@ const server = createServer(async (req, res) => {
   // A selected skill is appended as another user item and may quote the
   // earlier step. Match the explicit test request, not the expanded instructions.
   const hasSkillRequest = JSON.stringify(users).includes('CASE_S')
-  const label = hasSkillRequest ? 'S' : JSON.stringify(users.at(-1)).match(/CASE_([A-Z])/)?.[1] || 'X'
+  const imageOnly =
+    users.at(-1)?.content?.some((x) => x.type === 'input_image') &&
+    !JSON.stringify(users.at(-1)).includes('CASE_P')
+  const label = imageOnly
+    ? 'I'
+    : hasSkillRequest
+      ? 'S'
+      : JSON.stringify(users.at(-1)).match(/CASE_([A-Z])/)?.[1] || 'X'
   if (hasSkillRequest) assert(JSON.stringify(users).includes('studio-loopback'), 'missing skill expansion')
-  const tools = p.tools.filter((t) => t.name?.startsWith('studio_')).map((x) => x.name)
-  assert.deepEqual(tools.sort(), ['studio_session_inbox', 'studio_session_list', 'studio_session_send'])
+  // The catalog's accelerated model may defer tools. Check the wire tier
+  // there and keep all original tool checks on the fixed routing fixture.
+  if (label === 'F') assert.equal(p.service_tier, 'priority')
+  else {
+    const tools = p.tools.filter((t) => t.name?.startsWith('studio_')).map((x) => x.name)
+    assert.deepEqual(tools.sort(), ['studio_session_inbox', 'studio_session_list', 'studio_session_send'])
+  }
   if (label === 'P') assert(JSON.stringify(p.input).includes('input_image'), 'missing drawing')
   if (label === 'D') assert(JSON.stringify(p.input).includes('OK_B'), 'resumed native thread lacks B')
   if (label === 'B') assert(!JSON.stringify(p.input).includes('CASE_A'), 'different thread leaked into B')
@@ -229,17 +241,62 @@ const test = async () => {
   assert.equal(await page.locator('.path-link').innerText(), home)
   await page.getByLabel('关闭', { exact: true }).click()
   // No live account is used here. An unavailable weekly meter must not
-  // fall back to the context percentage. Reject the native elevation prompt.
+  // fall back to the context percentage. Exercise the host-owned elevation prompt.
   await page.locator('.weekly > button').click()
   await page.locator('.week-details').getByText('暂不可用').waitFor()
   await page.keyboard.press('Escape')
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 0 })
-  })
   const approval = page.getByTitle('审批方式')
-  await approval.click()
-  await page.locator('button.option.full').click()
+  // The prompt lives in a distinct sandbox without a bridge to the workspace.
+  async function prompt(accept) {
+    await approval.click()
+    await page.locator('button.option.full').click()
+    const id = await app.evaluate(async ({ webContents }) => {
+      for (let n = 0; n < 100; n++) {
+        const p = webContents.getAllWebContents().find((w) => w.getURL().startsWith('data:text/html'))
+        if (p && (await p.executeJavaScript("!!document.querySelector('dialog[open]') && !window.studio")))
+          return p.id
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      throw Error('missing confirmation view')
+    })
+    const png = await app.evaluate(async ({ webContents }, id) => {
+      const view = webContents.fromId(id)
+      await view.executeJavaScript("document.getElementById('allow').click()")
+      await new Promise((r) => setTimeout(r, 120))
+      return (await view.capturePage()).toPNG().toString('base64')
+    }, id)
+    writeFileSync(join(root, 'full-access.png'), Buffer.from(png, 'base64'))
+    await app.evaluate(
+      async ({ webContents }, [id, accept]) => {
+        const view = webContents.fromId(id)
+        if (accept === 'escape') {
+          view.focus()
+          view.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
+          return
+        }
+        const pos = await view.executeJavaScript(`(()=>{
+        const b=document.getElementById('${accept ? 'allow' : 'cancel'}').getBoundingClientRect()
+        return {x:Math.floor(b.x+b.width/2),y:Math.floor(b.y+b.height/2)}
+      })()`)
+        view.focus()
+        for (const type of ['mouseDown', 'mouseUp'])
+          view.sendInputEvent({ type, ...pos, button: 'left', clickCount: 1 })
+      },
+      [id, accept]
+    )
+    for (let n = 0; n < 80; n++) {
+      if (!(await app.evaluate(({ webContents }, id) => !!webContents.fromId(id), id))) return
+      await page.waitForTimeout(50)
+    }
+    throw Error('confirmation did not close')
+  }
+  await prompt('escape')
   assert.equal(await approval.innerText(), '请求批准')
+  await prompt(false)
+  assert.equal(await approval.innerText(), '请求批准')
+  // No task runs under full access in the isolated profile.
+  await prompt(true)
+  await approval.filter({ hasText: '完全访问' }).waitFor()
   await approval.click()
   await page.locator('button.option.review').click()
   await approval.filter({ hasText: '帮我批准' }).waitFor()
@@ -307,15 +364,48 @@ const test = async () => {
   assert((await editor.inputValue()).includes(project))
   await editor.fill('')
   await add('录制技能')
+  // Composer styles must not bleed into primary buttons inside dialogs.
+  assert.equal(
+    await page.locator('dialog .primary').evaluate((el) => getComputedStyle(el).color),
+    'rgb(255, 255, 255)'
+  )
   await page.getByText('开始录制', { exact: true }).click()
   await add('计划')
   await add('绘图')
+  const done = page.getByRole('button', { name: '添加草图' })
+  assert(await done.isDisabled())
   const box = await page.locator('canvas').boundingBox()
-  await page.mouse.move(box.x + 25, box.y + 25)
-  await page.mouse.down()
-  await page.mouse.move(box.x + 100, box.y + 70, { steps: 6 })
-  await page.mouse.up()
-  await page.getByText('添加草图', { exact: true }).click()
+  const stroke = async (x, y, dx, dy) => {
+    await page.mouse.move(box.x + x, box.y + y)
+    await page.mouse.down()
+    await page.mouse.move(box.x + x + dx, box.y + y + dy, { steps: 8 })
+    await page.mouse.up()
+  }
+  await stroke(80, 120, 100, 60)
+  assert(await done.isEnabled())
+  await page.getByTitle('撤销', { exact: true }).click()
+  assert(await done.isDisabled())
+  await page.getByTitle('重做', { exact: true }).click()
+  await page.getByTitle('选择并移动').click()
+  await stroke(80, 120, 40, 35)
+  await page.getByTitle('橡皮擦').click()
+  await stroke(120, 155, 5, 4)
+  assert(await done.isDisabled())
+  await page.getByTitle('清空', { exact: true }).waitFor()
+  await page.getByTitle('形状', { exact: true }).click()
+  await page.getByTitle('矩形', { exact: true }).click()
+  await page.getByTitle('#2563eb').click()
+  await stroke(130, 160, box.width - 260, box.height - 320)
+  await page.getByTitle('文字', { exact: true }).click()
+  await page.mouse.click(box.x + 170, box.y + 210)
+  const text = page.getByLabel('草图文字')
+  await text.fill('MaiStudio')
+  await text.press('Enter')
+  await page.getByTitle('画笔', { exact: true }).click()
+  await page.getByTitle('#000000').click()
+  await stroke(170, 275, box.width - 350, 0)
+  await shot('sketch')
+  await done.click()
   await page.locator('.draft-badges img').waitFor()
   await page.locator('.session').filter({ hasText: '消息队列修复' }).click()
   assert.equal(await page.locator('.draft-badges').count(), 0)
@@ -323,6 +413,12 @@ const test = async () => {
   await page.locator('.draft-badges img').waitFor()
   await input('P')
   await ok('P')
+  const picture = page.locator('article .sent-sketch img')
+  await page.waitForFunction(() => document.querySelector('article .sent-sketch img')?.naturalWidth > 0)
+  assert.equal(await page.locator('.with-sketch .caption').innerText(), 'CASE_P')
+  await picture.click()
+  await page.locator('.sketch-preview[open]').waitFor()
+  await page.keyboard.press('Escape')
   await add('结束录制')
   assert.equal(await page.getByLabel('技能步骤').inputValue(), '1. CASE_P')
   await page.getByPlaceholder('技能名，例如 check-build').fill('studio-loopback')
@@ -345,6 +441,48 @@ const test = async () => {
   await page.getByText('清除目标', { exact: true }).click()
   await page.locator('.draft-badges').waitFor({ state: 'hidden' })
 
+  // Image-only turns must display the actual image and no fabricated caption.
+  await add('绘图')
+  await stroke(120, 150, 230, 130)
+  await done.click()
+  await page.getByTitle('发送', { exact: true }).click()
+  await page.waitForFunction(
+    () => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0
+  )
+  assert.equal(await page.locator('.with-sketch').last().innerText(), '')
+  await ok('I')
+  await shot('sent-sketch')
+  const original = await picture.last().getAttribute('src')
+  await app.close()
+  scanned = false
+  await start()
+  await page.evaluate(() => window.studio.invoke({ type: 'local' }))
+  await page.locator('.session').filter({ hasText: '扫码登录' }).click()
+  const restored = page.locator('article .sent-sketch img')
+  await page.waitForFunction(
+    () => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0
+  )
+  assert.equal(await restored.last().getAttribute('src'), original)
+  assert.equal(await page.getByTitle('审批方式').innerText(), '请求批准')
+  await open('测试加速与重置')
+  await page.getByTitle('模型和推理强度').click()
+  const slider = page.getByRole('slider', { name: '推理强度' })
+  const speed = page.getByRole('button', { name: '快速模式', exact: true })
+  const initial = await slider.inputValue()
+  await slider.press(initial === '0' ? 'End' : 'Home')
+  assert.notEqual(await slider.inputValue(), initial)
+  await speed.hover()
+  await speed.getByRole('tooltip').waitFor()
+  await speed.click()
+  await page.locator('.speed-toggle[aria-pressed=true]').waitFor()
+  await page.getByRole('button', { name: '重置为默认' }).click()
+  await page.locator('.speed-toggle[aria-pressed=false]').waitFor()
+  assert.equal(await slider.inputValue(), initial)
+  await speed.click()
+  await page.locator('.speed-toggle[aria-pressed=true]').waitFor()
+  await page.keyboard.press('Escape')
+  await input('F')
+  await ok('F')
   console.log('GUI PASS')
 }
 test()

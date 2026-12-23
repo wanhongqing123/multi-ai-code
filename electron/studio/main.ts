@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { readFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, hostname } from 'node:os'
@@ -9,6 +10,7 @@ import { CodexServer, type Json } from './codex'
 import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
 import { connectIm } from './relay'
+import { confirmFullAccess, dismissFullAccess } from './fullAccess'
 import { saveSkill } from './additions'
 import { Studio, initial, type State } from './studio'
 import type { Action, Login, OwnerProfile, Snapshot } from './types'
@@ -67,6 +69,7 @@ const auth = new StudioLogin(
 function update() {
   if (!win || win.isDestroyed()) return
   const ready = access?.phase === 'ready' ? studio : undefined
+  if (!ready) dismissFullAccess()
   const snapshot: Snapshot = {
     fullScreen: win.isFullScreen(),
     codexHome: ready ? join(home(ready.self), 'codex') : undefined,
@@ -87,6 +90,7 @@ function update() {
   win.webContents.send('studio:update', snapshot)
 }
 function shutdown() {
+  dismissFullAccess()
   quota.reset()
   auth.stop()
   clearTimeout(expires)
@@ -121,7 +125,15 @@ function activate(identity: Identity) {
       writeFileSync(path + '.tmp', JSON.stringify(state), { mode: 0o600 })
       renameSync(path + '.tmp', path)
     },
-    update
+    update,
+    (id, png) => {
+      const folder = join(root, 'sketches')
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      writeFileSync(join(folder, id + '.png'), Buffer.from(png.split(',')[1], 'base64'), {
+        mode: 0o600,
+        flag: 'wx'
+      })
+    }
   )
   studio = active
   if (identity.im) {
@@ -168,6 +180,15 @@ function startIm(active: Studio) {
   }
 }
 
+// The multiplier comes from the catalog and varies by model. Do not infer
+// availability or a speed promise from a particular model's display name.
+function fastSpeed(m: Json) {
+  const tier = m.serviceTiers?.find((t: Json) => t.id === 'priority')
+  if (!tier && (m.serviceTiers != null || !m.additionalSpeedTiers?.includes('fast'))) return
+  const multiplier = tier?.description?.match(/(\d+(?:\.\d+)?)\s*(?:x|×|倍)/i)?.[1]
+  return multiplier ? multiplier + ' 倍速度' : '快速模式'
+}
+
 // Fetch the provider's advertised options instead of hardcoding a model from the mockup.
 async function catalog(client: CodexServer, active: Studio) {
   try {
@@ -178,7 +199,9 @@ async function catalog(client: CodexServer, active: Studio) {
       .map((m: Json) => ({
         id: m.model,
         isDefault: m.isDefault,
-        label: m.displayName || m.model,
+        // Keep the provider ID intact when formatting the display name.
+        label: (m.displayName || m.model).replace(/^(GPT-[0-9.]+)-(?=[A-Za-z])/, '$1 '),
+        fastSpeed: fastSpeed(m),
         defaultEffort: m.defaultReasoningEffort,
         efforts: m.supportedReasoningEfforts.map((e: Json) => e.reasoningEffort)
       }))
@@ -300,26 +323,34 @@ async function invoke(a: Action): Promise<string | undefined> {
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'sketch') {
+    // Only host-created local message IDs may address this profile's private drawings.
+    const item = active.thread(a.id).items.find((x) => x.id === a.message && x.kind === 'user' && x.sketch)
+    if (!item || !/^[a-f0-9-]{36}$/.test(item.id)) throw Error('草图不存在')
+    const data = await readFile(join(home(active.self), 'sketches', item.id + '.png'))
+    if (active === studio && access?.phase === 'ready')
+      return 'data:image/png;base64,' + data.toString('base64')
+    return
+  }
   if (a.type === 'refreshQuota') {
     await quota.refresh()
     return
   }
-  // The UI can request full access, but only a native user confirmation can
-  // grant it. Never send this confirmation path through IM or a tool call.
+  // Only a deliberate click in the separate host-owned view may elevate
+  // the exact local session shown in the prompt. Reject stale login changes.
   if (a.type === 'approvalMode' && a.mode === 'full') {
     const target = active.thread(a.id)
-    const result = await dialog.showMessageBox(win, {
-      type: 'warning',
-      message: '允许此会话完全访问？',
-      detail:
-        '「' +
-        target.name +
-        '」的本机任务将可访问工作区外的文件和网络，执行命令前不再询问。仅本次运行有效。',
-      buttons: ['取消', '允许完全访问'],
-      defaultId: 0,
-      cancelId: 0
-    })
-    if (result.response !== 1 || active !== studio || access?.phase !== 'ready') return
+    const name = target.name
+    const current = access
+    if (
+      !(await confirmFullAccess(win, name)) ||
+      studio !== active ||
+      access !== current ||
+      access.phase !== 'ready' ||
+      target.name !== name ||
+      active.thread(a.id) !== target
+    )
+      return
   }
   if (a.type === 'openCodexHome') {
     const error = await shell.openPath(join(home(active.self), 'codex'))

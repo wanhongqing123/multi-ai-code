@@ -339,3 +339,58 @@ it('applies reviewer and sandbox per local turn, isolating IM and other sessions
   expect(h.approvals.size).toBe(0)
   expect(start('B', structuredClone(h.data)).approvals.size).toBe(0)
 })
+
+// Empty text is valid only with a checked PNG, including while steering a live turn.
+it('keeps sketch messages tied to their turn, without injecting a visible prompt', async () => {
+  const h = start()
+  const t = h.thread(h.create('/work', 'drawing'))
+  const sketch =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC' +
+    'AAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
+  await expect(h.input(t, '')).rejects.toThrow()
+  await expect(h.input(t, '', { sketch: 'file:///not-a-png' })).rejects.toThrow()
+  await h.input(t, '', { sketch })
+  await tick()
+  expect(calls.at(-1)?.p.input).toEqual([{ type: 'image', url: sketch }])
+  await h.input(t, 'caption', { sketch })
+  expect(calls.at(-1)).toMatchObject({
+    method: 'turn/steer',
+    p: {
+      input: [
+        { type: 'text', text: 'caption' },
+        { type: 'image', url: sketch }
+      ]
+    }
+  })
+  expect(t.items).toMatchObject([
+    { sketch: true, text: '' },
+    { sketch: true, text: 'caption' }
+  ])
+  expect(JSON.stringify(t.items)).not.toContain('base64')
+  h.close()
+})
+
+// Fast mode is selected per local session. A separate incoming turn cannot inherit it.
+it('validates the model tier and limits priority to opted-in local turns', async () => {
+  const h = start()
+  const t = h.thread(h.create('/work', 'speed'))
+  const model = { id: 'demo', label: 'Demo', efforts: ['low', 'high'], defaultEffort: 'low' }
+  h.models = [model]
+  const action = { type: 'configure' as const, id: t.id, model: model.id, effort: 'high', fast: true }
+  await expect(h.handle(action)).rejects.toThrow('不支持快速模式')
+  h.models = [{ ...model, fastSpeed: '1.5 倍速度' }]
+  await h.handle(action)
+  await h.input(t, 'local')
+  await tick()
+  expect(calls.at(-1)?.p.serviceTierForTurn).toBe('priority')
+  done(h, t.id, 'done')
+  h.box.receive('A', encode(frame(phone, h.box.addr(t.id), 'input', 'remote')))
+  await tick()
+  expect(calls.at(-1)?.p.serviceTierForTurn).toBeUndefined()
+  done(h, t.id, 'reply')
+  await h.handle({ ...action, effort: 'low', fast: false })
+  await h.input(t, 'normal')
+  await tick()
+  expect(calls.at(-1)?.p.serviceTierForTurn).toBeUndefined()
+  h.close()
+})

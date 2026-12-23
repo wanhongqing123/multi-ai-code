@@ -61,7 +61,7 @@ export function MessageRail({ items, stream }: { items: Item[]; stream: RefObjec
               })
             }}
           >
-            {hover === n && <span>{m.text.slice(0, 100)}</span>}
+            {hover === n && <span>{m.text.slice(0, 100) || (m.sketch && '草图')}</span>}
           </button>
         )
       })}

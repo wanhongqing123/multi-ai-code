@@ -1,0 +1,202 @@
+/* Keep controls over the white surface but outside the exported bitmap. */
+dialog.sketch {
+  width: min(760px, 80vh, 94vw);
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  color: #555b63;
+  box-shadow:
+    0 4px 12px #0001,
+    0 0 0 1px #0001;
+}
+.sketch::backdrop {
+  background: #0002;
+  backdrop-filter: none;
+}
+.sketch canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+}
+.sketch canvas[data-tool='move'] {
+  cursor: grab;
+}
+.sketch canvas[data-tool='text'] {
+  cursor: text;
+}
+.sketch button {
+  padding: 0;
+  width: 29px;
+  height: 29px;
+  justify-content: center;
+  border-radius: 50%;
+}
+.sketch button:disabled {
+  opacity: 0.38;
+}
+.sketch button[aria-pressed='true'] {
+  background-color: #f2f2f3;
+  color: #1c2126;
+}
+.sketch-close,
+.sketch-history,
+.sketch-tools,
+.sketch-shapes,
+.sketch-colors,
+.sketch-done,
+.sketch input[type='range'],
+.sketch-text,
+.sketch [role='alert'] {
+  position: absolute;
+}
+.sketch-close {
+  left: 8px;
+  top: 11px;
+}
+.sketch-history,
+.sketch-tools,
+.sketch-shapes,
+.sketch-colors {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.sketch-history {
+  right: 8px;
+  top: 11px;
+}
+.sketch-tools,
+.sketch-shapes,
+.sketch-colors,
+.sketch [role='alert'] {
+  left: 50%;
+  transform: translateX(-50%);
+}
+.sketch-tools,
+.sketch-shapes {
+  top: 7px;
+  background: #fff;
+  border: 1px solid #0001;
+  padding: 4px;
+  border-radius: 24px;
+  box-shadow: 0 1px 4px #0001;
+}
+.sketch-shapes {
+  top: 43px;
+}
+.sketch input[type='range'] {
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 160px;
+  width: 20px;
+  padding: 0;
+  margin: 0;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  appearance: none;
+  background: linear-gradient(#ccc, #ccc) center / 2px 100% no-repeat;
+  border: none;
+}
+.sketch input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  border-radius: 50%;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border: 1px solid #ccc;
+  box-shadow: 0 2px 4px #0002;
+}
+.sketch-colors {
+  bottom: 16px;
+  gap: clamp(4px, 0.85vh, 8px);
+}
+.sketch-colors button,
+.sketch-colors input[type='color'] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 0 0 1px #0002,
+    0 1px 3px #0002;
+}
+.sketch-colors button[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 4px #206af0;
+}
+.sketch-colors input[type='color'] {
+  cursor: pointer;
+  border: 0;
+  background: conic-gradient(red, orange, yellow, lime, cyan, blue, magenta, red);
+}
+.sketch-colors input::-webkit-color-swatch-wrapper {
+  opacity: 0;
+}
+.sketch-done {
+  right: 9px;
+  bottom: 12px;
+  background: #1b2026;
+  color: white;
+}
+.sketch-done:hover {
+  background: black;
+}
+.sketch-text {
+  margin: 0;
+  padding: 1px;
+  font-size: min(22px, 2.32vh);
+  width: min(210px, 30%);
+}
+.sketch [role='alert'] {
+  bottom: 55px;
+  color: #a02327;
+}
+.sent-sketch {
+  display: block;
+  margin: 18px 0 6px auto;
+  padding: 0;
+  border: 1px solid #dce0e5;
+  background: white;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.sent-sketch img {
+  display: block;
+  width: 80px;
+  height: 80px;
+  object-fit: contain;
+}
+.bubble.with-sketch {
+  background: none;
+  padding: 0;
+}
+.with-sketch > .caption {
+  display: block;
+  background: #edf3ff;
+  width: fit-content;
+  margin-left: auto;
+  padding: 12px 17px;
+  border-radius: 17px 17px 5px 17px;
+}
+.sketch-preview {
+  width: min(800px, 88vh, 90vw);
+  padding: 0;
+}
+.sketch-preview img {
+  display: block;
+  width: 100%;
+  max-height: 88vh;
+  object-fit: contain;
+}
+.sketch-preview button {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  background: #f3f4f6;
+}

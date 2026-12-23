@@ -11,10 +11,10 @@ import {
   PlugIcon,
   PlusIcon,
   StopIcon,
-  TrashIcon,
   XIcon
 } from '@primer/octicons-react'
 import type { Action, CatalogEntry, Extras, Thread } from '../../electron/studio/types'
+import { Sketch } from './Sketch'
 import { Popup } from './ComposerControls'
 
 export type DraftTools = Extras & { label?: string; recordFrom?: number }
@@ -46,62 +46,6 @@ function Editor({ title, children, close }: { title: string; children: ReactNode
   )
 }
 
-// Draw locally on a white canvas. Attaching only updates the current draft;
-// sending it is a separate action.
-function Sketch({ attach }: { attach: (image: string) => void }) {
-  const canvas = useRef<HTMLCanvasElement>(null)
-  const [dirty, setDirty] = useState(false)
-  function clear() {
-    const ctx = canvas.current!.getContext('2d')!
-    ctx.fillStyle = 'white'
-    ctx.fillRect(0, 0, 960, 600)
-    ctx.lineCap = 'round'
-    ctx.lineWidth = 5
-    ctx.strokeStyle = '#1b3459'
-    setDirty(false)
-  }
-  useEffect(clear, [])
-  function draw(e: React.PointerEvent<HTMLCanvasElement>) {
-    const el = e.currentTarget
-    if (!el.hasPointerCapture(e.pointerId)) return
-    const rect = el.getBoundingClientRect(),
-      ctx = el.getContext('2d')!
-    const x = ((e.clientX - rect.left) * el.width) / rect.width,
-      y = ((e.clientY - rect.top) * el.height) / rect.height
-    if (e.type === 'pointerdown') {
-      ctx.beginPath()
-      ctx.moveTo(x, y)
-    }
-    ctx.lineTo(x + 0.01, y)
-    ctx.stroke()
-    setDirty(true)
-  }
-  return (
-    <>
-      <canvas
-        ref={canvas}
-        width={960}
-        height={600}
-        aria-label="草图画布"
-        onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId)
-          draw(e)
-        }}
-        onPointerMove={draw}
-      />
-      <div className="actions">
-        <button onClick={clear}>
-          <TrashIcon />
-          清空
-        </button>
-        <button className="primary" disabled={!dirty} onClick={() => attach(canvas.current!.toDataURL())}>
-          添加草图
-        </button>
-      </div>
-    </>
-  )
-}
-
 const mac = navigator.platform.startsWith('Mac')
 export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
   const [form, setForm] = useState<Form>()
@@ -128,7 +72,9 @@ export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
       return
     }
     // Never record model output, IM messages, tool results or other sessions.
-    const local = t.items.slice(draft.recordFrom).filter((x) => x.kind === 'user' && !x.title)
+    const local = t.items
+      .slice(draft.recordFrom)
+      .filter((x) => x.kind === 'user' && !x.title && x.text.trim())
     setSteps(local.map((x, i) => i + 1 + '. ' + x.text).join('\n\n'))
     setName('')
     setDescription('')
@@ -243,101 +189,104 @@ export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
           )
         }}
       </Popup>
-      {form && (
-        <Editor
-          title={{ goal: '会话目标', record: '录制技能', save: '保存技能', sketch: '绘图' }[form]}
+      {/* Confirming a sketch only attaches it to this thread's draft. */}
+      {form === 'sketch' ? (
+        <Sketch
           close={close}
-        >
-          {form === 'goal' && (
-            <>
-              <textarea
-                aria-label="目标内容"
-                placeholder="希望 Codex 持续完成什么？"
-                value={objective}
-                onChange={(e) => setObjective(e.target.value)}
-              />
-              <small>开始后，Codex 可以连续执行多轮任务。</small>
-              <div className="actions">
-                {t.goal && (
-                  <button disabled={busy} onClick={() => save({ type: 'goal', id: t.id, objective: null })}>
-                    清除目标
+          attach={(sketch) => {
+            change({ sketch })
+            close()
+          }}
+        />
+      ) : (
+        form && (
+          <Editor title={{ goal: '会话目标', record: '录制技能', save: '保存技能' }[form]} close={close}>
+            {form === 'goal' && (
+              <>
+                <textarea
+                  aria-label="目标内容"
+                  placeholder="希望 Codex 持续完成什么？"
+                  value={objective}
+                  onChange={(e) => setObjective(e.target.value)}
+                />
+                <small>开始后，Codex 可以连续执行多轮任务。</small>
+                <div className="actions">
+                  {t.goal && (
+                    <button
+                      disabled={busy}
+                      onClick={() => save({ type: 'goal', id: t.id, objective: null })}
+                    >
+                      清除目标
+                    </button>
+                  )}
+                  <button
+                    className="primary"
+                    disabled={busy || !objective.trim()}
+                    onClick={() => save({ type: 'goal', id: t.id, objective: objective.trim() })}
+                  >
+                    设置并开始
                   </button>
-                )}
-                <button
-                  className="primary"
-                  disabled={busy || !objective.trim()}
-                  onClick={() => save({ type: 'goal', id: t.id, objective: objective.trim() })}
-                >
-                  设置并开始
-                </button>
-              </div>
-            </>
-          )}
-          {form === 'record' && (
-            <>
-              <p>只记录你接下来在本会话发送的文字，结束后可编辑保存。</p>
-              <div className="actions">
-                <button onClick={close}>取消</button>
-                <button
-                  className="primary"
-                  onClick={() => {
-                    change({ recordFrom: t.items.length })
-                    close()
-                  }}
-                >
-                  开始录制
-                </button>
-              </div>
-            </>
-          )}
-          {form === 'save' && (
-            <>
-              <input
-                placeholder="技能名，例如 check-build"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <input
-                placeholder="何时使用这个技能"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-              <textarea
-                aria-label="技能步骤"
-                placeholder="录制步骤"
-                value={steps}
-                onChange={(e) => setSteps(e.target.value)}
-              />
-              <small>将保存到当前账号的 Codex 技能目录，请先移除敏感信息。</small>
-              <div className="actions">
-                <button
-                  onClick={() => {
-                    change({ recordFrom: undefined })
-                    close()
-                  }}
-                >
-                  放弃录制
-                </button>
-                <button
-                  className="primary"
-                  disabled={busy || !steps.trim() || !name.trim() || !description.trim()}
-                  onClick={() => save({ type: 'saveSkill', id: t.id, name, description, steps })}
-                >
-                  保存
-                </button>
-              </div>
-            </>
-          )}
-          {form === 'sketch' && (
-            <Sketch
-              attach={(image) => {
-                change({ sketch: image })
-                close()
-              }}
-            />
-          )}
-          {error && <p role="alert">{error}</p>}
-        </Editor>
+                </div>
+              </>
+            )}
+            {form === 'record' && (
+              <>
+                <p>只记录你接下来在本会话发送的文字，结束后可编辑保存。</p>
+                <div className="actions">
+                  <button onClick={close}>取消</button>
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      change({ recordFrom: t.items.length })
+                      close()
+                    }}
+                  >
+                    开始录制
+                  </button>
+                </div>
+              </>
+            )}
+            {form === 'save' && (
+              <>
+                <input
+                  placeholder="技能名，例如 check-build"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <input
+                  placeholder="何时使用这个技能"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+                <textarea
+                  aria-label="技能步骤"
+                  placeholder="录制步骤"
+                  value={steps}
+                  onChange={(e) => setSteps(e.target.value)}
+                />
+                <small>将保存到当前账号的 Codex 技能目录，请先移除敏感信息。</small>
+                <div className="actions">
+                  <button
+                    onClick={() => {
+                      change({ recordFrom: undefined })
+                      close()
+                    }}
+                  >
+                    放弃录制
+                  </button>
+                  <button
+                    className="primary"
+                    disabled={busy || !steps.trim() || !name.trim() || !description.trim()}
+                    onClick={() => save({ type: 'saveSkill', id: t.id, name, description, steps })}
+                  >
+                    保存
+                  </button>
+                </div>
+              </>
+            )}
+            {error && <p role="alert">{error}</p>}
+          </Editor>
+        )
       )}
     </>
   )

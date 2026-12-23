@@ -77,7 +77,7 @@ export function prepareExtras(extras: Extras | undefined, catalog?: Map<string, 
     )
       throw Error('草图格式或大小无效')
     parts.push({ type: 'image', url })
-    labels.push('草图')
+    // The transcript renders the actual attachment separately from tool labels.
   }
   return { parts, labels, plan: extras?.plan === true }
 }

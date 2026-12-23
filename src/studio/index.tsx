@@ -148,7 +148,50 @@ function StatusView({ t }: { t: Thread }) {
     </span>
   )
 }
-function Transcript({ item, compact = false }: { item: Item; compact?: boolean }) {
+// Fetch only the visible session's drawings. Closing a preview must not edit
+// the original message or change the draft attached to the composer.
+function SentSketch({ id, message }: { id: string; message: string }) {
+  const [url, setUrl] = useState<string>()
+  const [preview, showPreview] = useState(false)
+  useEffect(() => {
+    let stale = false
+    window.studio
+      .invoke({ type: 'sketch', id, message })
+      .then((value) => {
+        if (!stale) setUrl(value || '')
+      })
+      .catch(() => {
+        if (!stale) setUrl('')
+      })
+    return () => {
+      stale = true
+    }
+  }, [id, message])
+  if (url === '') return <small>草图不可用</small>
+  return (
+    <>
+      <button className="sent-sketch" title="查看草图" disabled={!url} onClick={() => showPreview(true)}>
+        <img src={url} alt="草图" />
+      </button>
+      {preview && (
+        <dialog
+          className="sketch-preview"
+          ref={(el) => {
+            if (el && !el.open) el.showModal()
+          }}
+          aria-label="查看草图"
+          onCancel={() => showPreview(false)}
+        >
+          <img src={url} alt="草图原图" />
+          <button aria-label="关闭" onClick={() => showPreview(false)}>
+            <XIcon />
+          </button>
+        </dialog>
+      )}
+    </>
+  )
+}
+function Transcript({ item, compact = false, thread }: { item: Item; compact?: boolean; thread?: string }) {
   // Queue progress belongs to the session header. Preserve failure notices
   // and final peer receipts, including when replaying older saved messages.
   const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
@@ -169,10 +212,11 @@ function Transcript({ item, compact = false }: { item: Item; compact?: boolean }
     )
   if (item.kind === 'user')
     return (
-      <div className="bubble">
+      <div className={item.sketch ? 'bubble with-sketch' : 'bubble'}>
+        {item.sketch && thread && <SentSketch id={thread} message={item.id} />}
         {item.title && <small>{item.title}</small>}
         {!!item.labels?.length && <span className="sent-tools">{item.labels.join(' · ')}</span>}
-        {item.text}
+        {item.text && (item.sketch ? <span className="caption">{item.text}</span> : item.text)}
         {feedback && <small>{feedback}</small>}
       </div>
     )
@@ -362,10 +406,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         : undefined
     setText('')
     stick.current = true
-    if (
-      (await run({ type: 'input', id, text: text.trim() ? text : '请查看这张草图。', extras })) ===
-      undefined
-    ) {
+    if ((await run({ type: 'input', id, text: text.trim() ? text : '', extras })) === undefined) {
       setDrafts((prev) => ({ ...prev, [id]: prev[id] || text }))
     } else if (extras) {
       setTools((prev) => (prev[id] === draft ? { ...prev, [id]: { recordFrom: draft.recordFrom } } : prev))
@@ -615,7 +656,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     )}
                     {/* The header identifies this session. Only collaboration messages need a sender. */}
                     {t.items.map((item) => (
-                      <Transcript key={item.id} item={item} />
+                      <Transcript key={item.id} item={item} thread={id} />
                     ))}
                     {t.prompts.map((p) => (
                       <PromptView key={p.id} prompt={p} t={t} run={run} />

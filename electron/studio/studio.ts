@@ -68,7 +68,8 @@ export class Studio {
     readonly self: Identity,
     readonly data: State,
     private save: (s: State) => void,
-    private notify: () => void
+    private notify: () => void,
+    private saveSketch?: (id: string, png: string) => void
   ) {
     this.box = new Mailbox(
       self,
@@ -154,6 +155,7 @@ export class Studio {
       text: job.text,
       title: from ? this.box.label(from) : undefined,
       labels: job.additions?.labels,
+      sketch: job.additions?.parts.some((p) => p.type === 'image'),
       status: '排队中'
     })
     this.persist()
@@ -173,7 +175,11 @@ export class Studio {
   async input(t: Thread, text: string, extras?: Extras) {
     if (this.closed || !this.server) throw Error('请先连接 Codex')
     const additions = extras ? prepareExtras(extras, this.catalogs.get(t.id)) : undefined
-    if (!checkText(text)) throw Error('请发送 1 到 8000 字节的文本')
+    if (!checkText(text) && !(text === '' && extras?.sketch)) throw Error('请发送 1 到 8000 字节的文本')
+    // Retain the validated PNG once per local message, including turn/steer.
+    // Never broadcast image bytes with every streaming workspace snapshot.
+    const id = randomUUID()
+    if (extras?.sketch) this.saveSketch?.(id, extras.sketch)
     const active = this.data.active[t.id]
     // Local input may steer its own turn. IM inputs each get a separate job:
     // merging senders into one turn would lose reply attribution.
@@ -184,11 +190,17 @@ export class Studio {
       t.prompts.length ||
       this.data.queues[t.id].length
     ) {
-      this.enqueue(t, { id: randomUUID(), text, additions })
+      this.enqueue(t, { id, text, additions })
       return
     }
-    const id = randomUUID()
-    const item: Item = { id, text, labels: additions?.labels, kind: 'user', status: '提交中' }
+    const item: Item = {
+      id,
+      text,
+      sketch: !!extras?.sketch,
+      labels: additions?.labels,
+      kind: 'user',
+      status: '提交中'
+    }
     t.items.push(item)
     this.persist()
     try {
@@ -196,7 +208,7 @@ export class Studio {
         threadId: t.threadId,
         expectedTurnId: active.turn,
         clientUserMessageId: id,
-        input: [{ type: 'text', text }, ...(additions?.parts ?? [])]
+        input: [...(text ? [{ type: 'text', text }] : []), ...(additions?.parts ?? [])]
       })
       item.status = ''
     } catch (e) {
@@ -281,7 +293,7 @@ export class Studio {
     this.data.active[t.id] = job
     t.status = 'starting'
     t.plan = []
-    t.task = job.text.slice(0, 100)
+    t.task = job.text.slice(0, 100) || '草图'
     t.updated = Date.now()
     this.persist()
     try {
@@ -310,14 +322,18 @@ export class Studio {
         t.resetPlan = true
         this.persist()
       }
+      // Use a turn-only tier. Local acceleration must not become a sticky
+      // thread override for incoming IM messages or independent goal turns.
+      const fast = !job.origin && t.fast && this.models.some((m) => m.id === t.model && m.fastSpeed)
       const result = await s.call('turn/start', {
+        serviceTierForTurn: fast ? 'priority' : undefined,
         collaborationMode,
         ...executionPolicy(mode),
         threadId: t.threadId,
         model: t.model,
         effort: t.effort,
         clientUserMessageId: job.id,
-        input: [{ type: 'text', text }, ...(job.additions?.parts ?? [])]
+        input: [...(text ? [{ type: 'text', text }] : []), ...(job.additions?.parts ?? [])]
       })
       if (this.data.active[t.id] !== job || this.closed) return
       if (!planning) delete t.resetPlan
@@ -374,6 +390,8 @@ export class Studio {
         if (!option || (action.effort && !option.efforts.includes(action.effort)))
           throw Error('模型选项不可用')
         if (this.data.active[t.id]) throw Error('请等待本轮任务结束')
+        if (action.fast && !option.fastSpeed) throw Error('当前模型不支持快速模式')
+        t.fast = action.fast === true
         t.model = option.id
         t.effort = action.effort || undefined
         this.persist()

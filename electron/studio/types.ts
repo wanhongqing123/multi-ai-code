@@ -13,6 +13,7 @@ export type CatalogEntry = { key: string; label: string; description: string }
 export type Extras = { selection?: string; plan?: boolean; sketch?: string }
 export type Item = {
   labels?: string[]
+  sketch?: boolean
   id: string
   kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan'
   text: string
@@ -32,6 +33,7 @@ export type Model = {
   id: string
   label: string
   efforts: string[]
+  fastSpeed?: string
   defaultEffort: string
   isDefault?: boolean
 }
@@ -45,6 +47,7 @@ export type Thread = {
   threadId?: string
   model?: string
   effort?: string
+  fast?: boolean
   context?: number
   plan?: Array<{ step: string; status: string }>
   resetPlan?: boolean
@@ -97,13 +100,14 @@ export type Action =
         | 'refreshQuota'
     }
   | { type: 'create'; name: string; cwd: string }
-  | { type: 'configure'; id: string; model: string; effort: string }
+  | { type: 'configure'; id: string; model: string; effort: string; fast?: boolean }
   | { type: 'approvalMode'; id: string; mode: ApprovalMode }
   | { type: 'rename'; id: string; name: string }
   | { type: 'input'; id: string; text: string; extras?: Extras }
   | { type: 'goal'; id: string; objective: string | null }
   | { type: 'saveSkill'; id: string; name: string; description: string; steps: string }
   | { type: 'catalog'; id: string }
+  | { type: 'sketch'; id: string; message: string }
   | { type: 'reference'; id: string; folder?: boolean }
   | { type: 'branch'; id: string }
   | { type: 'stop'; id: string }

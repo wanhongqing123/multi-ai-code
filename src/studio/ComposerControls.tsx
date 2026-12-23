@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { CheckIcon, ChevronRightIcon, SyncIcon, ShieldCheckIcon, UndoIcon } from '@primer/octicons-react'
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  SyncIcon,
+  ShieldCheckIcon,
+  UndoIcon,
+  ZapIcon
+} from '@primer/octicons-react'
 import type { Action, ApprovalMode, Model, Thread, WeeklyQuota } from '../../electron/studio/types'
 
 type Run = (a: Action) => Promise<string | undefined>
@@ -15,7 +22,9 @@ const effortNames: Record<string, string> = {
   medium: '中',
   high: '高',
   xhigh: '超高',
-  max: '最高'
+  max: '最高',
+  ultra: '极高',
+  persistent: '持续'
 }
 const nameOf = (value: string) => effortNames[value] ?? value
 const percent = (value: number) => Math.max(0, Math.min(100, value))
@@ -254,8 +263,9 @@ function ModelMenu({
   const [list, show] = useState(!model)
   const selected = thread.effort || model?.defaultEffort || ''
   const [preview, set] = useState(selected)
-  const choose = async (m: Model, effort: string, finish = true) => {
-    if (await run({ type: 'configure', id: thread.id, model: m.id, effort })) {
+  const fast = !!(model?.fastSpeed && thread.fast)
+  const choose = async (m: Model, effort: string, finish = true, speed = m.id === model?.id && fast) => {
+    if (await run({ type: 'configure', id: thread.id, model: m.id, effort, fast: speed })) {
       if (finish) close()
     } else set(selected)
   }
@@ -277,18 +287,34 @@ function ModelMenu({
   return (
     <div className="model-menu">
       <div className="effort-heading">
+        <button
+          className="speed-toggle"
+          aria-label="快速模式"
+          aria-pressed={fast}
+          aria-disabled={!model.fastSpeed}
+          onClick={() => {
+            if (model.fastSpeed) void choose(model, preview, false, !fast)
+          }}
+        >
+          <ZapIcon size={16} />
+          <span role="tooltip">
+            {model.fastSpeed || '当前模型不支持快速模式'}
+            {model.fastSpeed && <span>用量更多</span>}
+          </span>
+        </button>
         <b>{nameOf(preview) || '默认'}</b>
-        {efforts.includes(model.defaultEffort) && (
-          <button
-            title="恢复默认推理强度"
-            onClick={() => {
-              set(model.defaultEffort)
-              void choose(model, model.defaultEffort, false)
-            }}
-          >
-            <UndoIcon size={15} />
-          </button>
-        )}
+        <button
+          className="reset-effort"
+          aria-label="重置为默认"
+          onClick={() => {
+            const value = model.defaultEffort || ''
+            set(value)
+            void choose(model, value, false, false)
+          }}
+        >
+          <UndoIcon size={15} />
+          <span role="tooltip">重置为默认</span>
+        </button>
       </div>
       <button className="change-model" title="切换模型" onClick={() => show(true)}>
         <span className="cut">{model.label}</span>
@@ -310,8 +336,8 @@ function ModelMenu({
             ))}
           </div>
           <input
-            aria-label="推理强度"
             aria-valuetext={nameOf(preview)}
+            aria-label="推理强度"
             type="range"
             min={0}
             max={efforts.length - 1}
@@ -357,6 +383,7 @@ export function ModelPicker({
         className="model-picker"
         button={
           <>
+            {thread.fast && model?.fastSpeed && <ZapIcon size={14} />}
             <span className="cut">{model?.label || thread.model || 'Codex'}</span>
             {effort && <span className="muted">{nameOf(effort)}</span>}
           </>

@@ -1,10 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, hostname } from 'node:os'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { StudioLogin, installation, type Identity } from './auth'
 import { CodexServer, type Json } from './codex'
+import { CodexAccess } from './access'
 import { connectIm } from './relay'
 import { Studio, initial, type State } from './studio'
 import type { Action, Login, Snapshot } from './types'
@@ -30,14 +32,18 @@ const localAllowed =
 let win: BrowserWindow
 let studio: Studio | undefined, server: CodexServer | undefined
 let login: Login = { status: 'offline' },
-  problem = '',
-  model = ''
+  problem = ''
+let access: CodexAccess | undefined
+let workspaceVisible = false
+let imStarted = false
 let expires: NodeJS.Timeout | undefined
 const picked = new Set<string>()
 // Keep the login window compact. Preserve the user's workspace size on logout.
 let workspaceSize = [1340, 840]
 function sizeWindow(signedIn: boolean) {
-  if (!win || win.isDestroyed() || win.isFullScreen()) return
+  if (!win || win.isDestroyed() || signedIn === workspaceVisible) return
+  workspaceVisible = signedIn
+  if (win.isFullScreen()) return
   if (!signedIn) workspaceSize = win.getSize()
   win.setMinimumSize(signedIn ? 780 : 640, signedIn ? 600 : 430)
   win.setSize(signedIn ? workspaceSize[0] : 780, signedIn ? workspaceSize[1] : 480)
@@ -56,27 +62,33 @@ const auth = new StudioLogin(
 
 function update() {
   if (!win || win.isDestroyed()) return
+  const ready = access?.phase === 'ready' ? studio : undefined
   const snapshot: Snapshot = {
+    fullScreen: win.isFullScreen(),
+    codexHome: ready ? join(home(ready.self), 'codex') : undefined,
     deviceName: hostname(),
     login: studio ? undefined : { ...login, localAllowed: localAllowed && login.status === 'offline' },
     account: studio?.self.owner,
     device: studio?.self.device,
     connected: studio?.box.connected,
-    models: studio?.models,
-    problem,
-    codex: model,
-    threads: studio?.data.threads ?? [],
-    contacts: studio?.box.contacts() ?? []
+    models: ready?.models,
+    problem: access?.error || problem,
+    codex: access?.phase ?? 'disconnected',
+    threads: ready?.data.threads ?? [],
+    contacts: ready?.box.contacts() ?? []
   }
   win.webContents.send('studio:update', snapshot)
 }
 function shutdown() {
   auth.stop()
   clearTimeout(expires)
+  access?.close()
+  access = undefined
+  imStarted = false
+  server?.close()
   studio?.close()
   studio = undefined
   server = undefined
-  model = ''
   problem = ''
   picked.clear()
 }
@@ -103,7 +115,6 @@ function activate(identity: Identity) {
     update
   )
   studio = active
-  sizeWindow(true)
   if (identity.im) {
     const expire = () => {
       if (studio !== active) return
@@ -118,10 +129,18 @@ function activate(identity: Identity) {
       update()
     }
     expire()
+  }
+  if (studio === active) void connect(active)
+}
+
+function startIm(active: Studio) {
+  const identity = active.self
+  if (identity.im && !imStarted) {
+    imStarted = true
     void connectIm(
       identity,
       (from, data) => {
-        if (studio === active) active.box.receive(from, data)
+        if (studio === active && access?.phase === 'ready') active.box.receive(from, data)
       },
       (ready) => active.box.onlineChanged(ready)
     )
@@ -133,8 +152,6 @@ function activate(identity: Identity) {
         }
       })
   }
-  update()
-  void connect(active)
 }
 
 // Fetch the provider's advertised options instead of hardcoding a model from the mockup.
@@ -146,6 +163,7 @@ async function catalog(client: CodexServer, active: Studio) {
       .filter((m: Json) => !m.hidden)
       .map((m: Json) => ({
         id: m.model,
+        isDefault: m.isDefault,
         label: m.displayName || m.model,
         defaultEffort: m.defaultReasoningEffort,
         efforts: m.supportedReasoningEfforts.map((e: Json) => e.reasoningEffort)
@@ -166,51 +184,59 @@ async function connect(active: Studio) {
     update()
     return
   }
-  model = '连接中'
   problem = ''
-  update()
   const client = new CodexServer(
     join(runtime, exe),
     join(home(active.self), 'codex'),
     (method, params, respond, id) => {
       if (studio !== active || server !== client) return
-      if (method === 'account/login/completed' || method === 'account/updated') {
-        if (method === 'account/login/completed' && params.success) {
-          active.attach(client)
-          void catalog(client, active)
-        }
-        if (method === 'account/login/completed' && !params.success) problem = 'Codex 登录未完成'
-        else if (method === 'account/login/completed' || params.authMode) model = 'Codex 已连接'
-        update()
-      }
+      access?.notify(method, params)
       active.receive(method, params, respond, id)
     },
     (reason) => {
       if (studio !== active || server !== client) return
+      access?.close()
+      access = undefined
       server = undefined
-      model = ''
       problem = reason
       active.disconnect(reason)
+      sizeWindow(false)
       update()
     }
   )
   server = client
+  let attached = false
+  const gate = new CodexAccess(
+    client,
+    () => {
+      if (server !== client || active !== studio) return
+      if (gate.phase === 'ready' && !attached) {
+        attached = true
+        active.attach(client)
+        startIm(active)
+        sizeWindow(true)
+        void catalog(client, active)
+      } else if (gate.phase === 'required' && attached) {
+        attached = false
+        active.disconnect('Codex 登录已失效')
+        sizeWindow(false)
+      }
+      update()
+    },
+    (url) => shell.openExternal(url)
+  )
+  access = gate
+  update()
   try {
     await client.initialize()
-    const r = await client.call('account/read', {})
-    if (server !== client) return
-    if (r.account || !r.requiresOpenaiAuth) {
-      model = 'Codex 已连接'
-      active.attach(client)
-      void catalog(client, active)
-    } else model = '登录 Codex'
-    update()
+    if (server === client) await gate.start()
   } catch {
     if (server === client) {
+      gate.close()
+      access = undefined
       client.close()
       server = undefined
       problem = '无法连接 Codex'
-      model = ''
       update()
     }
   }
@@ -245,13 +271,38 @@ async function invoke(a: Action): Promise<string | undefined> {
     return
   }
   if (a.type === 'modelLogin') {
-    if (!server) throw Error('未连接 Codex')
-    const r = await server.call('account/login/start', { type: 'chatgpt' })
-    if (active !== studio) return
-    const url = new URL(r.authUrl)
-    if (url.protocol !== 'https:' || !['auth.openai.com', 'chatgpt.com'].includes(url.hostname))
-      throw Error('登录地址无效')
-    await shell.openExternal(url.href)
+    await access?.login()
+    return
+  }
+  if (a.type === 'cancelModelLogin') {
+    await access?.cancel()
+    return
+  }
+  // UI readiness is not an authorization boundary. Reject all work while
+  // the account is unknown, including calls from a stale renderer snapshot.
+  if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'openCodexHome') {
+    const error = await shell.openPath(join(home(active.self), 'codex'))
+    if (error) throw Error('无法打开 Codex 目录')
+    return
+  }
+  if (a.type === 'branch') {
+    // Only query a known workspace, never a directory supplied by the renderer.
+    const { cwd } = active.thread(a.id)
+    return new Promise((resolveName) =>
+      execFile(
+        'git',
+        ['branch', '--show-current'],
+        { cwd, timeout: 2500, windowsHide: true, encoding: 'utf8' },
+        (error, out) =>
+          resolveName(!error && studio === active && access?.phase === 'ready' ? out.trim() : undefined)
+      )
+    )
+  }
+  if (a.type === 'reference') {
+    const { cwd } = active.thread(a.id)
+    const result = await dialog.showOpenDialog(win, { properties: ['openFile'], defaultPath: cwd })
+    if (!result.canceled && active === studio && access?.phase === 'ready') return result.filePaths[0]
     return
   }
   if (a.type === 'workspace') {
@@ -259,7 +310,7 @@ async function invoke(a: Action): Promise<string | undefined> {
       properties: ['openDirectory', 'createDirectory'],
       defaultPath: homedir()
     })
-    if (result.canceled || studio !== active) return
+    if (result.canceled || studio !== active || access?.phase !== 'ready') return
     const path = realpathSync(result.filePaths[0])
     picked.add(path)
     return path
@@ -299,6 +350,8 @@ app.whenReady().then(() => {
       preload: join(import.meta.dirname, '../preload/preload.cjs')
     }
   })
+  win.on('enter-full-screen', update)
+  win.on('leave-full-screen', update)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   ipcMain.handle('studio:action', (e, a: Action) => {

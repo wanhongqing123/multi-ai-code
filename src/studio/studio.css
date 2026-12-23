@@ -685,3 +685,254 @@ dialog textarea {
     height: 28px;
   }
 }
+
+/* Keep authentication compact until the provider is ready. */
+.auth-step {
+  gap: 18px;
+  padding: 28px;
+  text-align: center;
+}
+.auth-step h1 {
+  font-size: 22px;
+  letter-spacing: -0.3px;
+}
+.auth-step .auth-mark {
+  display: grid;
+  place-items: center;
+  color: var(--blue);
+  height: 54px;
+  width: 54px;
+  background: #eef5ff;
+  border-radius: 17px;
+}
+.auth-step .primary,
+.auth-step .outline {
+  min-width: 208px;
+  height: 42px;
+  gap: 10px;
+  border-radius: 11px;
+  margin-top: 4px;
+}
+.auth-step .back {
+  font-size: 13px;
+  color: var(--muted);
+}
+.auth-step p {
+  color: #b63946;
+  font-size: 13px;
+}
+.auth-step .spinner {
+  width: 24px;
+  height: 24px;
+}
+.path-link {
+  font-size: 13px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  user-select: text;
+  line-height: 1.55;
+  color: var(--blue);
+}
+/* Avoid a false traffic-light gutter when macOS hides window controls. */
+.brand {
+  font-size: 15px;
+  gap: 7px;
+  letter-spacing: -0.4px;
+}
+.mac.fullscreen .brand {
+  padding-left: 20px;
+}
+.pane-toggle {
+  padding: 0;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: #738096;
+  flex: none;
+}
+.pane-toggle:hover {
+  color: #182a42;
+  background: #dce4f080;
+}
+.mac .expand {
+  padding-left: 0;
+  margin-left: 68px;
+}
+.mac.fullscreen .expand {
+  margin-left: 0;
+}
+header {
+  gap: 8px;
+  padding-inline: 24px;
+}
+.session-heading small {
+  font-size: 12px;
+  line-height: 17px;
+  margin-top: 2px;
+  gap: 5px;
+}
+.session-heading svg:not(:first-child) {
+  margin-left: 10px;
+}
+.separator {
+  display: block;
+  width: 1px;
+  height: 15px;
+  background: #dce1ea;
+  margin: 0 5px;
+}
+.toolbar {
+  gap: 2px;
+}
+.toolbar button:not(.round) {
+  gap: 5px;
+  color: #566173;
+  font-size: 13px;
+  padding: 6px;
+}
+.toolbar button[title='模型'] {
+  min-width: 0;
+  overflow: hidden;
+}
+.composer {
+  padding: 10px 12px;
+}
+.composer textarea {
+  padding: 3px 5px;
+  height: 49px;
+  resize: none;
+  display: block;
+  margin-bottom: 4px;
+}
+.composer-meta {
+  padding: 11px 4px 0;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.composer-meta i {
+  display: inline-block;
+  border-radius: 50%;
+  width: 13px;
+  height: 13px;
+  mask: radial-gradient(transparent 41%, black 45%);
+}
+footer {
+  padding-bottom: 16px;
+}
+.rail {
+  width: clamp(254px, 22vw, 314px);
+  padding: 0 21px;
+  background: #fcfcfd;
+}
+.rail-title {
+  height: 66px;
+  border-bottom: 1px solid var(--line);
+  margin: 0 -21px;
+  padding: 0 19px 0 22px;
+}
+.rail-title h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.rail section {
+  margin: 0;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 22px 0;
+}
+.rail section:last-child {
+  border-bottom: none;
+}
+.rail section h3:only-child {
+  margin: 0;
+}
+.rail section h3 button {
+  color: #788295;
+  padding: 0 3px;
+}
+.rail .pill {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #e8ebf1;
+  color: #69788d;
+  font-size: 12px;
+  margin-left: 4px;
+}
+.rail section p {
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 9px 0;
+}
+article:has(> .empty) {
+  display: grid;
+  place-items: center;
+}
+@media (max-width: 1120px) {
+  .rail {
+    width: 226px;
+  }
+  .brand {
+    font-size: 14px;
+  }
+  .mac .brand {
+    padding-left: 83px;
+    gap: 5px;
+  }
+  article,
+  footer {
+    padding-inline: 19px;
+  }
+}
+@media (max-width: 970px) {
+  .rail {
+    position: absolute;
+    right: 0;
+    top: 66px;
+    bottom: 0;
+    z-index: 1;
+    width: 260px;
+    box-shadow: -8px 6px 20px #243b600c;
+  }
+  .toolbar button:not(.round) {
+    padding: 5px;
+  }
+}
+.author {
+  margin: 20px 0 8px;
+  font-size: 14px;
+}
+article .patch {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 15px 0;
+  overflow: hidden;
+}
+article .patch summary {
+  padding: 10px 14px;
+  background: #f8f9fb;
+  color: #404958;
+}
+article .patch pre {
+  margin: 0;
+  padding: 9px 0;
+  background: white;
+}
+article .patch pre span {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 14px;
+}
+.activity[open] summary svg:last-child {
+  transform: rotate(90deg);
+}
+.rail .collab-summary {
+  font-size: 13px;
+  padding: 7px 0;
+}
+.rail .collab-summary p {
+  margin: 5px 0;
+  color: #626b79;
+}

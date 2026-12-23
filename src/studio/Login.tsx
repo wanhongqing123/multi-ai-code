@@ -1,4 +1,10 @@
-import { CheckIcon, DeviceDesktopIcon, SyncIcon } from '@primer/octicons-react'
+import {
+  CheckIcon,
+  CodeSquareIcon,
+  LinkExternalIcon,
+  DeviceDesktopIcon,
+  SyncIcon
+} from '@primer/octicons-react'
 import type { Login, Action } from '../../electron/studio/types'
 import logo from '../../build/icon.svg'
 // The companion app mark stays outside the QR quiet zone, so even small
@@ -53,8 +59,18 @@ export function LoginPage({ login, deviceName, run }: Props) {
   const waiting = scanned || login.status === 'pending'
   const hint = {
     offline: '登录服务尚未接入',
-    pending: login.png ? <>用 <b>MaiChat</b> 扫码</> : '正在获取二维码',
-    scanned: <>请在 <b>MaiChat</b> 确认</>,
+    pending: login.png ? (
+      <>
+        用 <b>MaiChat</b> 扫码
+      </>
+    ) : (
+      '正在获取二维码'
+    ),
+    scanned: (
+      <>
+        请在 <b>MaiChat</b> 确认
+      </>
+    ),
     failed: '无法连接登录服务',
     expired: '二维码已过期',
     denied: '已取消登录'
@@ -104,6 +120,62 @@ export function LoginPage({ login, deviceName, run }: Props) {
           {waiting && login.png && <img src={maiChat} alt="" width={24} height={24} />}
           <span>{hint}</span>
         </p>
+      </div>
+    </div>
+  )
+}
+
+// Keep the same compact shell during both login steps. No workspace or
+// composer is mounted while the account is still being resolved.
+export function CodexLogin({
+  phase,
+  problem,
+  run
+}: {
+  phase: import('../../electron/studio/types').CodexPhase
+  problem?: string
+  run: Props['run']
+}) {
+  const checking = phase === 'checking',
+    waiting = phase === 'authorizing',
+    lost = phase === 'disconnected'
+  return (
+    <div className="signin">
+      <StudioArt />
+      <div className="loginPanel auth-step">
+        <div className="auth-mark" aria-hidden="true">
+          {checking || waiting ? <i className="spinner" /> : <CodeSquareIcon size={30} />}
+        </div>
+        <h1 aria-live="polite">
+          {checking
+            ? '正在连接 Codex'
+            : lost
+              ? 'Codex 连接中断'
+              : waiting
+                ? '请在浏览器中登录'
+                : '登录 Codex'}
+        </h1>
+        {problem && <p role="alert">{problem}</p>}
+        {waiting ? (
+          <button className="outline" onClick={() => run({ type: 'cancelModelLogin' })}>
+            取消登录
+          </button>
+        ) : (
+          !checking && (
+            <button className="primary" onClick={() => run({ type: lost ? 'reconnect' : 'modelLogin' })}>
+              {lost ? (
+                '重新连接'
+              ) : (
+                <>
+                  使用 ChatGPT 继续 <LinkExternalIcon size={15} />
+                </>
+              )}
+            </button>
+          )
+        )}
+        <button className="back" onClick={() => run({ type: 'logout' })}>
+          返回 MaiStudio 登录
+        </button>
       </div>
     </div>
   )

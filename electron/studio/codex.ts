@@ -13,6 +13,7 @@ export interface Server {
 export class CodexServer implements Server {
   private seq = 0
   private closed = false
+  private closing = false
   private child: ChildProcessWithoutNullStreams
   private waiting = new Map<
     number,
@@ -117,6 +118,8 @@ export class CodexServer implements Server {
     })
   }
   close() {
+    if (this.closing || this.closed) return
+    this.closing = true
     this.child.stdin.end()
     const child = this.child
     setTimeout(() => {

@@ -7,15 +7,14 @@ import {
   ArrowUpIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  ColumnsIcon,
+  GitBranchIcon,
   FileDirectoryIcon,
   GearIcon,
   MentionIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
-  SidebarCollapseIcon,
-  SidebarExpandIcon,
+  PeopleIcon,
   ShieldCheckIcon,
   TerminalIcon,
   FileDiffIcon,
@@ -34,7 +33,7 @@ import type {
 } from '../../electron/studio/types'
 import logo from '../../build/icon.svg'
 import './studio.css'
-import { LoginPage } from './Login'
+import { LoginPage, CodexLogin } from './Login'
 
 declare global {
   interface Window {
@@ -62,6 +61,24 @@ const relative = (ts: number) => {
       : m < 1440
         ? Math.floor(m / 60) + ' 小时前'
         : new Date(ts).toLocaleDateString()
+}
+// Mirror one symbol for the two pane toggles; retain the same target size
+// when either pane is collapsed, including macOS native full screen.
+function PanelIcon({ right = false }: { right?: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+    >
+      <rect x="1.75" y="2.75" width="16.5" height="14.5" rx="3" />
+      <path d={right ? 'M13 3v14' : 'M7 3v14'} />
+    </svg>
+  )
 }
 function Avatar({ id }: { id: string }) {
   // Stable accents distinguish sessions even after a rename or reorder.
@@ -113,7 +130,7 @@ function StatusView({ t }: { t: Thread }) {
     </span>
   )
 }
-function Transcript({ item }: { item: Item }) {
+function Transcript({ item, compact = false }: { item: Item; compact?: boolean }) {
   if (item.kind === 'assistant')
     return (
       <div className="prose">
@@ -139,7 +156,10 @@ function Transcript({ item }: { item: Item }) {
     )
   if (item.kind === 'command' || item.kind === 'diff' || item.kind === 'tool' || item.kind === 'plan') {
     return (
-      <details className="activity">
+      <details
+        className={item.kind === 'diff' ? 'activity patch' : 'activity'}
+        open={!compact && item.kind === 'diff'}
+      >
         <summary>
           {item.kind === 'diff' ? <FileDiffIcon /> : <TerminalIcon />}{' '}
           <span className="cut">{item.title}</span>
@@ -220,7 +240,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const [name, setName] = useState(''),
     [cwd, setCwd] = useState(''),
     [left, toggle] = useState(true),
-    [right, rail] = useState(true)
+    [right, rail] = useState(() => window.innerWidth > 970)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [fold, setFold] = useState<string[]>([])
   const [contact, setContact] = useState<Contact>()
@@ -229,6 +249,21 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const stream = useRef<HTMLDivElement>(null)
   const threads = s.threads
   const t = threads.find((r) => r.id === id)
+  const [branch, setBranch] = useState('')
+  useEffect(() => {
+    let stale = false
+    setBranch('')
+    if (id)
+      void window.studio
+        .invoke({ type: 'branch', id })
+        .then((value) => {
+          if (!stale) setBranch(value || '')
+        })
+        .catch(() => {})
+    return () => {
+      stale = true
+    }
+  }, [id, t?.status])
   const projects = Array.from(new Set(threads.map((x) => x.cwd)))
   const count = threads.filter(pending).length
   const open = (next: string) => {
@@ -273,11 +308,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   useEffect(() => {
     if (stick.current && stream.current) stream.current.scrollTop = stream.current.scrollHeight
   }, [id, t?.items.length, t?.items.at(-1)?.text, t?.prompts.length])
-  const currentModel = s.models?.find((m) => m.id === t?.model)
+  const currentModel = s.models?.find((m) => (t?.model ? m.id === t.model : m.isDefault))
   const text = drafts[id] || ''
   const setText = (v: string) => setDrafts((prev) => ({ ...prev, [id]: v }))
   async function send() {
-    if (!text.trim() || s.codex === '登录 Codex') return
+    if (!text.trim() || s.codex !== 'ready') return
     setText('')
     stick.current = true
     if ((await run({ type: 'input', id, text })) === undefined)
@@ -301,6 +336,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     const path = await run({ type: 'workspace' })
     if (path) setCwd(path)
   }
+  // Only a path selected by the user is referenced, never read or uploaded here.
+  const addFile = async () => {
+    const file = await run({ type: 'reference', id })
+    if (file) setDrafts((prev) => ({ ...prev, [id]: (prev[id] || '') + '@' + JSON.stringify(file) + ' ' }))
+  }
   const confirm = async () => {
     if (modal === 'create') {
       const next = await run({ type: 'create', name, cwd })
@@ -310,7 +350,12 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       }
     } else if (await run({ type: 'rename', id: editing, name })) close()
   }
-  const changes = t?.items.filter((x) => x.kind === 'diff') || []
+  // List each changed path once in the rail even when several turns touched it.
+  const changes = new Map<string, Item>()
+  for (const item of t?.items ?? []) {
+    if (item.kind === 'diff')
+      for (const path of item.paths?.length ? item.paths : [item.id]) changes.set(path, item)
+  }
   const chats = t?.items.filter((x) => x.kind === 'peer' || (x.kind === 'user' && x.title)) || []
   const peers = () => {
     setContact(undefined)
@@ -324,8 +369,13 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           <div className="brand">
             <img width={25} src={logo} alt="" />
             MaiStudio
-            <button className="push" onClick={() => toggle(false)} title="收起侧栏">
-              <SidebarCollapseIcon />
+            <button
+              className="push pane-toggle"
+              onClick={() => toggle(false)}
+              title="收起侧栏"
+              aria-label="收起侧栏"
+            >
+              <PanelIcon />
             </button>
           </div>
           <nav>
@@ -381,31 +431,44 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       <main>
         <header>
           {!left && (
-            <button className="expand" onClick={() => toggle(true)}>
-              <SidebarExpandIcon />
+            <button className="expand pane-toggle" title="展开侧栏" onClick={() => toggle(true)}>
+              <PanelIcon />
             </button>
           )}
-          <h1 className="cut" title={t?.cwd}>
-            {t?.name || '工作台'}
-          </h1>
+          <div className="cut session-heading">
+            <h1 className="cut">{t?.name || '工作台'}</h1>
+            {t && (
+              <small className="row" title={t.cwd}>
+                <FileDirectoryIcon size={13} />
+                <span className="cut">{t.project}</span>
+                {branch && (
+                  <>
+                    <GitBranchIcon size={13} />
+                    <span className="cut">{branch}</span>
+                  </>
+                )}
+              </small>
+            )}
+          </div>
           {t && (
             <button onClick={() => rename(t)} title="重命名">
               <PencilIcon size={14} />
             </button>
           )}
           <div className="push row">
-            {!s.codex ? (
-              <button onClick={() => run({ type: 'reconnect' })}>重新连接</button>
-            ) : s.codex === '登录 Codex' ? (
-              <button className="primary" onClick={() => run({ type: 'modelLogin' })}>
-                登录 Codex
-              </button>
-            ) : null}
             {t ? (
               <>
                 <StatusView t={t} />
-                <button onClick={() => rail(!right)} title="工作区">
-                  <ColumnsIcon />
+                <i className="separator" />
+                <button className="pane-toggle" onClick={peers} title="协作会话">
+                  <PeopleIcon />
+                </button>
+                <button
+                  className="pane-toggle"
+                  onClick={() => rail(!right)}
+                  title={right ? '收起工作区' : '展开工作区'}
+                >
+                  <PanelIcon right />
                 </button>
               </>
             ) : (
@@ -481,12 +544,34 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     <div className="empty">
                       <Avatar id={id} />
                       <h2>{t.name}</h2>
-                      <small>{t.cwd}</small>
+                      <small title={t.cwd}>{t.project}</small>
                     </div>
                   )}
-                  {t.items.map((item) => (
-                    <Transcript key={item.id} item={item} />
-                  ))}
+                  {t.items.map((item, index) => {
+                    const prior = t.items[index - 1]
+                    const showAuthor =
+                      (!prior || prior.kind === 'user' || prior.kind === 'peer') &&
+                      !['peer', 'user', 'error'].includes(item.kind)
+                    return (
+                      <React.Fragment key={item.id}>
+                        {showAuthor && (
+                          <div className="author row">
+                            <Avatar id={id} />
+                            <b className="cut">{t.name}</b>
+                            {item.timestamp && (
+                              <time>
+                                {new Date(item.timestamp).toLocaleTimeString('zh-CN', {
+                                  hour: '2-digit',
+                                  minute: '2-digit'
+                                })}
+                              </time>
+                            )}
+                          </div>
+                        )}
+                        <Transcript item={item} />
+                      </React.Fragment>
+                    )
+                  })}
                   {t.prompts.map((p) => (
                     <PromptView key={p.id} prompt={p} t={t} run={run} />
                   ))}
@@ -505,11 +590,14 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       }
                     }}
                   />
-                  <div className="row">
+                  <div className="toolbar row">
+                    <button title="添加文件引用" onClick={addFile}>
+                      <PlusIcon />
+                    </button>
                     <button title="联系其他会话" onClick={peers}>
                       <MentionIcon />
                     </button>
-
+                    <i className="separator" />
                     <button
                       disabled={!s.models?.length || active(t)}
                       title="模型"
@@ -524,29 +612,43 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         <ChevronDownIcon size={12} />
                       </button>
                     ) : null}
-                    <span title="按需审批">
-                      <ShieldCheckIcon />
-                    </span>
-                    {t.context != null && <small>上下文 {t.context}%</small>}
                     <button
                       className="primary push round"
                       title={active(t) && !text ? '停止' : '发送'}
-                      disabled={s.codex === '登录 Codex' || (!text.trim() && !active(t))}
+                      disabled={s.codex !== 'ready' || (!text.trim() && !active(t))}
                       onClick={() => (active(t) && !text ? run({ type: 'stop', id }) : send())}
                     >
                       {active(t) && !text ? <span className="stop" /> : <ArrowUpIcon />}
                     </button>
                   </div>
                 </div>
+                <div className="composer-meta row">
+                  <ShieldCheckIcon size={14} /> 按需审批
+                  {t.context != null && (
+                    <span className="push row">
+                      <i style={{ background: 'conic-gradient(#568fed ' + t.context + '%,#e4e8f0 0)' }} />
+                      上下文 {t.context}%
+                    </span>
+                  )}
+                </div>
               </footer>
             </div>
             {right && (
               <div className="rail scroll">
-                <h3>工作区</h3>
-                <small>{t.cwd}</small>
+                <div className="rail-title row">
+                  <h3>工作区</h3>
+                  <button className="push pane-toggle" onClick={() => rail(false)} title="关闭工作区">
+                    <PanelIcon right />
+                  </button>
+                </div>
                 {!!t.plan?.length && (
                   <section>
-                    <h3>任务进度</h3>
+                    <h3 className="row">
+                      任务进度{' '}
+                      <small className="push">
+                        {t.plan.filter((step) => step.status === 'completed').length} / {t.plan.length}
+                      </small>
+                    </h3>
                     {t.plan.map((step, i) => (
                       <p className="row" key={i}>
                         {step.status === 'completed' ? (
@@ -560,20 +662,30 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   </section>
                 )}
                 <section>
-                  <h3>文件变更 · {changes.length}</h3>
-                  {changes.map((m) => (
-                    <Transcript key={m.id} item={m} />
+                  <h3>
+                    文件变更 <span className="pill">{changes.size}</span>
+                  </h3>
+                  {Array.from(changes, ([path, m]) => (
+                    <Transcript
+                      compact
+                      key={path}
+                      item={{ ...m, title: m.paths?.length ? path.split(/[\\/]/).pop() : m.title }}
+                    />
                   ))}
                 </section>
                 <section>
-                  <h3>协作消息</h3>
+                  <h3 className="row">
+                    协作消息{' '}
+                    <button className="push" title="发起协作" onClick={peers}>
+                      <MentionIcon size={15} />
+                    </button>
+                  </h3>
                   {chats.map((m) => (
-                    <Transcript key={m.id} item={m} />
+                    <div key={m.id} className="collab-summary">
+                      <b>{m.title}</b>
+                      <p>{m.text}</p>
+                    </div>
                   ))}
-                  <button className="outline" onClick={peers}>
-                    <MentionIcon />
-                    联系其他会话
-                  </button>
                 </section>
               </div>
             )}
@@ -652,7 +764,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               }}
             >
               {m.label}
-              {m.id === t.model && <CheckIcon />}
+              {m.id === currentModel?.id && <CheckIcon />}
             </button>
           ))}
         </Modal>
@@ -678,7 +790,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           <p>
             {s.account} · {s.deviceName}
           </p>
-          <p>{s.codex || 'Codex 未连接'}</p>
+          <p>Codex 目录</p>
+          <button className="path-link" onClick={() => run({ type: 'openCodexHome' })}>
+            <FileDirectoryIcon />
+            {s.codexHome}
+          </button>
           <button className="outline" onClick={() => run({ type: 'logout' })}>
             返回登录页
           </button>
@@ -729,7 +845,10 @@ function App() {
   const run: Run = async (a) => {
     try {
       warn('')
-      return (await window.studio.invoke(a)) ?? (a.type === 'workspace' ? undefined : 'ok')
+      return (
+        (await window.studio.invoke(a)) ??
+        (a.type === 'workspace' || a.type === 'reference' ? undefined : 'ok')
+      )
     } catch (e) {
       warn(String(e))
       return undefined
@@ -740,11 +859,16 @@ function App() {
     void run({ type: 'snapshot' })
     return stop
   }, [])
+  useEffect(() => {
+    document.body.classList.toggle('fullscreen', !!snapshot?.fullScreen)
+  }, [snapshot?.fullScreen])
   if (!snapshot) return null
   return (
     <>
       {snapshot.login ? (
         <LoginPage login={snapshot.login} deviceName={snapshot.deviceName} run={run} />
+      ) : snapshot.codex !== 'ready' ? (
+        <CodexLogin phase={snapshot.codex} problem={snapshot.problem} run={run} />
       ) : (
         <Workspace key={snapshot.account} s={snapshot} run={run} />
       )}

@@ -14,6 +14,8 @@ export type Item = {
   kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan'
   text: string
   title?: string
+  timestamp?: number
+  paths?: string[]
   status?: string
 }
 export type Question = {
@@ -23,7 +25,13 @@ export type Question = {
   isSecret?: boolean
 }
 export type Prompt = { id: string; label: string; questions?: Question[] }
-export type Model = { id: string; label: string; efforts: string[]; defaultEffort: string }
+export type Model = {
+  id: string
+  label: string
+  efforts: string[]
+  defaultEffort: string
+  isDefault?: boolean
+}
 export type Thread = {
   id: string
   name: string
@@ -47,24 +55,39 @@ export type Login = {
   png?: string
   code?: string
 }
+export type CodexPhase = 'checking' | 'required' | 'authorizing' | 'ready' | 'disconnected'
 export type Snapshot = {
+  fullScreen: boolean
+  codexHome?: string
   deviceName: string
   login?: Login
   account?: string
   device?: string
   models?: Model[]
   connected?: boolean
-  codex?: string
+  codex: CodexPhase
   problem?: string
   threads: Thread[]
   contacts: Contact[]
 }
 export type Action =
-  | { type: 'qr' | 'local' | 'logout' | 'modelLogin' | 'workspace' | 'snapshot' | 'reconnect' }
+  | {
+      type:
+        | 'qr'
+        | 'local'
+        | 'logout'
+        | 'cancelModelLogin'
+        | 'modelLogin'
+        | 'workspace'
+        | 'snapshot'
+        | 'reconnect'
+        | 'openCodexHome'
+    }
   | { type: 'create'; name: string; cwd: string }
   | { type: 'configure'; id: string; model: string; effort: string }
   | { type: 'rename'; id: string; name: string }
   | { type: 'input'; id: string; text: string }
+  | { type: 'reference' | 'branch'; id: string }
   | { type: 'stop'; id: string }
   | { type: 'reply'; id: string; prompt: string; allow: boolean; answers?: Record<string, string> }
   | { type: 'send'; id: string; contact: Contact; text: string }

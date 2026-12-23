@@ -126,17 +126,12 @@ export class Studio {
     void this.pump(t)
   }
   async input(t: Thread, text: string) {
+    if (this.closed || !this.server) throw Error('请先连接 Codex')
     if (!checkText(text)) throw Error('请发送 1 到 8000 字节的文本')
     const active = this.data.active[t.id]
     // Local input may steer its own turn. IM inputs each get a separate job:
     // merging senders into one turn would lose reply attribution.
-    if (
-      !active?.turn ||
-      active.origin ||
-      !this.server ||
-      t.prompts.length ||
-      this.data.queues[t.id].length
-    ) {
+    if (!active?.turn || active.origin || t.prompts.length || this.data.queues[t.id].length) {
       this.enqueue(t, { id: randomUUID(), text })
       return
     }
@@ -415,7 +410,8 @@ export class Studio {
         next = {
           id: uid,
           kind: 'diff',
-          title: '文件变更',
+          title: raw.changes.length === 1 ? basename(raw.changes[0].path) : '文件变更',
+          paths: raw.changes.map((c: Json) => c.path),
           status,
           text: limit(raw.changes.map((x: Json) => x.path + '\n' + x.diff).join('\n'))
         }
@@ -432,6 +428,8 @@ export class Studio {
       }
     }
     if (next) {
+      // Preserve the first event time as deltas and the final snapshot replace one another.
+      next.timestamp = prior?.timestamp ?? p.startedAtMs ?? Date.now()
       if (method === 'item/completed' && ['command', 'diff', 'tool', 'plan'].includes(next.kind)) {
         this.box.progress(job.origin, {
           state: 'item',

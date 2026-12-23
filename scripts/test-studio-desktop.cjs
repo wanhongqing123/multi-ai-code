@@ -165,7 +165,7 @@ const test = async () => {
   await start()
   const hint = page.locator('.scanHint')
   assert.equal(await hint.innerText(), '用 MaiChat 扫码')
-  assert(await hint.locator('img').evaluate(img => img.naturalWidth > 0))
+  assert(await hint.locator('img').evaluate((img) => img.naturalWidth > 0))
   assert.equal(await page.locator('.tagline,.local,.loginPanel h1').count(), 0)
   await shot('login')
   scanned = true
@@ -175,6 +175,24 @@ const test = async () => {
     .update(JSON.stringify(['local', '本地工作区', request.device_id]))
     .digest('hex')
   const home = join(root, 'profiles', hash, 'codex')
+  // Reproduce the old race in a clean, unsigned profile. The renderer and
+  // IPC must both stay locked before the first account/read completes.
+  await page.evaluate(() => window.studio.invoke({ type: 'local' }))
+  const blocked = await page.evaluate(async () => {
+    const visible = !!document.querySelector('nav,textarea')
+    const rejected = await window.studio.invoke({ type: 'workspace' }).then(
+      () => false,
+      () => true
+    )
+    return !visible && rejected
+  })
+  assert(blocked)
+  await page.getByText('登录 Codex', { exact: true }).first().waitFor({ timeout: 45000 })
+  assert.equal(await page.locator('nav,textarea').count(), 0)
+  await shot('codex-login')
+  await app.close()
+  scanned = false
+  await start()
   mkdirSync(home, { recursive: true })
   writeFileSync(
     join(home, 'config.toml'),
@@ -185,6 +203,13 @@ const test = async () => {
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
   await page.locator('nav').waitFor()
   await open('消息队列修复')
+  await page.getByTitle('收起侧栏').click()
+  await page.getByTitle('展开侧栏').click()
+  await page.getByTitle('收起工作区').click()
+  await page.getByTitle('展开工作区').click()
+  await page.getByTitle('设置').click()
+  assert.equal(await page.locator('.path-link').innerText(), home)
+  await page.getByLabel('关闭', { exact: true }).click()
   await input('A')
   await Promise.race([began, page.waitForTimeout(20000)])
   if (!releaseA) throw Error('A not started')

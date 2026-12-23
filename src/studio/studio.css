@@ -882,10 +882,6 @@ article:has(> .empty) {
     padding: 5px;
   }
 }
-.author {
-  margin: 20px 0 8px;
-  font-size: 14px;
-}
 article .patch {
   border: 1px solid var(--line);
   border-radius: 12px;

@@ -561,31 +561,10 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         <small title={t.cwd}>{t.project}</small>
                       </div>
                     )}
-                    {t.items.map((item, index) => {
-                      const prior = t.items[index - 1]
-                      const showAuthor =
-                        (!prior || prior.kind === 'user' || prior.kind === 'peer') &&
-                        !['peer', 'user', 'error'].includes(item.kind)
-                      return (
-                        <React.Fragment key={item.id}>
-                          {showAuthor && (
-                            <div className="author row">
-                              <Avatar id={id} />
-                              <b className="cut">{t.name}</b>
-                              {item.timestamp && (
-                                <time>
-                                  {new Date(item.timestamp).toLocaleTimeString('zh-CN', {
-                                    hour: '2-digit',
-                                    minute: '2-digit'
-                                  })}
-                                </time>
-                              )}
-                            </div>
-                          )}
-                          <Transcript item={item} />
-                        </React.Fragment>
-                      )
-                    })}
+                    {/* The header identifies this session. Only collaboration messages need a sender. */}
+                    {t.items.map((item) => (
+                      <Transcript key={item.id} item={item} />
+                    ))}
                     {t.prompts.map((p) => (
                       <PromptView key={p.id} prompt={p} t={t} run={run} />
                     ))}

@@ -267,6 +267,12 @@ const test = async () => {
   await input('T')
   await ok('T')
   assert(toolReceived)
+  // Verify several turns, including a tool call, without repeating the session
+  // name or avatar. The original sender is still visible on delegated inputs.
+  assert.equal(await page.locator('article .author, article .bot, article time').count(), 0)
+  assert.equal(await page.locator('article .bubble small').filter({ hasText: '消息队列修复' }).count(), 1)
+  assert.equal(await page.locator('header h1').innerText(), '扫码登录')
+  assert.equal(await page.locator('.session.selected .bot').count(), 1)
   await shot('chat')
   console.log('GUI PASS')
 }

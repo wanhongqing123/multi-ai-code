@@ -4,7 +4,7 @@ import type { Identity } from './auth'
 import type { Json, Respond, Server } from './codex'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
-import type { Thread, Status, Prompt, Item, Action, Model } from './types'
+import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode } from './types'
 
 type Job = { id: string; text: string; origin?: Packet; turn?: string; answer?: string }
 export type State = {
@@ -26,6 +26,9 @@ const errorMessage = (e: unknown) => (e instanceof Error ? e.message : '请求�
 // Every model notification is resolved by the native thread ID, never by cwd.
 export class Studio {
   models: Model[] = []
+  // Approval choices are local to this process, never restored from a
+  // workspace file, IM packet, or model tool argument.
+  readonly approvals = new Map<string, ApprovalMode>()
   readonly box: Mailbox
   private loaded = new Set<string>()
   private callbacks = new Map<string, { thread: Thread; reply: Respond; prompt: Prompt }>()
@@ -73,6 +76,7 @@ export class Studio {
     if (this.closed) return
     this.server = undefined
     this.loaded.clear()
+    this.approvals.clear()
     for (const t of this.data.threads) if (this.data.active[t.id]) this.finish(t, 'interrupted', reason)
   }
   private persist() {
@@ -191,7 +195,22 @@ export class Studio {
         from && !same(from, phone)
           ? '[协作消息 · ' + from.device + '/' + from.session + ']\n' + job.text
           : job.text
+      // The upstream turn API retains overrides. Explicitly restore all three
+      // settings for IM/collaboration jobs and for a return to the default.
+      const mode = job.origin ? 'ask' : (this.approvals.get(t.id) ?? 'ask')
       const result = await s.call('turn/start', {
+        approvalPolicy: mode === 'full' ? 'never' : 'on-request',
+        approvalsReviewer: mode === 'review' ? 'auto_review' : 'user',
+        sandboxPolicy:
+          mode === 'full'
+            ? { type: 'dangerFullAccess' }
+            : {
+                type: 'workspaceWrite',
+                writableRoots: [],
+                networkAccess: false,
+                excludeTmpdirEnvVar: false,
+                excludeSlashTmp: false
+              },
         threadId: t.threadId,
         model: t.model,
         effort: t.effort,
@@ -240,6 +259,13 @@ export class Studio {
         this.persist()
         this.box.catalogChanged()
         break
+      case 'approvalMode': {
+        if (!['ask', 'review', 'full'].includes(action.mode)) throw Error('未知的审批模式')
+        if (this.data.active[t.id] || this.data.queues[t.id].length) throw Error('请等待会话空闲')
+        this.approvals.set(t.id, action.mode)
+        this.notify()
+        break
+      }
       case 'configure': {
         const option = this.models.find((m) => m.id === action.model)
         if (!option || (action.effort && !option.efforts.includes(action.effort)))

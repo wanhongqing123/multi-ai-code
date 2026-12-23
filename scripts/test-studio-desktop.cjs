@@ -138,7 +138,12 @@ const start = async () => {
     if (m.type() === 'error') console.log('error', m.text().slice(0, 180))
   })
   await page.locator('.qr img').waitFor()
-  await app.evaluate(({ dialog }, path) => {
+  // Only this isolated test window is controlled by the driver. Keep clicks
+  // from a concurrent interactive preview out of the synthetic conversation.
+  await app.evaluate(({ dialog, BrowserWindow }, path) => {
+    const window = BrowserWindow.getAllWindows()[0]
+    window.setIgnoreMouseEvents(true)
+    window.setTitle('MaiStudio · 自动化测试')
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
   }, project)
 }
@@ -210,10 +215,26 @@ const test = async () => {
   await page.getByTitle('设置').click()
   assert.equal(await page.locator('.path-link').innerText(), home)
   await page.getByLabel('关闭', { exact: true }).click()
+  // No live account is used here. An unavailable weekly meter must not
+  // fall back to the context percentage. Reject the native elevation prompt.
+  await page.locator('.weekly > button').click()
+  await page.locator('.week-details').getByText('暂不可用').waitFor()
+  await page.keyboard.press('Escape')
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 0 })
+  })
+  const approval = page.getByTitle('审批方式')
+  await approval.click()
+  await page.locator('button.option.full').click()
+  assert.equal(await approval.innerText(), '请求批准')
+  await approval.click()
+  await page.locator('button.option.review').click()
+  await approval.filter({ hasText: '帮我批准' }).waitFor()
   await input('A')
   await Promise.race([began, page.waitForTimeout(20000)])
   if (!releaseA) throw Error('A not started')
   await open('扫码登录')
+  assert.equal(await approval.innerText(), '请求批准')
   await input('B')
   await ok('B')
   assert(!(await page.getByText('OK_A').count()))
@@ -238,6 +259,7 @@ const test = async () => {
   await ok('B')
   await input('D')
   await ok('D')
+  assert.equal(await page.locator('h1').innerText(), '扫码登录')
   assert.deepEqual(
     readState().threads.map((t) => t.threadId),
     before

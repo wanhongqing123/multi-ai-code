@@ -297,3 +297,45 @@ it('preserves streamed text, command snapshots, changes and structured questions
   ).toEqual(['好的', '/a', 'b\n-x\n+y'])
   done(h, id, 'done')
 })
+
+it('applies reviewer and sandbox per local turn, isolating IM and other sessions', async () => {
+  const h = start(),
+    a = h.create('/project', 'first'),
+    b = h.create('/project', 'second')
+  const submit = async (id: string) => {
+    await h.input(h.thread(id), 'local')
+    await tick()
+    const request = calls.at(-1)!
+    expect(request.method).toBe('turn/start')
+    done(h, id, 'ok')
+    return request.p
+  }
+  expect(await submit(a)).toMatchObject({
+    approvalPolicy: 'on-request',
+    approvalsReviewer: 'user',
+    sandboxPolicy: { type: 'workspaceWrite', networkAccess: false }
+  })
+  await h.handle({ type: 'approvalMode', id: a, mode: 'review' })
+  expect(await submit(a)).toMatchObject({ approvalsReviewer: 'auto_review', approvalPolicy: 'on-request' })
+  await h.handle({ type: 'approvalMode', id: a, mode: 'full' })
+  expect(await submit(a)).toMatchObject({
+    approvalPolicy: 'never',
+    sandboxPolicy: { type: 'dangerFullAccess' }
+  })
+  expect(await submit(b)).toMatchObject({
+    approvalsReviewer: 'user',
+    sandboxPolicy: { type: 'workspaceWrite' }
+  })
+  h.box.receive('A', encode(frame(phone, h.box.addr(a), 'input', 'remote')))
+  await tick()
+  expect(calls.at(-1)?.p).toMatchObject({
+    approvalPolicy: 'on-request',
+    approvalsReviewer: 'user',
+    sandboxPolicy: { type: 'workspaceWrite', networkAccess: false }
+  })
+  await expect(h.handle({ type: 'approvalMode', id: a, mode: 'full' })).rejects.toThrow()
+  done(h, a, 'ok')
+  h.disconnect('disconnected')
+  expect(h.approvals.size).toBe(0)
+  expect(start('B', structuredClone(h.data)).approvals.size).toBe(0)
+})

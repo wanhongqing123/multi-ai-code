@@ -15,7 +15,6 @@ import {
   PlusIcon,
   SearchIcon,
   PeopleIcon,
-  ShieldCheckIcon,
   TerminalIcon,
   FileDiffIcon,
   XIcon,
@@ -33,6 +32,8 @@ import type {
 } from '../../electron/studio/types'
 import logo from '../../build/icon.svg'
 import './studio.css'
+import { WeeklyUsage, ApprovalPicker, ModelPicker } from './ComposerControls'
+import { MessageRail } from './MessageRail'
 import { LoginPage, CodexLogin } from './Login'
 
 declare global {
@@ -241,6 +242,16 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     [cwd, setCwd] = useState(''),
     [left, toggle] = useState(true),
     [right, rail] = useState(() => window.innerWidth > 970)
+  // Fold the floating inspector when crossing into a narrow window so it
+  // cannot cover the input controls. Users can reopen it explicitly.
+  useEffect(() => {
+    const narrow = window.matchMedia('(max-width: 970px)')
+    const resized = () => {
+      if (narrow.matches) rail(false)
+    }
+    narrow.addEventListener('change', resized)
+    return () => narrow.removeEventListener('change', resized)
+  }, [])
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [fold, setFold] = useState<string[]>([])
   const [contact, setContact] = useState<Contact>()
@@ -422,7 +433,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           <div className="account row">
             <b className="cut">{s.account}</b>
             <i className={s.connected ? 'online' : ''} />
-            <button className="push" onClick={() => show('settings')} title="设置">
+            <WeeklyUsage weekly={s.weekly} run={run} />
+            <button onClick={() => show('settings')} title="设置">
               <GearIcon />
             </button>
           </div>
@@ -531,51 +543,54 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         ) : (
           <div className="pane">
             <div className="chat" key={id}>
-              <div
-                ref={stream}
-                className="scroll stream"
-                onScroll={(e) => {
-                  const el = e.currentTarget
-                  stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72
-                }}
-              >
-                <article>
-                  {t.items.length === 0 && (
-                    <div className="empty">
-                      <Avatar id={id} />
-                      <h2>{t.name}</h2>
-                      <small title={t.cwd}>{t.project}</small>
-                    </div>
-                  )}
-                  {t.items.map((item, index) => {
-                    const prior = t.items[index - 1]
-                    const showAuthor =
-                      (!prior || prior.kind === 'user' || prior.kind === 'peer') &&
-                      !['peer', 'user', 'error'].includes(item.kind)
-                    return (
-                      <React.Fragment key={item.id}>
-                        {showAuthor && (
-                          <div className="author row">
-                            <Avatar id={id} />
-                            <b className="cut">{t.name}</b>
-                            {item.timestamp && (
-                              <time>
-                                {new Date(item.timestamp).toLocaleTimeString('zh-CN', {
-                                  hour: '2-digit',
-                                  minute: '2-digit'
-                                })}
-                              </time>
-                            )}
-                          </div>
-                        )}
-                        <Transcript item={item} />
-                      </React.Fragment>
-                    )
-                  })}
-                  {t.prompts.map((p) => (
-                    <PromptView key={p.id} prompt={p} t={t} run={run} />
-                  ))}
-                </article>
+              <div className="scroll-wrap">
+                <MessageRail items={t.items} stream={stream} />
+                <div
+                  ref={stream}
+                  className="scroll stream"
+                  onScroll={(e) => {
+                    const el = e.currentTarget
+                    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72
+                  }}
+                >
+                  <article>
+                    {t.items.length === 0 && (
+                      <div className="empty">
+                        <Avatar id={id} />
+                        <h2>{t.name}</h2>
+                        <small title={t.cwd}>{t.project}</small>
+                      </div>
+                    )}
+                    {t.items.map((item, index) => {
+                      const prior = t.items[index - 1]
+                      const showAuthor =
+                        (!prior || prior.kind === 'user' || prior.kind === 'peer') &&
+                        !['peer', 'user', 'error'].includes(item.kind)
+                      return (
+                        <React.Fragment key={item.id}>
+                          {showAuthor && (
+                            <div className="author row">
+                              <Avatar id={id} />
+                              <b className="cut">{t.name}</b>
+                              {item.timestamp && (
+                                <time>
+                                  {new Date(item.timestamp).toLocaleTimeString('zh-CN', {
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })}
+                                </time>
+                              )}
+                            </div>
+                          )}
+                          <Transcript item={item} />
+                        </React.Fragment>
+                      )
+                    })}
+                    {t.prompts.map((p) => (
+                      <PromptView key={p.id} prompt={p} t={t} run={run} />
+                    ))}
+                  </article>
+                </div>
               </div>
               <footer>
                 <div className="composer">
@@ -597,23 +612,16 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     <button title="联系其他会话" onClick={peers}>
                       <MentionIcon />
                     </button>
-                    <i className="separator" />
+                    <ApprovalPicker id={id} mode={s.approvals?.[id]} run={run} disabled={active(t)} />
+                    <ModelPicker
+                      models={s.models}
+                      model={currentModel}
+                      thread={t}
+                      disabled={active(t)}
+                      run={run}
+                    />
                     <button
-                      disabled={!s.models?.length || active(t)}
-                      title="模型"
-                      onClick={() => show('models')}
-                    >
-                      {currentModel?.label || t.model || 'Codex'}
-                      <ChevronDownIcon size={12} />
-                    </button>
-                    {currentModel?.efforts.length ? (
-                      <button disabled={active(t)} title="推理强度" onClick={() => show('effort')}>
-                        {t.effort || currentModel.defaultEffort}
-                        <ChevronDownIcon size={12} />
-                      </button>
-                    ) : null}
-                    <button
-                      className="primary push round"
+                      className="primary round"
                       title={active(t) && !text ? '停止' : '发送'}
                       disabled={s.codex !== 'ready' || (!text.trim() && !active(t))}
                       onClick={() => (active(t) && !text ? run({ type: 'stop', id }) : send())}
@@ -621,15 +629,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       {active(t) && !text ? <span className="stop" /> : <ArrowUpIcon />}
                     </button>
                   </div>
-                </div>
-                <div className="composer-meta row">
-                  <ShieldCheckIcon size={14} /> 按需审批
-                  {t.context != null && (
-                    <span className="push row">
-                      <i style={{ background: 'conic-gradient(#568fed ' + t.context + '%,#e4e8f0 0)' }} />
-                      上下文 {t.context}%
-                    </span>
-                  )}
                 </div>
               </footer>
             </div>
@@ -750,39 +749,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               [x.name, x.cwd, x.task].some((v) => v.toLowerCase().includes(query.toLowerCase()))
             )
             .map(row)}
-        </Modal>
-      )}
-      {t && modal === 'models' && (
-        <Modal title="模型" close={close}>
-          {s.models?.map((m) => (
-            <button
-              className="session"
-              key={m.id}
-              onClick={async () => {
-                if (await run({ type: 'configure', id, model: m.id, effort: m.defaultEffort || '' }))
-                  close()
-              }}
-            >
-              {m.label}
-              {m.id === currentModel?.id && <CheckIcon />}
-            </button>
-          ))}
-        </Modal>
-      )}
-      {t && modal === 'effort' && (
-        <Modal title="推理强度" close={close}>
-          {currentModel?.efforts.map((e) => (
-            <button
-              className="session"
-              key={e}
-              onClick={async () => {
-                if (await run({ type: 'configure', id, model: currentModel.id, effort: e })) close()
-              }}
-            >
-              {e}
-              {e === (t.effort || currentModel.defaultEffort) && <CheckIcon />}
-            </button>
-          ))}
         </Modal>
       )}
       {modal === 'settings' && (

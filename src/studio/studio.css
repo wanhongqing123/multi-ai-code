@@ -791,10 +791,6 @@ header {
   font-size: 13px;
   padding: 6px;
 }
-.toolbar button[title='模型'] {
-  min-width: 0;
-  overflow: hidden;
-}
 .composer {
   padding: 10px 12px;
 }
@@ -804,19 +800,6 @@ header {
   resize: none;
   display: block;
   margin-bottom: 4px;
-}
-.composer-meta {
-  padding: 11px 4px 0;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.composer-meta i {
-  display: inline-block;
-  border-radius: 50%;
-  width: 13px;
-  height: 13px;
-  mask: radial-gradient(transparent 41%, black 45%);
 }
 footer {
   padding-bottom: 16px;
@@ -935,4 +918,253 @@ article .patch pre span {
 .rail .collab-summary p {
   margin: 5px 0;
   color: #626b79;
+}
+
+/* The weekly meter belongs to the owner. The context ring moves with the
+   current thread. Their meanings never depend on which pane is open. */
+.picker {
+  position: relative;
+  min-width: 0;
+}
+.picker > button {
+  height: 31px;
+  max-width: 100%;
+}
+.picker > button[aria-expanded='true'] {
+  background: #edf1f7;
+}
+.weekly > button {
+  width: 32px;
+  justify-content: center;
+  position: relative;
+  color: #526077;
+}
+.diamond {
+  width: 7px;
+  height: 7px;
+  background: #adbacb;
+  transform: rotate(45deg);
+  position: absolute;
+  border-radius: 1px;
+}
+.model-group {
+  min-width: 0;
+  gap: 3px;
+}
+.model-group .context {
+  display: flex;
+  align-items: center;
+  color: #808da1;
+}
+.context .usage-ring {
+  width: 17px;
+  height: 17px;
+}
+.toolbar .model-picker > button {
+  padding-inline: 9px;
+}
+.toolbar .round {
+  margin-left: 6px;
+}
+.toolbar .round:disabled {
+  background: #9da9bc;
+}
+.popover {
+  position: absolute;
+  bottom: calc(100% + 11px);
+  width: 298px;
+  max-height: min(350px, 50vh);
+  overflow: auto;
+  z-index: 8;
+  background: white;
+  border: 1px solid #e3e7ee;
+  border-radius: 15px;
+  box-shadow:
+    0 10px 32px #21365a18,
+    0 2px 6px #21365a0a;
+  padding: 7px;
+  text-align: left;
+}
+.popover.left {
+  left: 0;
+}
+.popover.right {
+  right: 0;
+}
+.weekly .popover {
+  left: auto;
+  right: -49px;
+  width: 220px;
+}
+.week-details {
+  font-size: 13px;
+  padding: 6px 9px 10px;
+}
+.week-details small {
+  margin-top: 9px;
+}
+.meter {
+  height: 6px;
+  border-radius: 6px;
+  background: #edf1f6;
+  margin: 12px 0;
+}
+.meter span {
+  background: var(--blue);
+  border-radius: 6px;
+  height: 100%;
+  display: block;
+}
+.picker-label {
+  font-size: 12px;
+  color: #748098;
+  padding: 6px 10px;
+}
+.toolbar .popover button.option {
+  width: 100%;
+  padding: 9px 10px;
+  white-space: normal;
+  line-height: 1.45;
+  text-align: left;
+  color: #222c3a;
+}
+.toolbar .popover button.option small {
+  margin-top: 2px;
+  line-height: 1.5;
+  color: #778295;
+}
+.toolbar .popover button[aria-pressed='true'] {
+  color: var(--blue);
+  background: #f1f6ff;
+}
+.toolbar .permissions.full > button,
+.toolbar .permissions .option.full {
+  color: #a24817;
+}
+.model-menu {
+  padding: 2px 8px 9px;
+}
+.model-picker .popover {
+  width: 256px;
+}
+.effort-heading {
+  position: relative;
+  text-align: center;
+  line-height: 28px;
+  color: var(--blue);
+}
+.effort-heading button {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.toolbar .model-menu button.change-model {
+  margin: auto;
+  max-width: 100%;
+  padding: 2px 6px;
+  color: #63718a;
+}
+.effort-track {
+  margin: 16px 0 0;
+  height: 24px;
+  position: relative;
+}
+.track {
+  height: 24px;
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 11px;
+}
+.track i {
+  border-radius: 50%;
+  background: #929eb580;
+  width: 4px;
+  height: 4px;
+}
+.effort-track input {
+  position: absolute;
+  inset: 0;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  height: 24px;
+  cursor: pointer;
+  background: transparent;
+}
+.effort-track input::-webkit-slider-thumb {
+  appearance: none;
+  background: white;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid #e2e6ee;
+  box-shadow: 0 1px 4px #0c215226;
+}
+.scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.message-rail {
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+}
+.message-rail button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 11px;
+  width: 21px;
+  padding: 0;
+  position: relative;
+}
+.message-rail button:before {
+  content: '';
+  background: #ccd2dc;
+  height: 2px;
+  width: 7px;
+  border-radius: 2px;
+}
+.message-rail button:hover:before,
+.message-rail button[aria-current='true']:before {
+  background: var(--blue);
+  width: 12px;
+}
+.message-rail button span {
+  position: absolute;
+  left: 24px;
+  max-width: 260px;
+  padding: 8px 12px;
+  background: white;
+  box-shadow: 0 4px 18px #10244421;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  pointer-events: none;
+}
+@media (max-width: 1120px) {
+  .stream article {
+    padding-left: 32px;
+  }
+  .toolbar .permissions svg {
+    display: none;
+  }
+}
+@media (max-width: 970px) {
+  .toolbar .permissions .popover {
+    left: -64px;
+  }
+  .toolbar .model-picker .popover {
+    right: -33px;
+  }
 }

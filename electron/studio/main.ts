@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { StudioLogin, installation, type Identity } from './auth'
 import { CodexServer, type Json } from './codex'
+import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
 import { connectIm } from './relay'
 import { Studio, initial, type State } from './studio'
@@ -38,6 +39,7 @@ let workspaceVisible = false
 let imStarted = false
 let expires: NodeJS.Timeout | undefined
 const picked = new Set<string>()
+const quota = new QuotaMonitor(update)
 // Keep the login window compact. Preserve the user's workspace size on logout.
 let workspaceSize = [1340, 840]
 function sizeWindow(signedIn: boolean) {
@@ -72,6 +74,8 @@ function update() {
     device: studio?.self.device,
     connected: studio?.box.connected,
     models: ready?.models,
+    weekly: ready ? quota.value : undefined,
+    approvals: ready ? Object.fromEntries(ready.approvals) : undefined,
     problem: access?.error || problem,
     codex: access?.phase ?? 'disconnected',
     threads: ready?.data.threads ?? [],
@@ -80,6 +84,7 @@ function update() {
   win.webContents.send('studio:update', snapshot)
 }
 function shutdown() {
+  quota.reset()
   auth.stop()
   clearTimeout(expires)
   access?.close()
@@ -190,11 +195,14 @@ async function connect(active: Studio) {
     join(home(active.self), 'codex'),
     (method, params, respond, id) => {
       if (studio !== active || server !== client) return
+      if (method === 'account/updated') quota.reset()
+      if (method === 'account/rateLimits/updated') quota.push(params.rateLimits)
       access?.notify(method, params)
       active.receive(method, params, respond, id)
     },
     (reason) => {
       if (studio !== active || server !== client) return
+      quota.reset()
       access?.close()
       access = undefined
       server = undefined
@@ -210,6 +218,8 @@ async function connect(active: Studio) {
     client,
     () => {
       if (server !== client || active !== studio) return
+      if (gate.phase === 'ready') quota.reset(client)
+      else quota.reset()
       if (gate.phase === 'ready' && !attached) {
         attached = true
         active.attach(client)
@@ -281,6 +291,27 @@ async function invoke(a: Action): Promise<string | undefined> {
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'refreshQuota') {
+    await quota.refresh()
+    return
+  }
+  // The UI can request full access, but only a native user confirmation can
+  // grant it. Never send this confirmation path through IM or a tool call.
+  if (a.type === 'approvalMode' && a.mode === 'full') {
+    const target = active.thread(a.id)
+    const result = await dialog.showMessageBox(win, {
+      type: 'warning',
+      message: '允许此会话完全访问？',
+      detail:
+        '「' +
+        target.name +
+        '」的本机任务将可访问工作区外的文件和网络，执行命令前不再询问。仅本次运行有效。',
+      buttons: ['取消', '允许完全访问'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (result.response !== 1 || active !== studio || access?.phase !== 'ready') return
+  }
   if (a.type === 'openCodexHome') {
     const error = await shell.openPath(join(home(active.self), 'codex'))
     if (error) throw Error('无法打开 Codex 目录')

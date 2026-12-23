@@ -32,6 +32,8 @@ export type Model = {
   defaultEffort: string
   isDefault?: boolean
 }
+export type WeeklyQuota = { remaining: number; resetsAt?: number }
+export type ApprovalMode = 'ask' | 'review' | 'full'
 export type Thread = {
   id: string
   name: string
@@ -59,6 +61,8 @@ export type CodexPhase = 'checking' | 'required' | 'authorizing' | 'ready' | 'di
 export type Snapshot = {
   fullScreen: boolean
   codexHome?: string
+  weekly?: WeeklyQuota
+  approvals?: Record<string, ApprovalMode>
   deviceName: string
   login?: Login
   account?: string
@@ -82,9 +86,11 @@ export type Action =
         | 'snapshot'
         | 'reconnect'
         | 'openCodexHome'
+        | 'refreshQuota'
     }
   | { type: 'create'; name: string; cwd: string }
   | { type: 'configure'; id: string; model: string; effort: string }
+  | { type: 'approvalMode'; id: string; mode: ApprovalMode }
   | { type: 'rename'; id: string; name: string }
   | { type: 'input'; id: string; text: string }
   | { type: 'reference' | 'branch'; id: string }

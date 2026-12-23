@@ -420,7 +420,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       {left && (
         <aside>
           <div className="brand">
-            <img width={25} src={logo} alt="" />
             MaiStudio
             <button
               className="push pane-toggle"
@@ -500,21 +499,21 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               <PanelIcon />
             </button>
           )}
-          <div className="cut session-heading">
-            <h1 className="cut">{t?.name || '工作台'}</h1>
-            {t && (
-              <small className="row" title={t.cwd}>
-                <FileDirectoryIcon size={13} />
-                <span className="cut">{t.project}</span>
-                {branch && (
-                  <>
-                    <GitBranchIcon size={13} />
-                    <span className="cut">{branch}</span>
-                  </>
-                )}
-              </small>
-            )}
-          </div>
+          {/* The sidebar names the session. Keep the project and branch on one line here. */}
+          {t ? (
+            <h1 className="row session-heading" title={t.cwd} aria-label={t.name}>
+              <FileDirectoryIcon size={15} />
+              <span className="cut">{t.project}</span>
+              {branch && (
+                <>
+                  <GitBranchIcon size={14} />
+                  <span className="cut">{branch}</span>
+                </>
+              )}
+            </h1>
+          ) : (
+            <h1>工作台</h1>
+          )}
           {t && (
             <button onClick={() => rename(t)} title="重命名">
               <PencilIcon size={14} />

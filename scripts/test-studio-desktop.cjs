@@ -177,6 +177,7 @@ const test = async () => {
   assert.equal(await hint.innerText(), '用 MaiChat 扫码')
   assert(await hint.locator('img').evaluate((img) => img.naturalWidth > 0))
   assert.equal(await page.locator('.tagline,.local,.loginPanel h1').count(), 0)
+  assert.equal(await page.locator('.wordmark img').count(), 1)
   await shot('login')
   scanned = true
   await page.locator('.success').waitFor()
@@ -212,6 +213,9 @@ const test = async () => {
   )
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
   await page.locator('nav').waitFor()
+  // Use the text mark in the sidebar and keep the application logo on sign-in.
+  assert.equal(await page.locator('aside .brand img').count(), 0)
+  assert.equal(await page.locator('aside .brand').innerText(), 'MaiStudio')
   await open('消息队列修复')
   await page.getByTitle('收起侧栏').click()
   await page.getByTitle('展开侧栏').click()
@@ -259,6 +263,7 @@ const test = async () => {
   await page.locator('dialog .primary').click()
   await page.locator('article .peer').filter({ hasText: 'OK_C' }).waitFor()
   await page.getByText('工作台', { exact: true }).first().click()
+  assert.equal(await page.locator('header h1').innerText(), '工作台')
   await shot('board')
   const readState = () => JSON.parse(readFileSync(join(home, '../workspace.json'), 'utf8'))
   const before = readState().threads.map((t) => t.threadId)
@@ -271,7 +276,7 @@ const test = async () => {
   await ok('B')
   await input('D')
   await ok('D')
-  assert.equal(await page.locator('h1').innerText(), '扫码登录')
+  assert.equal(await page.locator('.session.selected').innerText(), '扫码登录')
   assert.deepEqual(
     readState().threads.map((t) => t.threadId),
     before
@@ -283,7 +288,11 @@ const test = async () => {
   // name or avatar. The original sender is still visible on delegated inputs.
   assert.equal(await page.locator('article .author, article .bot, article time').count(), 0)
   assert.equal(await page.locator('article .bubble small').filter({ hasText: '消息队列修复' }).count(), 1)
-  assert.equal(await page.locator('header h1').innerText(), '扫码登录')
+  // The visual title shows project context, with the session name kept for screen readers.
+  const heading = page.locator('header .session-heading')
+  assert.equal(await heading.getAttribute('aria-label'), '扫码登录')
+  assert.equal(await heading.locator('span').first().innerText(), 'sample')
+  assert(!(await heading.innerText()).includes('扫码登录'))
   assert.equal(await page.locator('.session.selected .bot').count(), 1)
   await shot('chat')
   // Exercise the actual picker and draft through the renderer. No real user

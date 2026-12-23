@@ -797,11 +797,11 @@ header {
   gap: 8px;
   padding-inline: 24px;
 }
-.session-heading small {
-  font-size: 12px;
-  line-height: 17px;
-  margin-top: 2px;
-  gap: 5px;
+.session-heading {
+  font-size: 14px;
+  font-weight: 500;
+  color: #59677d;
+  gap: 6px;
 }
 .session-heading svg:not(:first-child) {
   margin-left: 10px;

@@ -37,6 +37,7 @@ export function Popup({
   side = 'left',
   title,
   disabled = false,
+  openOnHover = false,
   onOpen,
   className = ''
 }: {
@@ -45,14 +46,16 @@ export function Popup({
   side?: 'left' | 'right'
   title: string
   disabled?: boolean
+  openOnHover?: boolean
   onOpen?: () => void
   className?: string
 }) {
-  const [open, set] = useState(false)
+  const [open, set] = useState<boolean | 'hover'>(false)
   const ref = useRef<HTMLDivElement>(null)
   const toggle = () => {
     if (!open) onOpen?.()
-    set(!open)
+    // A mouse click following pointer entry must not immediately hide the card.
+    set(open !== true)
   }
   useEffect(() => {
     if (!open) return
@@ -62,7 +65,9 @@ export function Popup({
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         set(false)
-        ref.current?.querySelector('button')?.focus()
+        if (open !== 'hover' || ref.current?.contains(document.activeElement)) {
+          ref.current?.querySelector('button')?.focus()
+        }
       }
     }
     document.addEventListener('pointerdown', outside)
@@ -79,14 +84,22 @@ export function Popup({
     <div
       className={'picker ' + className}
       ref={ref}
+      onPointerEnter={(e) => {
+        if (!openOnHover || disabled || open || e.pointerType !== 'mouse') return
+        set('hover')
+        onOpen?.()
+      }}
+      onPointerLeave={(e) => {
+        if (openOnHover && e.pointerType === 'mouse') set(false)
+      }}
       onBlur={(e) => {
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) set(false)
       }}
     >
       <button
-        aria-expanded={open}
+        aria-expanded={!!open}
         aria-haspopup="dialog"
-        title={title}
+        title={openOnHover ? undefined : title}
         aria-label={title}
         disabled={disabled}
         onClick={toggle}
@@ -133,6 +146,7 @@ function Ring({ value }: { value?: number }) {
 
 export function WeeklyUsage({ weekly, run }: { weekly?: WeeklyQuota; run: Run }) {
   const [now, setNow] = useState(Date.now)
+  const lastRefresh = useRef(0)
   useEffect(() => {
     if (!weekly?.resetsAt) return
     const delay = weekly.resetsAt - Date.now()
@@ -151,9 +165,15 @@ export function WeeklyUsage({ weekly, run }: { weekly?: WeeklyQuota; run: Run })
     <Popup
       className="weekly push"
       title={label}
+      openOnHover
       onOpen={() => {
-        setNow(Date.now())
-        void run({ type: 'refreshQuota' })
+        const time = Date.now()
+        setNow(time)
+        // Reuse the latest snapshot on repeated flyovers. Manual refresh stays immediate.
+        if (time - lastRefresh.current >= 30000) {
+          lastRefresh.current = time
+          void run({ type: 'refreshQuota' })
+        }
       }}
       button={
         <>

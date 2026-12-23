@@ -1038,7 +1038,17 @@ article .patch pre span {
 .popover.right {
   right: 0;
 }
+/* Bridge the gap only while open so moving to the refresh button stays inside
+   the picker. The card overlays the sidebar's draggable empty space. */
+.weekly:has(.popover)::before {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  inset-inline: -12px;
+  height: 12px;
+}
 .weekly .popover {
+  -webkit-app-region: no-drag;
   left: auto;
   right: -49px;
   width: 220px;

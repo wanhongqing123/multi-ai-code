@@ -1198,3 +1198,92 @@ article .patch pre span {
     right: -33px;
   }
 }
+
+/* Anchor the add menu to the full composer width even when the right panel
+   is open. The menu scrolls independently of the conversation. */
+.composer {
+  position: relative;
+}
+.add-picker {
+  position: static;
+}
+.add-picker .popover.left {
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: auto;
+  max-height: min(440px, 54vh);
+  padding: 8px;
+}
+.toolbar .add-picker .popover button {
+  width: 100%;
+  text-align: left;
+  gap: 10px;
+  padding: 9px 12px;
+  font-size: 14px;
+  color: #303848;
+}
+.add-picker .popover button small {
+  font-size: 13px;
+  margin: 0;
+  color: #8993a1;
+}
+.add-picker .picker-label,
+.empty-plugin {
+  font-size: 13px;
+  padding: 6px 12px;
+  color: #80899b;
+}
+.add-picker kbd {
+  font: inherit;
+  font-size: 12px;
+  background: #f2f3f6;
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.draft-badges {
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0 0 7px;
+}
+.draft-badges button,
+.draft-badges span,
+.sent-tools {
+  color: #2164cd;
+  background: #edf4ff;
+  padding: 4px 7px;
+  font-size: 12px;
+  border-radius: 7px;
+  max-width: 100%;
+}
+.draft-badges .recording {
+  color: #bb3743;
+  background: #fff1f3;
+}
+.sent-tools {
+  display: block;
+  width: fit-content;
+  padding: 0;
+  margin-bottom: 4px;
+}
+.add-editor canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  cursor: crosshair;
+  outline: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 14px auto 0;
+}
+.add-editor textarea {
+  height: 120px;
+}
+.add-editor [role='alert'] {
+  color: #b63946;
+}
+/* Prefer the plugin or skill name over a long description at narrow widths. */
+.add-picker .popover button > span.cut {
+  flex-shrink: 0;
+  max-width: 52%;
+}

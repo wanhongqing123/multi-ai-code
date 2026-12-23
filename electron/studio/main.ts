@@ -9,6 +9,7 @@ import { CodexServer, type Json } from './codex'
 import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
 import { connectIm } from './relay'
+import { saveSkill } from './additions'
 import { Studio, initial, type State } from './studio'
 import type { Action, Login, OwnerProfile, Snapshot } from './types'
 
@@ -338,10 +339,25 @@ async function invoke(a: Action): Promise<string | undefined> {
       )
     )
   }
+  if (a.type === 'catalog') {
+    const result = await active.catalog(active.thread(a.id))
+    if (active === studio && access?.phase === 'ready') return JSON.stringify(result)
+    return
+  }
+  if (a.type === 'saveSkill') {
+    active.thread(a.id)
+    await saveSkill(join(home(active.self), 'codex'), a.name, a.description, a.steps)
+    return
+  }
   if (a.type === 'reference') {
     const { cwd } = active.thread(a.id)
-    const result = await dialog.showOpenDialog(win, { properties: ['openFile'], defaultPath: cwd })
-    if (!result.canceled && active === studio && access?.phase === 'ready') return result.filePaths[0]
+    // Windows uses separate file and folder dialogs. macOS supports both together.
+    const properties: Electron.OpenDialogOptions['properties'] = ['multiSelections']
+    if (process.platform === 'darwin' || !a.folder) properties.push('openFile')
+    if (process.platform === 'darwin' || a.folder) properties.push('openDirectory')
+    const result = await dialog.showOpenDialog(win, { properties, defaultPath: cwd })
+    if (!result.canceled && active === studio && access?.phase === 'ready')
+      return result.filePaths.map((path) => '@' + JSON.stringify(path)).join(' ')
     return
   }
   if (a.type === 'workspace') {

@@ -33,6 +33,7 @@ import type {
 import logo from '../../build/icon.svg'
 import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker } from './ComposerControls'
+import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { MessageRail } from './MessageRail'
 import { LoginPage, CodexLogin } from './Login'
 
@@ -148,6 +149,9 @@ function StatusView({ t }: { t: Thread }) {
   )
 }
 function Transcript({ item, compact = false }: { item: Item; compact?: boolean }) {
+  // Queue progress belongs to the session header. Preserve failure notices
+  // and final peer receipts, including when replaying older saved messages.
+  const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
   if (item.kind === 'assistant')
     return (
       <div className="prose">
@@ -167,8 +171,9 @@ function Transcript({ item, compact = false }: { item: Item; compact?: boolean }
     return (
       <div className="bubble">
         {item.title && <small>{item.title}</small>}
+        {!!item.labels?.length && <span className="sent-tools">{item.labels.join(' · ')}</span>}
         {item.text}
-        {item.status && <small>{item.status}</small>}
+        {feedback && <small>{feedback}</small>}
       </div>
     )
   if (item.kind === 'command' || item.kind === 'diff' || item.kind === 'tool' || item.kind === 'plan') {
@@ -206,7 +211,7 @@ function Transcript({ item, compact = false }: { item: Item; compact?: boolean }
     <div className={'note ' + item.kind}>
       {item.title && <b>{item.title}　</b>}
       {item.text}
-      {item.status && <small>{item.status}</small>}
+      {feedback && <small>{feedback}</small>}
     </div>
   )
 }
@@ -268,6 +273,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     narrow.addEventListener('change', resized)
     return () => narrow.removeEventListener('change', resized)
   }, [])
+  // Attachments and recording boundaries follow the session, just like its draft text.
+  const [tools, setTools] = useState<Record<string, DraftTools>>({})
+  const draft = tools[id] ?? {}
+  const change = (delta: Partial<DraftTools>) =>
+    setTools((old) => ({ ...old, [id]: { ...old[id], ...delta } }))
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [fold, setFold] = useState<string[]>([])
   const [contact, setContact] = useState<Contact>()
@@ -339,12 +349,27 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const currentModel = s.models?.find((m) => (t?.model ? m.id === t.model : m.isDefault))
   const text = drafts[id] || ''
   const setText = (v: string) => setDrafts((prev) => ({ ...prev, [id]: v }))
+  const canSend = !!(text.trim() || draft.sketch)
   async function send() {
-    if (!text.trim() || s.codex !== 'ready') return
+    if (!canSend || s.codex !== 'ready') return
+    const extras =
+      draft.plan || draft.selection || draft.sketch
+        ? {
+            plan: draft.plan,
+            selection: draft.selection,
+            sketch: draft.sketch
+          }
+        : undefined
     setText('')
     stick.current = true
-    if ((await run({ type: 'input', id, text })) === undefined)
+    if (
+      (await run({ type: 'input', id, text: text.trim() ? text : '请查看这张草图。', extras })) ===
+      undefined
+    ) {
       setDrafts((prev) => ({ ...prev, [id]: prev[id] || text }))
+    } else if (extras) {
+      setTools((prev) => (prev[id] === draft ? { ...prev, [id]: { recordFrom: draft.recordFrom } } : prev))
+    }
   }
   const row = (x: Thread) => (
     <button
@@ -365,9 +390,9 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     if (path) setCwd(path)
   }
   // Only a path selected by the user is referenced, never read or uploaded here.
-  const addFile = async () => {
-    const file = await run({ type: 'reference', id })
-    if (file) setDrafts((prev) => ({ ...prev, [id]: (prev[id] || '') + '@' + JSON.stringify(file) + ' ' }))
+  const addFile = async (folder = false) => {
+    const file = await run({ type: 'reference', id, folder })
+    if (file) setDrafts((prev) => ({ ...prev, [id]: (prev[id] || '') + file + ' ' }))
   }
   const confirm = async () => {
     if (modal === 'create') {
@@ -601,6 +626,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               </div>
               <footer>
                 <div className="composer">
+                  <DraftBar thread={t} draft={draft} change={change} />
                   <textarea
                     value={text}
                     placeholder={active(t) ? '追加消息…' : '输入消息…'}
@@ -613,9 +639,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     }}
                   />
                   <div className="toolbar row">
-                    <button title="添加文件引用" onClick={addFile}>
-                      <PlusIcon />
-                    </button>
+                    <AddMenu thread={t} draft={draft} run={run} change={change} reference={addFile} />
                     <button title="联系其他会话" onClick={peers}>
                       <MentionIcon />
                     </button>
@@ -629,11 +653,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     />
                     <button
                       className="primary round"
-                      title={active(t) && !text ? '停止' : '发送'}
-                      disabled={s.codex !== 'ready' || (!text.trim() && !active(t))}
-                      onClick={() => (active(t) && !text ? run({ type: 'stop', id }) : send())}
+                      title={active(t) && !canSend ? '停止' : '发送'}
+                      disabled={s.codex !== 'ready' || (!canSend && !active(t))}
+                      onClick={() => (active(t) && !canSend ? run({ type: 'stop', id }) : send())}
                     >
-                      {active(t) && !text ? <span className="stop" /> : <ArrowUpIcon />}
+                      {active(t) && !canSend ? <span className="stop" /> : <ArrowUpIcon />}
                     </button>
                   </div>
                 </div>

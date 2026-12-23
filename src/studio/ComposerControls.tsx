@@ -22,7 +22,7 @@ const percent = (value: number) => Math.max(0, Math.min(100, value))
 
 // Keep each menu anchored to its trigger. A click outside dismisses it
 // without stealing the textarea draft or triggering a form submission.
-function Popup({
+export function Popup({
   button,
   children,
   side = 'left',

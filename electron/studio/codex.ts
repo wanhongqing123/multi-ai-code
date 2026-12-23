@@ -105,19 +105,20 @@ export class CodexServer implements Server {
   }
   call(method: string, params: Json): Promise<Json> {
     if (this.closed) return Promise.reject(Error('请重新连接 Codex'))
+    const background = ['account/rateLimits/read', 'plugin/installed', 'skills/list'].includes(method)
     const id = ++this.seq
     return new Promise((resolve, reject) => {
       const timer = setTimeout(
         () => {
           this.waiting.delete(id)
           reject(Error('请求超时，执行状态未知：' + method))
-          // A quota lookup has no side effects. Its timeout must not interrupt
+          // A catalog or quota lookup has no side effects. Its timeout must not interrupt
           // active turns or sign the user out.
-          if (method === 'account/rateLimits/read') return
+          if (background) return
           // A lost turn/start response must never be retried as a second turn.
           this.close()
         },
-        method === 'account/rateLimits/read' ? 15000 : 90000
+        background ? 15000 : 90000
       )
       this.waiting.set(id, { resolve, reject, timer })
       this.send({ method, params, id })

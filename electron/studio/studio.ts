@@ -2,11 +2,19 @@ import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import type { Identity } from './auth'
 import type { Json, Respond, Server } from './codex'
+import { listAdditions, prepareExtras, type NativeEntry } from './additions'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
-import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode } from './types'
+import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, Extras } from './types'
 
-type Job = { id: string; text: string; origin?: Packet; turn?: string; answer?: string }
+type Job = {
+  additions?: ReturnType<typeof prepareExtras>
+  id: string
+  text: string
+  origin?: Packet
+  turn?: string
+  answer?: string
+}
 export type State = {
   threads: Thread[]
   mail: Mail
@@ -22,6 +30,25 @@ const label = (s: string) => {
 const note = (text: string): Item => ({ id: randomUUID(), kind: 'error', text })
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : '请求失败')
 
+// Both explicit turns and native goals can initiate execution. Do not let an
+// earlier turn's permissions leak across changes to the local selector.
+function executionPolicy(mode: ApprovalMode) {
+  return {
+    approvalPolicy: mode === 'full' ? 'never' : 'on-request',
+    approvalsReviewer: mode === 'review' ? 'auto_review' : 'user',
+    sandboxPolicy:
+      mode === 'full'
+        ? { type: 'dangerFullAccess' }
+        : {
+            type: 'workspaceWrite',
+            writableRoots: [],
+            networkAccess: false,
+            excludeTmpdirEnvVar: false,
+            excludeSlashTmp: false
+          }
+  }
+}
+
 // Business session IDs survive resume and are the only external addresses.
 // Every model notification is resolved by the native thread ID, never by cwd.
 export class Studio {
@@ -30,6 +57,7 @@ export class Studio {
   // workspace file, IM packet, or model tool argument.
   readonly approvals = new Map<string, ApprovalMode>()
   readonly box: Mailbox
+  private catalogs = new Map<string, Map<string, NativeEntry>>()
   private loaded = new Set<string>()
   private callbacks = new Map<string, { thread: Thread; reply: Respond; prompt: Prompt }>()
   private starting = new Set<string>()
@@ -76,6 +104,7 @@ export class Studio {
     if (this.closed) return
     this.server = undefined
     this.loaded.clear()
+    this.catalogs.clear()
     this.approvals.clear()
     for (const t of this.data.threads) if (this.data.active[t.id]) this.finish(t, 'interrupted', reason)
   }
@@ -124,23 +153,42 @@ export class Studio {
       id: job.id,
       text: job.text,
       title: from ? this.box.label(from) : undefined,
+      labels: job.additions?.labels,
       status: '排队中'
     })
     this.persist()
     void this.pump(t)
   }
-  async input(t: Thread, text: string) {
+  async catalog(t: Thread) {
+    const server = this.server
+    if (!server || this.closed) throw Error('Codex 未连接')
+    const { entries, partial } = await listAdditions(server, t.cwd)
+    if (server !== this.server || this.closed) throw Error('连接已变更')
+    this.catalogs.set(t.id, entries)
+    return {
+      entries: [...entries.values()].map(({ key, label, description }) => ({ key, label, description })),
+      partial
+    }
+  }
+  async input(t: Thread, text: string, extras?: Extras) {
     if (this.closed || !this.server) throw Error('请先连接 Codex')
+    const additions = extras ? prepareExtras(extras, this.catalogs.get(t.id)) : undefined
     if (!checkText(text)) throw Error('请发送 1 到 8000 字节的文本')
     const active = this.data.active[t.id]
     // Local input may steer its own turn. IM inputs each get a separate job:
     // merging senders into one turn would lose reply attribution.
-    if (!active?.turn || active.origin || t.prompts.length || this.data.queues[t.id].length) {
-      this.enqueue(t, { id: randomUUID(), text })
+    if (
+      additions?.plan ||
+      !active?.turn ||
+      active.origin ||
+      t.prompts.length ||
+      this.data.queues[t.id].length
+    ) {
+      this.enqueue(t, { id: randomUUID(), text, additions })
       return
     }
     const id = randomUUID()
-    const item: Item = { id, text, kind: 'user', status: '提交中' }
+    const item: Item = { id, text, labels: additions?.labels, kind: 'user', status: '提交中' }
     t.items.push(item)
     this.persist()
     try {
@@ -148,7 +196,7 @@ export class Studio {
         threadId: t.threadId,
         expectedTurnId: active.turn,
         clientUserMessageId: id,
-        input: [{ type: 'text', text }]
+        input: [{ type: 'text', text }, ...(additions?.parts ?? [])]
       })
       item.status = ''
     } catch (e) {
@@ -156,6 +204,72 @@ export class Studio {
       throw e
     } finally {
       this.persist()
+    }
+  }
+  private async ensureThread(t: Thread, s: Server) {
+    const opts = { cwd: t.cwd, model: t.model, sandbox: 'workspace-write', approvalPolicy: 'on-request' }
+    if (!this.loaded.has(t.id)) {
+      const r = t.threadId
+        ? await s.call('thread/resume', { ...opts, threadId: t.threadId, excludeTurns: true })
+        : await s.call('thread/start', { ...opts, dynamicTools: tools })
+      if (this.closed || this.server !== s) throw Error('连接已变更')
+      const id = r.thread?.id
+      if (
+        !id ||
+        (t.threadId && id !== t.threadId) ||
+        this.data.threads.some((other) => other !== t && other.threadId === id)
+      )
+        throw Error('Codex 会话标识不匹配')
+      t.threadId = id
+      t.model = t.model || r.model
+      t.effort = t.effort || r.reasoningEffort
+      this.loaded.add(t.id)
+      this.persist()
+    }
+  }
+
+  // An active goal may start its own native turn. Never duplicate it by
+  // sending the objective as a second turn/start or assigning it to an IM job.
+  private async goal(t: Thread, objective: string | null) {
+    const server = this.server
+    if (!server || this.closed) throw Error('Codex 未连接')
+    if (objective !== null && !checkText(objective)) throw Error('目标为空或过长')
+    if (this.starting.has(t.id) || (objective !== null && this.data.active[t.id]))
+      throw Error('请等待会话空闲')
+    this.starting.add(t.id)
+    try {
+      await this.ensureThread(t, server)
+      if (this.closed || this.server !== server) return
+      const params = { threadId: t.threadId, origin: 'user' }
+      if (objective === null) {
+        await server.call('thread/goal/clear', params)
+        t.goal = undefined
+      } else {
+        await server.call('thread/settings/update', {
+          threadId: t.threadId,
+          ...executionPolicy(this.approvals.get(t.id) ?? 'ask'),
+          model: t.model,
+          effort: t.effort,
+          collaborationMode: t.resetPlan
+            ? {
+                mode: 'default',
+                settings: {
+                  model: t.model,
+                  reasoning_effort: t.effort ?? null,
+                  developer_instructions: null
+                }
+              }
+            : undefined
+        })
+        if (this.closed || this.server !== server) return
+        delete t.resetPlan
+        const r = await server.call('thread/goal/set', { ...params, objective, status: 'active' })
+        t.goal = r.goal
+      }
+      this.persist()
+    } finally {
+      this.starting.delete(t.id)
+      if (!this.closed && this.server === server) void this.pump(t)
     }
   }
   private async pump(t: Thread) {
@@ -171,25 +285,8 @@ export class Studio {
     t.updated = Date.now()
     this.persist()
     try {
-      const opts = { cwd: t.cwd, model: t.model, sandbox: 'workspace-write', approvalPolicy: 'on-request' }
-      if (!this.loaded.has(t.id)) {
-        const r = t.threadId
-          ? await s.call('thread/resume', { ...opts, threadId: t.threadId, excludeTurns: true })
-          : await s.call('thread/start', { ...opts, dynamicTools: tools })
-        if (this.closed || this.data.active[t.id] !== job) return
-        const id = r.thread?.id
-        if (
-          !id ||
-          (t.threadId && id !== t.threadId) ||
-          this.data.threads.some((other) => other !== t && other.threadId === id)
-        )
-          throw Error('Codex 会话标识不匹配')
-        t.threadId = id
-        t.model = t.model || r.model
-        t.effort = t.effort || r.reasoningEffort
-        this.loaded.add(t.id)
-        this.persist()
-      }
+      await this.ensureThread(t, s)
+      if (this.closed || this.server !== s || this.data.active[t.id] !== job) return
       const from = job.origin?.from
       const text =
         from && !same(from, phone)
@@ -198,26 +295,32 @@ export class Studio {
       // The upstream turn API retains overrides. Explicitly restore all three
       // settings for IM/collaboration jobs and for a return to the default.
       const mode = job.origin ? 'ask' : (this.approvals.get(t.id) ?? 'ask')
+      // Explicitly end Plan on the next ordinary request. Otherwise the
+      // upstream session would inherit the prior collaboration mode.
+      const planning = !!job.additions?.plan
+      if (planning && !t.model) throw Error('请先选择模型')
+      const collaborationMode =
+        planning || t.resetPlan
+          ? {
+              mode: planning ? 'plan' : 'default',
+              settings: { model: t.model, reasoning_effort: t.effort ?? null, developer_instructions: null }
+            }
+          : undefined
+      if (planning) {
+        t.resetPlan = true
+        this.persist()
+      }
       const result = await s.call('turn/start', {
-        approvalPolicy: mode === 'full' ? 'never' : 'on-request',
-        approvalsReviewer: mode === 'review' ? 'auto_review' : 'user',
-        sandboxPolicy:
-          mode === 'full'
-            ? { type: 'dangerFullAccess' }
-            : {
-                type: 'workspaceWrite',
-                writableRoots: [],
-                networkAccess: false,
-                excludeTmpdirEnvVar: false,
-                excludeSlashTmp: false
-              },
+        collaborationMode,
+        ...executionPolicy(mode),
         threadId: t.threadId,
         model: t.model,
         effort: t.effort,
         clientUserMessageId: job.id,
-        input: [{ type: 'text', text }]
+        input: [{ type: 'text', text }, ...(job.additions?.parts ?? [])]
       })
       if (this.data.active[t.id] !== job || this.closed) return
+      if (!planning) delete t.resetPlan
       if (!result.turn?.id || (job.turn && job.turn !== result.turn.id)) throw Error('Codex 轮次标识不匹配')
       job.turn = result.turn.id
       if (!t.prompts.length) t.status = 'running'
@@ -276,8 +379,11 @@ export class Studio {
         this.persist()
         break
       }
+      case 'goal':
+        await this.goal(t, action.objective)
+        break
       case 'input':
-        await this.input(t, action.text)
+        await this.input(t, action.text, action.extras)
         break
       case 'stop': {
         const job = this.data.active[t.id]
@@ -328,6 +434,25 @@ export class Studio {
   }
   receive(method: string, p: Json, reply?: Respond, requestId?: string | number) {
     const t = this.data.threads.find((x) => x.threadId && x.threadId === p.threadId)
+    if (t && !this.closed) {
+      if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
+        t.goal = method === 'thread/goal/updated' ? p.goal : undefined
+        this.persist()
+        return
+      }
+      if (
+        method === 'turn/started' &&
+        !this.data.active[t.id] &&
+        t.goal?.status === 'active' &&
+        p.turn?.id
+      ) {
+        this.data.active[t.id] = { id: randomUUID(), text: t.goal.objective, turn: p.turn.id }
+        t.status = 'running'
+        t.task = t.goal.objective
+        t.updated = Date.now()
+        this.persist()
+      }
+    }
     const job = t && this.data.active[t.id]
     if (!t || !job || this.closed) {
       reply?.(null, true)

@@ -9,7 +9,10 @@ export type Status =
   | 'completed'
   | 'failed'
   | 'interrupted'
+export type CatalogEntry = { key: string; label: string; description: string }
+export type Extras = { selection?: string; plan?: boolean; sketch?: string }
 export type Item = {
+  labels?: string[]
   id: string
   kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan'
   text: string
@@ -44,6 +47,8 @@ export type Thread = {
   effort?: string
   context?: number
   plan?: Array<{ step: string; status: string }>
+  resetPlan?: boolean
+  goal?: { objective: string; status: string }
   task: string
   updated: number
   status: Status
@@ -95,8 +100,12 @@ export type Action =
   | { type: 'configure'; id: string; model: string; effort: string }
   | { type: 'approvalMode'; id: string; mode: ApprovalMode }
   | { type: 'rename'; id: string; name: string }
-  | { type: 'input'; id: string; text: string }
-  | { type: 'reference' | 'branch'; id: string }
+  | { type: 'input'; id: string; text: string; extras?: Extras }
+  | { type: 'goal'; id: string; objective: string | null }
+  | { type: 'saveSkill'; id: string; name: string; description: string; steps: string }
+  | { type: 'catalog'; id: string }
+  | { type: 'reference'; id: string; folder?: boolean }
+  | { type: 'branch'; id: string }
   | { type: 'stop'; id: string }
   | { type: 'reply'; id: string; prompt: string; allow: boolean; answers?: Record<string, string> }
   | { type: 'send'; id: string; contact: Contact; text: string }

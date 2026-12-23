@@ -1,6 +1,7 @@
 # multi-ai-code
 
-本仓库维护 Multi-AI Code 的 Electron 应用与远程 IM 能力。MaiChat 客户端、
+本仓库暂时共同维护 Multi-AI Code 和 MaiStudio 两个独立产品，后续计划拆分为两个仓库。
+Multi-AI Code 2.x 在 `main` 持续维护，MaiStudio 当前位于 `refactor/3.0`。MaiChat 客户端、
 MaiAgent 核心及其服务已迁至 [MaiChat 仓库](https://github.com/wanhongqing123/MaiChat)。
 
 | 目录 | 是什么 | 约定在哪 |
@@ -12,9 +13,11 @@ MaiAgent 核心及其服务已迁至 [MaiChat 仓库](https://github.com/wanhong
 ## 参照系与互操作
 
 - Agent 协议与词汇参考 `third_party/aicli/codex/codex-rs`；通用基础组件可参考 Chromium `base`。
+- 通过腾讯 IM 收发的自定义业务消息协议可以不向后兼容。每次变更都必须同步修改
+  MaiChat、Multi-AI Code 和 MaiStudio 三端代码，并按同一版协议联调验收。
 - 远程 IM、远程桌面和控制命令需要与 MaiChat 互操作。修改协议、凭据或消息格式时，
-  核对 [MaiChat 仓库](https://github.com/wanhongqing123/MaiChat) 中的对应实现及兼容性，
-  不因仓库拆分改变已部署客户端之间的协议。
+  核对 [MaiChat 仓库](https://github.com/wanhongqing123/MaiChat) 中的对应实现。
+  远程桌面和控制命令仍需核对已部署客户端的兼容性。
 
 ## 交付与排障
 

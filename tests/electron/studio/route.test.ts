@@ -83,6 +83,19 @@ describe('MaiStudio device and session routing', () => {
     expect(messages.filter((p) => p.kind === 'result')).toEqual([answer, answer])
     expect(calls).toHaveLength(2)
   })
+  it('publishes one running event when turn/start resolves before the turn/started notification', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/project', 'phone')
+    const input = frame(phone, h.box.addr(id), 'input', 'start')
+    h.box.receive('A', encode(input))
+    await tick()
+    const turnId = h.data.active[id].turn
+    h.receive('turn/started', { threadId: h.thread(id).threadId, turn: { id: turnId } })
+    const updates = messages.filter((m) => m.kind === 'progress' && m.replyTo === input.id)
+    expect(updates.map((m) => JSON.parse(m.text))).toEqual([{ state: 'running', turnId }])
+    h.close()
+  })
   it('serializes nine IM inputs, and a late completion never clears the next job', async () => {
     const h = start()
     observe(h)
@@ -195,6 +208,10 @@ describe('MaiStudio device and session routing', () => {
       one.box.attach({
         close() {},
         async send(to, data) {
+          if (to === 'A') {
+            messages.push(JSON.parse(data))
+            return
+          }
           expect(to).toBe(two.self.im!.self)
           two.box.receive(one.self.im!.self, data)
         }
@@ -203,6 +220,12 @@ describe('MaiStudio device and session routing', () => {
     b.box.onlineChanged(true)
     c.box.onlineChanged(true)
     await tick()
+    expect(
+      messages
+        .filter((p) => p.kind === 'changed')
+        .map((p) => p.from.device)
+        .sort()
+    ).toEqual(['B', 'C'])
     const target = b.box.contacts().find((t) => t.id === y)!
     expect(target.name).toBe('Y')
     await b.handle({ type: 'send', id: x, contact: target, text: 'hello' })

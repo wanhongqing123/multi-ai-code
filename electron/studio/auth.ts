@@ -7,6 +7,7 @@ export interface Identity {
   device: string
   // IM account IDs are separate from account and installation UUIDs.
   im?: {
+    mock?: boolean
     sdkAppId: number
     self: string
     human: string
@@ -45,13 +46,20 @@ export class StudioLogin {
     private id: string,
     private name: string,
     private update: (login: Login) => void,
-    private ready: (identity: Identity) => void
+    private ready: (identity: Identity) => void,
+    private allowFixture = false
   ) {
     if (origin) {
       const u = new URL(origin)
       const local = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
-      if (u.origin !== origin || !(u.protocol === 'https:' || (local && u.protocol === 'http:')))
+      // The MaiChat public gateway mounts v1 under /api. Bare origins are
+      // used by the auth service and the loopback integration fixture.
+      if (
+        (origin !== u.origin && origin !== u.origin + '/api') ||
+        !(u.protocol === 'https:' || (local && u.protocol === 'http:'))
+      )
         throw Error('账号服务地址无效')
+      this.allowFixture = local && allowFixture
     }
   }
   stop() {
@@ -93,6 +101,7 @@ export class StudioLogin {
         !validId(r.request_id) ||
         !/^\d{6}$/.test(r.display_code) ||
         !Number.isFinite(r.expires_in) ||
+        r.expires_in <= 0 ||
         typeof r.qr_png_base64 !== 'string' ||
         r.qr_png_base64.length > 32768 ||
         !r.qr_png_base64.startsWith('iVBORw0KGgo')
@@ -131,6 +140,7 @@ export class StudioLogin {
           data.device_id !== this.id ||
           !validId(data.owner_id) ||
           !validId(im?.self) ||
+          (im.mock !== undefined && im.mock !== false && !(this.allowFixture && im.mock === true)) ||
           !validId(im.human) ||
           im.self === im.human ||
           !Number.isSafeInteger(im.sdkAppId) ||

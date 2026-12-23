@@ -8,6 +8,7 @@ import { StudioLogin, installation, type Identity } from './auth'
 import { CodexServer, type Json } from './codex'
 import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
+import type { ChatSdk } from './tencent'
 import { connectIm } from './relay'
 import { confirmFullAccess, dismissFullAccess } from './fullAccess'
 import { saveSkill } from './additions'
@@ -31,8 +32,10 @@ mkdirSync(dir, { recursive: true, mode: 0o700 })
 const device = installation(dir)
 // A development-only local profile lets the connector be tested before the
 // account service ships. Packaged builds cannot opt in through renderer IPC.
-const localAllowed =
-  !app.isPackaged && (!process.env.MAISTUDIO_AUTH_ORIGIN || !!process.env.MAISTUDIO_TEST_DIR)
+const isolated = !app.isPackaged && !!process.env.MAISTUDIO_TEST_DIR
+const authOrigin =
+  process.env.MAISTUDIO_AUTH_ORIGIN || (app.isPackaged ? 'https://ichat.life/api' : undefined)
+const localAllowed = !app.isPackaged && (!authOrigin || isolated)
 let win: BrowserWindow
 let storage: StudioDatabase | undefined
 let studio: Studio | undefined, server: CodexServer | undefined
@@ -57,14 +60,15 @@ function sizeWindow(signedIn: boolean) {
   win.center()
 }
 const auth = new StudioLogin(
-  process.env.MAISTUDIO_AUTH_ORIGIN,
+  authOrigin,
   device,
   hostname(),
   (l) => {
     login = l
     update()
   },
-  activate
+  activate,
+  isolated
 )
 
 function update() {
@@ -160,6 +164,10 @@ function startIm(active: Studio) {
   const identity = active.self
   if (identity.im && !imStarted) {
     imStarted = true
+    // The integration driver can supply an in-process SDK double only for
+    // an explicit loopback fixture. No renderer, network or IM control hook.
+    const fixture: { sdk?: ChatSdk } = {}
+    if (isolated && identity.im.mock) app.emit('studio-test-chat', fixture)
     void connectIm(
       identity,
       (from, data) => {
@@ -170,7 +178,8 @@ function startIm(active: Studio) {
         if (studio !== active) return
         ownerProfile = profile
         update()
-      }
+      },
+      fixture.sdk
     )
       .then((t) => active.box.attach(t))
       .catch(() => {

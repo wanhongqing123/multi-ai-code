@@ -61,6 +61,13 @@ export class Mailbox {
       for (const other of Object.keys(this.self.im?.peers ?? {})) {
         this.refresh(other)
       }
+      // The phone may request a list immediately after QR approval while
+      // Codex is still signing in. Invite a fresh request when IM comes online.
+      if (this.self.im) {
+        // This hint is replaceable. A failed hint must never block the durable outbox.
+        const hint = frame(this.addr('catalog'), phone, 'changed', 'sessions')
+        void this.transport!.send(this.self.im.human, encode(hint)).catch(() => {})
+      }
       void this.flush()
     }
     this.notify()

@@ -16,8 +16,8 @@ const { mock, events } = vi.hoisted(() => {
   }
   return { mock, events }
 })
-vi.mock('@tencentcloud/lite-chat', () => ({
-  default: {
+vi.mock('../../../electron/studio/tencent', () => ({
+  tencentSdk: () => ({
     create: () => mock,
     EVENT: {
       FRIEND_LIST_UPDATED: 'friends',
@@ -27,7 +27,7 @@ vi.mock('@tencentcloud/lite-chat', () => ({
       MESSAGE_RECEIVED: 'message'
     },
     TYPES: { MSG_CUSTOM: 'TIMCustomElem', CONV_C2C: 'C2C' }
-  }
+  })
 }))
 it('accepts only incoming C2C custom data for the logged-in IM account and drops late callbacks', async () => {
   const im = {
@@ -50,6 +50,10 @@ it('accepts only incoming C2C custom data for the logged-in IM account and drops
     to: 'im-a',
     conversationType: 'C2C',
     payload: { data: 'job', description: '', extension: '' }
+  })
+  expect(mock.sendMessage).toHaveBeenCalledWith(expect.anything(), {
+    messageControlInfo: { excludedFromUnreadCount: true, excludedFromLastMessage: true },
+    offlinePushInfo: { disablePush: true }
   })
   const m = {
     flow: 'in',
@@ -113,4 +117,38 @@ it('reads only the human owner profile, rejecting stale updates and non-HTTPS ph
   transport.close()
   await Promise.resolve()
   expect(notify).toHaveBeenCalledTimes(2)
+})
+
+it('does not send a fixture login to Tencent, or accept traffic after expiry', async () => {
+  const im = {
+    sdkAppId: 1,
+    self: 'im-b',
+    human: 'im-a',
+    peers: {},
+    sig: 'fixture',
+    expires: Date.now() + 60000
+  }
+  const identity = { owner: 'account', device: 'device', im }
+  mock.login.mockClear()
+  await expect(connectIm({ ...identity, im: { ...im, mock: true } }, vi.fn(), vi.fn())).rejects.toThrow()
+  expect(mock.login).not.toHaveBeenCalled()
+  const receive = vi.fn()
+  const transport = await connectIm(identity, receive, vi.fn())
+  events.get('ready')!()
+  im.expires = 0
+  events.get('message')!({
+    data: [
+      {
+        flow: 'in',
+        from: 'im-a',
+        to: 'im-b',
+        type: 'TIMCustomElem',
+        conversationType: 'C2C',
+        payload: { data: 'test' }
+      }
+    ]
+  })
+  expect(receive).not.toHaveBeenCalled()
+  await expect(transport.send('im-a', 'test')).rejects.toThrow()
+  transport.close()
 })

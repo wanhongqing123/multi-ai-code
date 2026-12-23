@@ -1,3 +1,4 @@
+import { tencentSdk, type ChatSdk } from './tencent'
 import type { Identity } from './auth'
 import type { Json } from './codex'
 import type { Transport } from './protocol'
@@ -24,12 +25,17 @@ export async function connectIm(
   self: Identity,
   onPacket: (from: string, data: string) => void,
   onStatus: (ready: boolean) => void,
-  onOwner?: (profile: OwnerProfile) => void
+  onOwner?: (profile: OwnerProfile) => void,
+  testSdk?: ChatSdk
 ): Promise<Transport> {
   const im = self.im
-  if (!im) throw Error('未授权')
-  const sdk = (await import('@tencentcloud/lite-chat')).default
+  if (!im || im.expires <= Date.now()) throw Error('未授权')
+  // Never log a local test identity into Tencent or pass a real grant to a test transport.
+  const sdk = im.mock ? testSdk : tencentSdk()
+  if (!sdk) throw Error('未配置隔离测试通道')
   const chat = sdk.create({ SDKAppID: im.sdkAppId })
+  // Never print message payloads or authorization material to Electron logs.
+  chat.setLogLevel?.(4)
   let closed = false,
     ready = false
   let profileRequest = 0
@@ -48,8 +54,8 @@ export async function connectIm(
   }
   function update(value: boolean) {
     if (!closed) {
-      ready = value
-      onStatus(value)
+      ready = value && im!.expires > Date.now()
+      onStatus(ready)
       if (ready) void refreshOwner()
     }
   }
@@ -58,10 +64,10 @@ export async function connectIm(
   chat.on(sdk.EVENT.SDK_NOT_READY, () => update(false))
   chat.on(sdk.EVENT.KICKED_OUT, () => update(false))
   chat.on(sdk.EVENT.MESSAGE_RECEIVED, (e: Json) => {
-    if (closed || !ready || !Array.isArray(e.data)) return
+    if (closed || !ready || im.expires <= Date.now() || !Array.isArray(e.data)) return
     for (const msg of e.data) {
       if (
-        msg?.conversationType === 'C2C' &&
+        msg?.conversationType === sdk.TYPES.CONV_C2C &&
         msg.type === sdk.TYPES.MSG_CUSTOM &&
         msg.flow === 'in' &&
         msg.to === im.self &&
@@ -91,7 +97,12 @@ export async function connectIm(
         conversationType: sdk.TYPES.CONV_C2C,
         payload: { data, description: '', extension: '' }
       })
-      await chat.sendMessage(message)
+      // StudioInbox owns the unread state and thread previews. The ordinary
+      // MaiChat conversation must not count control frames as chat messages.
+      await chat.sendMessage(message, {
+        messageControlInfo: { excludedFromUnreadCount: true, excludedFromLastMessage: true },
+        offlinePushInfo: { disablePush: true }
+      })
     }
   }
 }

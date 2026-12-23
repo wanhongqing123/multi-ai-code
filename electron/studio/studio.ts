@@ -443,14 +443,8 @@ export class Studio {
       if (this.data.active[t.id] !== job || this.closed) return
       if (!planning) delete t.resetPlan
       if (!result.turn?.id || (job.turn && job.turn !== result.turn.id)) throw Error('Codex 轮次标识不匹配')
-      job.turn = result.turn.id
+      this.bindTurn(t, job, result.turn.id)
       if (!t.prompts.length) t.status = 'running'
-      const item = t.items.find((x) => x.id === job.id)
-      if (item) {
-        item.status = ''
-        item.turnId = job.turn
-        this.track(t, item)
-      }
       this.persist()
     } catch (e) {
       if (this.data.active[t.id] === job && !this.closed) this.finish(t, 'failed', errorMessage(e))
@@ -458,6 +452,19 @@ export class Studio {
       this.starting.delete(t.id)
       if (!this.closed && this.server === s && !this.data.active[t.id]) void this.pump(t)
     }
+  }
+  // The turn/start reply and turn/started event can arrive in either order.
+  // Bind once so a fast response cannot swallow or duplicate phone progress.
+  private bindTurn(t: Thread, job: Job, turnId: string) {
+    if (job.turn) return
+    job.turn = turnId
+    const input = t.items.find((item) => item.id === job.id)
+    if (input) {
+      input.turnId = turnId
+      input.status = ''
+      this.track(t, input)
+    }
+    this.box.progress(job.origin, { state: 'running', turnId })
   }
   private finish(t: Thread, status: Status, reason?: string) {
     const job = this.data.active[t.id]
@@ -635,15 +642,7 @@ export class Studio {
       reply?.(null, true)
       return
     }
-    if (method === 'turn/started' && !job.turn) {
-      job.turn = p.turn?.id
-      const input = t.items.find((x) => x.id === job.id)
-      if (input) {
-        input.turnId = job.turn
-        this.track(t, input)
-      }
-      this.box.progress(job.origin, { state: 'running', turnId: job.turn })
-    }
+    if (method === 'turn/started' && p.turn?.id) this.bindTurn(t, job, p.turn.id)
     if (method === 'serverRequest/resolved') {
       this.removePrompt(t, JSON.stringify([t.id, p.requestId]))
       this.persist()

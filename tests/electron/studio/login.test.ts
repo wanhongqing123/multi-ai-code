@@ -13,7 +13,12 @@ describe('MaiStudio application-scoped login', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
-  function fixture(approved: Record<string, unknown>, status = 200) {
+  function fixture(
+    approved: Record<string, unknown>,
+    status = 200,
+    origin = 'https://test.invalid',
+    mock = false
+  ) {
     const update = vi.fn(),
       ready = vi.fn()
     const steps = [
@@ -22,7 +27,7 @@ describe('MaiStudio application-scoped login', () => {
       approved
     ]
     const fetch = vi.fn(async (url: string, o: RequestInit) => {
-      expect(url).toMatch(/^https:\/\/test.invalid\/v1\/auth\/studio\/(request|claim)$/)
+      expect(url.startsWith(origin + '/v1/auth/studio/')).toBe(true)
       const data = steps.shift()
       return {
         ok: true,
@@ -31,7 +36,7 @@ describe('MaiStudio application-scoped login', () => {
       }
     })
     vi.stubGlobal('fetch', fetch)
-    const api = new StudioLogin('https://test.invalid', 'B', 'Studio', update, ready)
+    const api = new StudioLogin(origin, 'B', 'Studio', update, ready, mock)
     return { api, update, ready, fetch }
   }
   const grant = {
@@ -64,6 +69,7 @@ describe('MaiStudio application-scoped login', () => {
   it.each([
     { ...grant, device_id: 'C' },
     { ...grant, app_id: 'maichat' },
+    { ...grant, im: { ...grant.im, mock: true } },
     { ...grant, im: { ...grant.im, self: 'im-A' } },
     { ...grant, im: { ...grant.im, expires: 0 } },
     { access_token: 'legacy' }
@@ -85,6 +91,27 @@ describe('MaiStudio application-scoped login', () => {
     await flow
     expect(update).toHaveBeenLastCalledWith({ status })
     expect(ready).not.toHaveBeenCalled()
+  })
+  it('supports the MaiChat /api gateway and accepts test grants only on explicit loopback', async () => {
+    const fake = { ...grant, im: { ...grant.im, mock: true } }
+    for (const [origin, test, data, ok] of [
+      ['https://test.invalid/api', false, grant, true],
+      ['https://test.invalid/api', true, fake, false],
+      ['http://127.0.0.1:19111', false, fake, false],
+      ['http://127.0.0.1:19111', true, fake, true]
+    ] as const) {
+      const { api, ready } = fixture(data, 200, origin, test)
+      const flow = api.start()
+      await vi.advanceTimersByTimeAsync(3000)
+      await flow
+      expect(ready).toHaveBeenCalledTimes(ok ? 1 : 0)
+    }
+    for (const url of [
+      'https://test.invalid/api?test',
+      'https://test.invalid/api/other',
+      'http://test.invalid'
+    ])
+      expect(() => fixture(grant, 200, url)).toThrow()
   })
   it('ignores late claim when local mode was selected', async () => {
     const { api, ready } = fixture(grant)

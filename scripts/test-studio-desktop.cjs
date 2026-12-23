@@ -165,14 +165,14 @@ const start = async () => {
   }, project)
 }
 const open = async (name) => {
-  // The workbench adds a project. A project row starts another session in it.
+  // The empty state creates the first project. Later sessions use the project row.
   assert.equal(await page.locator('nav').getByText('新建会话').count(), 0)
   const projectAdd = page.getByTitle('在此项目新建会话')
   if (await projectAdd.count()) {
     await projectAdd.first().click()
     assert.equal(await page.locator('dialog select').inputValue(), project)
   } else {
-    await page.getByTitle('新建会话', { exact: true }).click()
+    await page.locator('.board').getByRole('button', { name: '新建会话' }).click()
     await page.getByText('选择文件夹', { exact: true }).click()
   }
   await page.locator('dialog input').fill(name)
@@ -329,6 +329,12 @@ const test = async () => {
   await page.locator('article .peer').filter({ hasText: 'OK_C' }).waitFor()
   await page.getByText('工作台', { exact: true }).first().click()
   assert.equal(await page.locator('header h1').innerText(), '工作台')
+  // A populated board needs no duplicate add control. Keyboard creation
+  // still allows choosing a new folder without picking an existing project.
+  assert.equal(await page.locator('header button').count(), 0)
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+n' : 'Control+n')
+  assert.equal(await page.locator('dialog select').inputValue(), '')
+  await page.keyboard.press('Escape')
   await shot('board')
   const readState = () => JSON.parse(readFileSync(join(home, '../workspace.json'), 'utf8'))
   const before = readState().threads.map((t) => t.threadId)

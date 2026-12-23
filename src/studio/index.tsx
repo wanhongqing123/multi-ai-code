@@ -472,7 +472,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             </button>
           </div>
           <nav>
-            {/* Creation stays on the workbench and each project row. */}
+            {/* Creation stays in the empty state and on each project row. */}
             <button className={!t ? 'selected' : ''} onClick={() => open('')}>
               <AppsIcon />
               工作台
@@ -557,28 +557,22 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               <PencilIcon size={14} />
             </button>
           )}
-          <div className="push row">
-            {t ? (
-              <>
-                <StatusView t={t} />
-                <i className="separator" />
-                <button className="pane-toggle" onClick={peers} title="协作会话">
-                  <PeopleIcon />
-                </button>
-                <button
-                  className="pane-toggle"
-                  onClick={() => rail(!right)}
-                  title={right ? '收起工作区' : '展开工作区'}
-                >
-                  <PanelIcon right />
-                </button>
-              </>
-            ) : (
-              <button title="新建会话" onClick={() => create()}>
-                <PlusIcon />
+          {t && (
+            <div className="push row">
+              <StatusView t={t} />
+              <i className="separator" />
+              <button className="pane-toggle" onClick={peers} title="协作会话">
+                <PeopleIcon />
               </button>
-            )}
-          </div>
+              <button
+                className="pane-toggle"
+                onClick={() => rail(!right)}
+                title={right ? '收起工作区' : '展开工作区'}
+              >
+                <PanelIcon right />
+              </button>
+            </div>
+          )}
         </header>
         {s.problem && <div className="error">{s.problem}</div>}
         {!t ? (

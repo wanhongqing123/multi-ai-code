@@ -216,7 +216,6 @@ function Transcript({ item, compact = false, thread }: { item: Item; compact?: b
     return (
       <div className={item.sketch ? 'bubble with-sketch' : 'bubble'}>
         {item.sketch && thread && <SentSketch id={thread} message={item.id} />}
-        {item.title && <small>{item.title}</small>}
         {!!item.labels?.length && <span className="sent-tools">{item.labels.join(' · ')}</span>}
         {item.text && (item.sketch ? <span className="caption">{item.text}</span> : item.text)}
         {feedback && <small>{feedback}</small>}
@@ -707,7 +706,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         <small title={t.cwd}>{t.project}</small>
                       </div>
                     )}
-                    {/* The header identifies this session. Only collaboration messages need a sender. */}
+                    {/* The collaboration panel shows senders separately from the message bubbles. */}
                     <Timeline
                       items={t.items}
                       render={(item) => <Transcript key={item.id} item={item} thread={id} />}

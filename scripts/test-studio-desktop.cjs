@@ -428,9 +428,11 @@ const test = async () => {
   await ok('T')
   assert(toolReceived)
   // Verify several turns, including a tool call, without repeating the session
-  // name or avatar. The original sender is still visible on delegated inputs.
+  // name or avatar. Keep the sender in the collaboration panel after restart.
   assert.equal(await page.locator('article .author, article .bot, article time').count(), 0)
-  assert.equal(await page.locator('article .bubble small').filter({ hasText: '消息队列修复' }).count(), 1)
+  assert.equal(await page.locator('article .bubble').filter({ hasText: 'CASE_C' }).innerText(), 'CASE_C')
+  const received = page.locator('.collab-summary').filter({ hasText: 'CASE_C' })
+  assert.equal(await received.locator('b').innerText(), '消息队列修复')
   // The visual title shows project context, with the session name kept for screen readers.
   const heading = page.locator('header .session-heading')
   assert.equal(await heading.getAttribute('aria-label'), '扫码登录')

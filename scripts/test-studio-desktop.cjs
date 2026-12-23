@@ -261,11 +261,16 @@ const test = async () => {
   await page.getByTitle('展开工作区').click()
   // The owner badge is separate from the per-session robot icons.
   assert.equal(await page.locator('.account-avatar').innerText(), '本')
-  await page.locator('.account-profile').click()
-  await page.getByLabel('关闭', { exact: true }).click()
-  await page.getByTitle('设置').click()
-  assert.equal(await page.locator('.path-link').innerText(), home)
-  await page.getByLabel('关闭', { exact: true }).click()
+  // There is one account menu, no separate settings modal. Check the
+  // isolated profile path without opening Finder on the developer's desktop.
+  const profile = page.locator('.account-profile > button')
+  await profile.click()
+  const account = page.locator('.account-profile .popover')
+  assert.equal(await page.locator('dialog[open],button[title="设置"]').count(), 0)
+  assert.equal(await account.getByText('打开 Codex 目录').getAttribute('title'), home)
+  await account.getByText('退出登录').waitFor()
+  await page.keyboard.press('Escape')
+  await account.waitFor({ state: 'hidden' })
   // No live account is used here. An unavailable weekly meter must not
   // fall back to the context percentage. Exercise the host-owned elevation prompt.
   // Hover must show the card without clicking or taking focus from a draft.

@@ -9,7 +9,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   FileDirectoryIcon,
-  GearIcon,
+  SignOutIcon,
   MentionIcon,
   PencilIcon,
   PlusIcon,
@@ -571,23 +571,55 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             })}
           </div>
           <div className="account row">
-            <button
+            {/* Both actions belong to this profile. Keep its full path available on hover. */}
+            <Popup
               className="account-profile"
-              onClick={() => show('settings')}
               title={ownerName + (s.connected ? ' · 在线' : ' · 未连接')}
+              button={
+                <>
+                  <AccountAvatar
+                    key={s.ownerProfile?.avatar}
+                    name={ownerName}
+                    photo={s.ownerProfile?.avatar}
+                    online={!!s.connected}
+                  />
+                  <span className="cut">{ownerName}</span>
+                </>
+              }
             >
-              <AccountAvatar
-                key={s.ownerProfile?.avatar}
-                name={ownerName}
-                photo={s.ownerProfile?.avatar}
-                online={!!s.connected}
-              />
-              <span className="cut">{ownerName}</span>
-            </button>
+              {(dismiss) => (
+                <>
+                  <div className="account-info">
+                    <b className="cut" title={s.account}>
+                      {s.account || ownerName}
+                    </b>
+                    <small className="cut" title={s.deviceName}>
+                      {s.deviceName}
+                    </small>
+                  </div>
+                  <button
+                    title={s.codexHome}
+                    onClick={() => {
+                      dismiss()
+                      void run({ type: 'openCodexHome' })
+                    }}
+                  >
+                    <FileDirectoryIcon />
+                    打开 Codex 目录
+                  </button>
+                  <button
+                    onClick={() => {
+                      dismiss()
+                      void run({ type: 'logout' })
+                    }}
+                  >
+                    <SignOutIcon />
+                    退出登录
+                  </button>
+                </>
+              )}
+            </Popup>
             <WeeklyUsage weekly={s.weekly} run={run} />
-            <button onClick={() => show('settings')} title="设置">
-              <GearIcon />
-            </button>
           </div>
         </aside>
       )}
@@ -945,21 +977,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               [x.name, x.cwd, x.task].some((v) => v.toLowerCase().includes(query.toLowerCase()))
             )
             .map(row)}
-        </Modal>
-      )}
-      {modal === 'settings' && (
-        <Modal title="设置" close={close}>
-          <p>
-            {s.account} · {s.deviceName}
-          </p>
-          <p>Codex 目录</p>
-          <button className="path-link" onClick={() => run({ type: 'openCodexHome' })}>
-            <FileDirectoryIcon />
-            {s.codexHome}
-          </button>
-          <button className="outline" onClick={() => run({ type: 'logout' })}>
-            返回登录页
-          </button>
         </Modal>
       )}
     </>

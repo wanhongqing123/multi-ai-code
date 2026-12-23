@@ -351,11 +351,12 @@ nav button {
   height: 83%;
 }
 .account {
+  position: relative;
   border-top: 1px solid var(--line);
   padding: 12px 15px;
   gap: 5px;
 }
-.account-profile {
+.account-profile > button {
   padding: 4px 5px;
   gap: 10px;
   color: #485469;
@@ -767,15 +768,6 @@ dialog textarea {
   width: 24px;
   height: 24px;
 }
-.path-link {
-  font-size: 13px;
-  white-space: normal;
-  text-align: left;
-  overflow-wrap: anywhere;
-  user-select: text;
-  line-height: 1.55;
-  color: var(--blue);
-}
 /* Avoid a false traffic-light gutter when macOS hides window controls. */
 .brand {
   font-size: 15px;
@@ -1038,6 +1030,32 @@ article .patch pre span {
 .popover.right {
   right: 0;
 }
+/* Anchor the account menu to the sidebar, even for very long profile names. */
+.picker.account-profile {
+  position: static;
+}
+.account-profile .popover.left {
+  left: 12px;
+  right: 12px;
+  bottom: 100%;
+  width: auto;
+  -webkit-app-region: no-drag;
+}
+.account-info {
+  padding: 6px 9px 11px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 5px;
+}
+.account-info b {
+  display: block;
+}
+.account-profile .popover button {
+  width: 100%;
+  padding: 9px;
+}
+.account-profile .popover button svg {
+  color: #647185;
+}
 /* Bridge the gap only while open so moving to the refresh button stays inside
    the picker. The card overlays the sidebar's draggable empty space. */
 .weekly:has(.popover)::before {
@@ -1050,7 +1068,7 @@ article .patch pre span {
 .weekly .popover {
   -webkit-app-region: no-drag;
   left: auto;
-  right: -49px;
+  right: -8px;
   width: 220px;
 }
 .week-details {

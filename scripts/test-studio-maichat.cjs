@@ -3,7 +3,8 @@
 // Tencent delivery and model are isolated fixtures. No real identities or IM.
 const { _electron: electron } = require('playwright-core')
 const assert = require('node:assert/strict')
-const { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } = require('node:fs')
+const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = require('node:fs')
+const { rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 const { createHash } = require('node:crypto')
@@ -260,5 +261,8 @@ test()
       server.closeAllConnections()
       server.close()
     }
-    rmSync(root, { recursive: true, force: true })
+    // The child process may still be draining writes under the temporary
+    // HOME after Electron exits. Retry ENOTEMPTY only for this run's directory.
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })
   })

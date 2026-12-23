@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { validId, type Identity } from './auth'
 import type { Contact } from './types'
 
-// New C2C custom data only. Never interpret ordinary chat, 2.x text tags,
+// C2C custom frames and verified file envelopes only. Never interpret ordinary chat, 2.x text tags,
 // guessed senders, project names or a missing session as a routing instruction.
 export const namespace = 'maistudio.session'
 export type Address = { device: string; session: string }
@@ -18,6 +18,7 @@ export type Packet = {
 }
 export interface Transport {
   send(user: string, data: string): Promise<void>
+  sendFile?(metadata: string, name: string, data: Buffer): Promise<void>
   close(): void
 }
 export const phone: Address = { device: 'owner', session: 'inbox' }
@@ -107,6 +108,19 @@ export function parse(wire: string, sender: string, self: Identity): Packet | nu
 // Only a user turn may invoke a new collaboration. Agent results go to the
 // initiating session's inbox and do not recursively start another model turn.
 export const tools = [
+  {
+    type: 'function',
+    name: 'studio_send_file',
+    description:
+      'Ask the local user to select and confirm one file or image to share with their MaiChat phone. ' +
+      'Suggest a workspace-relative file name. Never assume delivery before success.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+      additionalProperties: false
+    }
+  },
   {
     type: 'function',
     name: 'studio_session_list',

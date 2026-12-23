@@ -1,3 +1,6 @@
+import { File as NodeFile } from 'node:buffer'
+import { withStoragePut } from './tencentUpload'
+import type { NativeFile } from './phoneFiles'
 import { tencentSdk, type ChatSdk } from './tencent'
 import type { Identity } from './auth'
 import type { Json } from './codex'
@@ -26,7 +29,8 @@ export async function connectIm(
   onPacket: (from: string, data: string) => void,
   onStatus: (ready: boolean) => void,
   onOwner?: (profile: OwnerProfile) => void,
-  testSdk?: ChatSdk
+  testSdk?: ChatSdk,
+  onFile?: (sender: string, metadata: string, file: NativeFile) => void
 ): Promise<Transport> {
   const im = self.im
   if (!im || im.expires <= Date.now()) throw Error('未授权')
@@ -67,14 +71,21 @@ export async function connectIm(
     if (closed || !ready || im.expires <= Date.now() || !Array.isArray(e.data)) return
     for (const msg of e.data) {
       if (
-        msg?.conversationType === sdk.TYPES.CONV_C2C &&
-        msg.type === sdk.TYPES.MSG_CUSTOM &&
-        msg.flow === 'in' &&
-        msg.to === im.self &&
-        typeof msg.from === 'string' &&
-        typeof msg.payload?.data === 'string'
+        msg?.conversationType !== sdk.TYPES.CONV_C2C ||
+        msg.flow !== 'in' ||
+        msg.to !== im.self ||
+        typeof msg.from !== 'string'
       )
+        continue
+      if (msg.type === sdk.TYPES.MSG_CUSTOM && typeof msg.payload?.data === 'string')
         onPacket(msg.from, msg.payload.data)
+      else if (
+        msg.type === sdk.TYPES.MSG_FILE &&
+        msg.type &&
+        msg.from === im.human &&
+        typeof msg.cloudCustomData === 'string'
+      )
+        onFile?.(msg.from, msg.cloudCustomData, msg.payload)
     }
   })
   const close = () => {
@@ -90,6 +101,25 @@ export async function connectIm(
   }
   return {
     close,
+    async sendFile(metadata, name, data) {
+      if (!ready || closed || im.expires <= Date.now()) throw Error('手机未连接')
+      try {
+        const message = chat.createFileMessage({
+          to: im.human,
+          conversationType: sdk.TYPES.CONV_C2C,
+          cloudCustomData: metadata,
+          payload: { file: new NodeFile([new Uint8Array(data)], name) }
+        })
+        await withStoragePut(() =>
+          chat.sendMessage(message, {
+            messageControlInfo: { excludedFromUnreadCount: true, excludedFromLastMessage: true },
+            offlinePushInfo: { disablePush: true }
+          })
+        )
+      } catch {
+        throw Error('附件未确认送达，请检查连接')
+      }
+    },
     async send(user, data) {
       if (!ready || closed || im.expires <= Date.now()) throw Error('设备未连接')
       const message = chat.createCustomMessage({

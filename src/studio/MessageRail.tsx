@@ -55,13 +55,14 @@ export function MessageRail({ items, stream }: { items: Item[]; stream: RefObjec
                 anchor = el?.querySelectorAll<HTMLElement>('article .bubble')[n]
               if (!el || !anchor) return
               el.scrollTo({
-                top:
-                  el.scrollTop + anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - 18,
+                top: el.scrollTop + anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - 18,
                 behavior: 'smooth'
               })
             }}
           >
-            {hover === n && <span>{m.text.slice(0, 100) || (m.sketch && '草图')}</span>}
+            {hover === n && (
+              <span>{m.text.slice(0, 100) || m.attachments?.[0]?.name || (m.sketch && '草图')}</span>
+            )}
           </button>
         )
       })}

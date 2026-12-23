@@ -65,11 +65,18 @@ const server = createServer(async (req, res) => {
   const imageOnly =
     users.at(-1)?.content?.some((x) => x.type === 'input_image') &&
     !JSON.stringify(users.at(-1)).includes('CASE_P')
-  const label = imageOnly
-    ? 'I'
-    : hasSkillRequest
-      ? 'S'
-      : JSON.stringify(users.at(-1)).match(/CASE_([A-Z])/)?.[1] || 'X'
+  const mixed = JSON.stringify(users.at(-1)).includes('CASE_M')
+  if (mixed) {
+    assert.equal(users.at(-1).content.filter((x) => x.type === 'input_image').length, 2)
+    assert(JSON.stringify(users.at(-1)).includes('测试 文档.md'))
+  }
+  const label = mixed
+    ? 'M'
+    : imageOnly
+      ? 'I'
+      : hasSkillRequest
+        ? 'S'
+        : JSON.stringify(users.at(-1)).match(/CASE_([A-Z])/)?.[1] || 'X'
   if (hasSkillRequest) assert(JSON.stringify(users).includes('studio-loopback'), 'missing skill expansion')
   // The catalog's accelerated model may defer tools. Check the wire tier
   // there and keep all original tool checks on the fixed routing fixture.
@@ -78,6 +85,7 @@ const server = createServer(async (req, res) => {
     const tools = p.tools.filter((t) => t.name?.startsWith('studio_')).map((x) => x.name)
     assert.deepEqual(tools.sort(), [
       'studio_schedule',
+      'studio_send_file',
       'studio_session_inbox',
       'studio_session_list',
       'studio_session_send'
@@ -505,7 +513,9 @@ const test = async () => {
   }
   await add(process.platform === 'darwin' ? '文件和文件夹' : '文件')
   const editor = page.locator('footer textarea')
-  assert((await editor.inputValue()).includes(project))
+  assert.equal(await editor.inputValue(), '')
+  await page.locator('.draft-media .media-file').getByText('sample').waitFor()
+  await page.getByRole('button', { name: '移除 sample' }).click()
   await editor.fill('')
   await add('录制技能')
   // Composer styles must not bleed into primary buttons inside dialogs.
@@ -590,22 +600,70 @@ const test = async () => {
   await stroke(120, 150, 230, 130)
   await done.click()
   await page.getByTitle('发送', { exact: true }).click()
-  await page.waitForFunction(
-    () => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0
-  )
+  await page.waitForFunction(() => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0)
   assert.equal(await page.locator('.with-sketch').last().innerText(), '')
   await ok('I')
   await shot('sent-sketch')
   const original = await picture.last().getAttribute('src')
+  // Test actual native picker results, clipboard and DnD without reading
+  // the system clipboard. The image must reach the model, not a path string.
+  await open('混合附件')
+  const file = join(project, '测试 文档.md'),
+    img = join(project, '示例.png')
+  writeFileSync(file, '# hello')
+  writeFileSync(img, Buffer.from(png, 'base64'))
+  await app.evaluate(
+    ({ dialog }, filePaths) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths })
+    },
+    [file, img]
+  )
+  await add(process.platform === 'darwin' ? '文件和文件夹' : '文件')
+  await page.locator('.draft-media .media-file').waitFor()
+  const paste = async (drop) =>
+    page.evaluate(
+      ({ png, drop }) => {
+        const dt = new DataTransfer()
+        dt.items.add(
+          new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], drop ? '拖入.png' : '粘贴.png', {
+            type: 'image/png'
+          })
+        )
+        const event = drop
+          ? new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })
+          : new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+        document.querySelector('footer textarea').dispatchEvent(event)
+      },
+      { png, drop }
+    )
+  await paste(false)
+  await page.getByRole('button', { name: '移除 粘贴.png' }).waitFor()
+  await paste(true)
+  await page.getByRole('button', { name: '移除 拖入.png' }).click()
+  await page.locator('.projects .session').filter({ hasText: '扫码登录' }).click()
+  assert.equal(await page.locator('.draft-media').count(), 0)
+  await page.locator('.projects .session').filter({ hasText: '混合附件' }).click()
+  await page.locator('.draft-media img').first().click()
+  await page.locator('.sketch-preview[open]').waitFor()
+  await page.keyboard.press('Escape')
+  await shot('attachments')
+  await input('M')
+  await ok('M')
+  assert.equal(await page.locator('article .sent-media img').count(), 2)
+  assert.equal(await page.locator('.draft-media').count(), 0)
+  await page.locator('.media-sources').getByText('测试 文档.md').click()
+  await shot('sent-attachments')
   await app.close()
   scanned = false
   await start()
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
   await page.locator('.session').filter({ hasText: '扫码登录' }).click()
+  await page.locator('.projects .session').filter({ hasText: '混合附件' }).click()
+  await page.waitForFunction(() => document.querySelectorAll('article .sent-media img')[1]?.naturalWidth > 0)
+  assert.equal(await page.locator('article .sent-media .media-file').getAttribute('title'), file)
+  await page.locator('.projects .session').filter({ hasText: '扫码登录' }).click()
   const restored = page.locator('article .sent-sketch img')
-  await page.waitForFunction(
-    () => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0
-  )
+  await page.waitForFunction(() => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0)
   assert.equal(await restored.last().getAttribute('src'), original)
   assert.equal(await page.getByTitle('审批方式').innerText(), '请求批准')
   // Use an isolated thread and mock model. No live or user-owned task is created.

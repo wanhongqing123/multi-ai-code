@@ -11,7 +11,8 @@ import { checkText, contactAddress, phone, same, tools, type Packet } from './pr
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
-export type Writes = ReadonlyMap<Item, { sessionId: string; png?: string }>
+type Write = { sessionId: string; png?: string; images?: string[] }
+export type Writes = ReadonlyMap<Item, Write>
 type Job = {
   scheduleId?: string
   scheduledFor?: number
@@ -72,22 +73,28 @@ export class Studio {
   private scheduled?: NodeJS.Timeout
   private alarm?: NodeJS.Timeout
   private server?: Server
-  private writes = new Map<Item, { sessionId: string; png?: string }>()
+  private writes = new Map<Item, Write>()
   constructor(
     readonly self: Identity,
     readonly data: State,
     private save: (s: State, writes: Writes) => void,
     private notify: () => void,
-    private canSchedule: () => boolean = () => true
+    private canSchedule: () => boolean = () => true,
+    private chooseShare?: (thread: Thread, suggestion?: string) => Promise<string | undefined>
   ) {
     this.box = new Mailbox(
       self,
       data.mail,
       data.threads,
       () => this.persist(),
-      (p) => {
+      (p, file) => {
         const t = this.thread(p.to.session)
-        this.enqueue(t, { id: randomUUID(), text: p.text, origin: p })
+        this.enqueue(t, {
+          id: randomUUID(),
+          text: p.text,
+          origin: p,
+          additions: file ? prepareExtras({ files: [file] }) : undefined
+        })
       },
       notify,
       (t, item) => this.track(t, item)
@@ -131,9 +138,13 @@ export class Studio {
     item.timestamp ??= Date.now()
     if (!this.writes.has(item)) this.writes.set(item, { sessionId: t.id, png })
   }
-  private append(t: Thread, item: Item, png?: string) {
+  private append(t: Thread, item: Item, additions?: Job['additions']) {
     t.items.push(item)
-    this.track(t, item, png)
+    // A sketch precedes regular images in the native input. Persist bytes
+    // once when appending, separately from later status-only upserts.
+    const images = additions?.parts.filter((x) => x.type === 'image').map((x) => x.url)
+    this.track(t, item, additions?.sketch ? images?.shift() : undefined)
+    if (images?.length) this.writes.get(item)!.images = images
   }
   private commit() {
     this.save(this.data, this.writes)
@@ -231,7 +242,6 @@ export class Studio {
   private enqueue(t: Thread, job: Job) {
     this.data.queues[t.id].push(job)
     const from = job.origin?.from
-    const image = job.additions?.parts.find((p) => p.type === 'image')
     this.append(
       t,
       {
@@ -248,10 +258,11 @@ export class Studio {
         labels: job.scheduleId
           ? ['定时任务 · ' + t.schedules?.find((x) => x.id === job.scheduleId)?.name]
           : job.additions?.labels,
-        sketch: !!image,
+        sketch: !!job.additions?.sketch,
+        attachments: job.additions?.attachments,
         status: '排队中'
       },
-      image?.url
+      job.additions
     )
     this.persist()
     void this.pump(t)
@@ -270,8 +281,9 @@ export class Studio {
   async input(t: Thread, text: string, extras?: Extras) {
     if (this.closed || !this.server) throw Error('请先连接 Codex')
     const additions = extras ? prepareExtras(extras, this.catalogs.get(t.id)) : undefined
-    if (!checkText(text) && !(text === '' && extras?.sketch)) throw Error('请发送 1 到 8000 字节的文本')
-    // Retain the validated PNG once per local message, including turn/steer.
+    if (!checkText(text) && !(text === '' && (extras?.sketch || additions?.attachments?.length)))
+      throw Error('请发送 1 到 8000 字节的文本')
+    // Retain validated media once per local message, including turn/steer.
     // Never broadcast image bytes with every streaming workspace snapshot.
     const id = randomUUID()
     const active = this.data.active[t.id]
@@ -292,6 +304,7 @@ export class Studio {
       id,
       text,
       sketch: !!extras?.sketch,
+      attachments: additions?.attachments,
       labels: additions?.labels,
       kind: 'user',
       source: 'local',
@@ -299,7 +312,7 @@ export class Studio {
       turnId: active.turn,
       status: '提交中'
     }
-    this.append(t, item, extras?.sketch)
+    this.append(t, item, additions)
     this.persist()
     try {
       await this.server.call('turn/steer', {
@@ -397,7 +410,7 @@ export class Studio {
       schedule.lastStatus = 'running'
     }
     t.plan = []
-    t.task = job.text.slice(0, 100) || '草图'
+    t.task = job.text.slice(0, 100) || job.additions?.attachments?.[0]?.name || '草图'
     t.updated = Date.now()
     this.persist()
     try {
@@ -525,6 +538,9 @@ export class Studio {
       case 'goal':
         await this.goal(t, action.objective)
         break
+      case 'sharePhone':
+        await this.share(t)
+        break
       case 'input':
         await this.input(t, action.text, action.extras)
         break
@@ -566,10 +582,27 @@ export class Studio {
     t.status = t.prompts[0].questions ? 'question' : 'approval'
     this.persist()
   }
+  async share(t: Thread, job?: Job, name?: string) {
+    if (!this.chooseShare || !this.box.connected) throw Error('请先连接 MaiChat')
+    // A tool may suggest a basename, but cannot select a path or another recipient.
+    const selected = await this.chooseShare(t, name)
+    if (!selected) return false
+    if (this.closed || !this.canSchedule() || (job && job !== this.data.active[t.id]))
+      throw Error('请求已失效')
+    await this.box.share(t, selected, job?.origin?.id)
+    return true
+  }
   private async tool(t: Thread, job: Job, p: Json, reply: Respond, requestId?: string | number) {
     const result = (value: unknown, success = true) =>
       reply({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] })
     try {
+      if (p.tool === 'studio_send_file') {
+        if (job.scheduleId || (job.origin && !same(job.origin.from, phone))) throw Error('不允许自动转发附件')
+        const name = p.arguments?.name
+        if (typeof name !== 'string' || !name.trim()) throw Error('缺少文件名')
+        const sent = await this.share(t, job, basename(name))
+        return result(sent ? '已发送到 MaiChat' : '用户已取消', sent)
+      }
       if (p.tool === 'studio_session_list') return result(this.box.contacts().filter((c) => c.id !== t.id))
       if (p.tool === 'studio_session_inbox')
         return result(t.items.filter((x) => x.kind === 'peer').slice(-20))
@@ -603,11 +636,7 @@ export class Studio {
         this.addPrompt(t, job, prompt, decide)
         return
       }
-      if (
-        p.tool !== 'studio_session_send' ||
-        job.scheduleId ||
-        (job.origin && !same(job.origin.from, phone))
-      )
+      if (p.tool !== 'studio_session_send' || job.scheduleId || (job.origin && !same(job.origin.from, phone)))
         throw Error('不允许自动转发协作任务')
       const a = p.arguments
       if (!checkText(a?.text)) throw Error('消息为空或过长')
@@ -624,12 +653,7 @@ export class Studio {
         this.persist()
         return
       }
-      if (
-        method === 'turn/started' &&
-        !this.data.active[t.id] &&
-        t.goal?.status === 'active' &&
-        p.turn?.id
-      ) {
+      if (method === 'turn/started' && !this.data.active[t.id] && t.goal?.status === 'active' && p.turn?.id) {
         this.data.active[t.id] = { id: randomUUID(), text: t.goal.objective, turn: p.turn.id }
         t.status = 'running'
         t.task = t.goal.objective

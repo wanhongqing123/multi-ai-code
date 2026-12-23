@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { incomingFile, type NativeFile } from './phoneFiles'
+import { pickLocal } from './attachments'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -134,7 +138,17 @@ function activate(identity: Identity) {
       (state, writes) => db.save(state, writes),
       update,
       // A login recheck can temporarily close the gate without disconnecting the server.
-      () => studio === active && access?.phase === 'ready'
+      () => studio === active && access?.phase === 'ready',
+      async (thread, name) => {
+        const result = await dialog.showOpenDialog(win, {
+          title: '发送到 MaiChat 手机 · ' + thread.name,
+          buttonLabel: '发送到手机',
+          message: '将所选文件发送至当前账号的 MaiChat 手机会话。' + (name ? '建议文件：' + name : ''),
+          defaultPath: thread.cwd,
+          properties: ['openFile']
+        })
+        if (!result.canceled && active === studio && access?.phase === 'ready') return result.filePaths[0]
+      }
     )
   } catch (error) {
     db.close()
@@ -166,20 +180,31 @@ function startIm(active: Studio) {
     imStarted = true
     // The integration driver can supply an in-process SDK double only for
     // an explicit loopback fixture. No renderer, network or IM control hook.
-    const fixture: { sdk?: ChatSdk } = {}
+    const fixture: { sdk?: ChatSdk; download?: (url: string, size: number) => Promise<Buffer> } = {}
+    const receive = (from: string, data: string, file?: ReturnType<typeof incomingFile>) => {
+      if (studio !== active || access?.phase !== 'ready') return
+      void active.box.receive(from, data, file)?.catch(() => {
+        if (studio === active) {
+          problem = '附件处理失败'
+          update()
+        }
+      })
+    }
     if (isolated && identity.im.mock) app.emit('studio-test-chat', fixture)
     void connectIm(
       identity,
-      (from, data) => {
-        if (studio === active && access?.phase === 'ready') active.box.receive(from, data)
-      },
+      (from, data) => receive(from, data),
       (ready) => active.box.onlineChanged(ready),
       (profile) => {
         if (studio !== active) return
         ownerProfile = profile
         update()
       },
-      fixture.sdk
+      fixture.sdk,
+      (from: string, metadata: string, native: NativeFile) => {
+        const file = incomingFile(metadata, native, home(identity), fixture.download)
+        if (file) receive(from, file.wire, file)
+      }
     )
       .then((t) => active.box.attach(t))
       .catch(() => {
@@ -334,6 +359,10 @@ async function invoke(a: Action): Promise<string | undefined> {
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'picture') {
+    active.thread(a.id)
+    return storage!.picture(a.id, a.message, a.index)
+  }
   if (a.type === 'sketch') {
     // Only host-created local message IDs may address this profile's private drawings.
     const item = active.thread(a.id).items.find((x) => x.id === a.message && x.kind === 'user' && x.sketch)
@@ -388,6 +417,27 @@ async function invoke(a: Action): Promise<string | undefined> {
     await saveSkill(join(home(active.self), 'codex'), a.name, a.description, a.steps)
     return
   }
+  if (a.type === 'captureWindow') {
+    active.thread(a.id)
+    if (process.platform !== 'darwin') throw Error('请粘贴系统截图')
+    // macOS owns the interactive picker. Escape discards the draft. The
+    // temporary file is removed even if the user logs out during capture.
+    const temp = await mkdtemp(join(app.getPath('temp'), 'studio-capture-'))
+    try {
+      const image = join(temp, '窗口截图.png')
+      try {
+        await promisify(execFile)('/usr/sbin/screencapture', ['-iW', '-t', 'png', image])
+      } catch (e) {
+        if ((e as { code?: number }).code === 1 && !existsSync(image)) return
+        throw Error('截屏失败，请检查系统录屏权限或粘贴截图')
+      }
+      if (!existsSync(image)) return
+      const files = await pickLocal([image])
+      if (studio === active && access?.phase === 'ready') return JSON.stringify(files)
+    } finally {
+      await rm(temp, { recursive: true, force: true })
+    }
+  }
   if (a.type === 'reference') {
     const { cwd } = active.thread(a.id)
     // Windows uses separate file and folder dialogs. macOS supports both together.
@@ -395,8 +445,10 @@ async function invoke(a: Action): Promise<string | undefined> {
     if (process.platform === 'darwin' || !a.folder) properties.push('openFile')
     if (process.platform === 'darwin' || a.folder) properties.push('openDirectory')
     const result = await dialog.showOpenDialog(win, { properties, defaultPath: cwd })
-    if (!result.canceled && active === studio && access?.phase === 'ready')
-      return result.filePaths.map((path) => '@' + JSON.stringify(path)).join(' ')
+    if (!result.canceled && active === studio && access?.phase === 'ready') {
+      const files = await pickLocal(result.filePaths)
+      if (active === studio && access?.phase === 'ready') return JSON.stringify(files)
+    }
     return
   }
   if (a.type === 'workspace') {
@@ -449,8 +501,7 @@ app.whenReady().then(() => {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   ipcMain.handle('studio:action', (e, a: Action) => {
-    if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame)
-      throw Error('访问被拒绝')
+    if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('访问被拒绝')
     return invoke(a)
   })
   win.once('ready-to-show', () => win.show())

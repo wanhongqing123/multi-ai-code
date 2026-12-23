@@ -1,3 +1,5 @@
+import { outgoingFile, type IncomingFile } from './phoneFiles'
+import type { Picked } from './types'
 import { randomUUID } from 'node:crypto'
 import type { Identity } from './auth'
 import type { Contact, Thread, Item } from './types'
@@ -39,7 +41,7 @@ export class Mailbox {
     private state: Mail,
     private threads: Thread[],
     private persist: () => void,
-    private dispatch: (p: Packet) => void,
+    private dispatch: (p: Packet, file?: Picked) => void,
     private notify: () => void,
     private track: (t: Thread, item: Item) => void
   ) {}
@@ -135,9 +137,53 @@ export class Mailbox {
     if (same(a, phone)) return 'MaiChat'
     return this.contacts().find((c) => same(contactAddress(c), a))?.name ?? a.session
   }
-  receive(sender: string, wire: string) {
+  async share(source: Thread, path: string, replyTo?: string) {
+    if (!this.connected || !this.transport?.sendFile) throw Error('请先连接 MaiChat')
+    const file = await outgoingFile(this.addr(source.id), path, replyTo)
+    if (!this.connected) throw Error('手机连接已断开')
+    await this.transport.sendFile(file.metadata, file.name, file.data)
+    if (this.closed) return
+    const item: Item = {
+      id: file.id,
+      kind: 'peer',
+      source: 'local',
+      title: '发往 MaiChat',
+      text: file.name,
+      status: '已发送',
+      timestamp: Date.now(),
+      link: { ...phone, direction: 'out', packetId: file.id, replyTo }
+    }
+    source.items.push(item)
+    this.track(source, item)
+    this.persist()
+  }
+  // Queue downloads per conversation. A second text instruction must not
+  // overtake the file it refers to. Catalog queries stay independent.
+  private loading = new Map<string, Promise<void>>()
+  receive(sender: string, wire: string, file?: IncomingFile) {
     const p = parse(wire, sender, this.self)
-    if (!p || this.closed) return
+    if (!p || this.closed || (file && (p.kind !== 'input' || !same(p.from, phone)))) return
+    if (p.kind === 'input' && (file || this.loading.has(p.to.session))) {
+      const prior = this.loading.get(p.to.session) ?? Promise.resolve()
+      const task = prior
+        .then(async () => {
+          if (this.closed || !parse(wire, sender, this.self)) return
+          if (!file || this.state.seen[key(p)] || !this.threads.some((t) => t.id === p.to.session))
+            return this.route(p)
+          let picked: Picked
+          try {
+            picked = await file.load()
+          } catch {
+            return this.finish(p, '附件接收失败，请检查文件并重新发送', true)
+          }
+          if (!this.closed && parse(wire, sender, this.self)) this.route(p, picked)
+        })
+        .finally(() => {
+          if (this.loading.get(p.to.session) === task) this.loading.delete(p.to.session)
+        })
+      this.loading.set(p.to.session, task)
+      return task
+    }
     if (p.kind === 'changed') {
       this.refresh(p.from.device)
       return
@@ -165,7 +211,7 @@ export class Mailbox {
     }
     this.route(p)
   }
-  private route(p: Packet) {
+  private route(p: Packet, file?: Picked) {
     const target = this.threads.find((t) => t.id === p.to.session)
     if (p.kind === 'input') {
       const prior = this.state.seen[key(p)]
@@ -180,7 +226,7 @@ export class Mailbox {
       // No await between reserving this ID and durably queuing its input.
       const receipt = frame(p.to, p.from, 'receipt', '已接收', p.id)
       this.state.seen[key(p)] = receipt
-      this.dispatch(p)
+      this.dispatch(p, file)
       this.deliver(receipt)
     } else if (target && p.replyTo && Object.hasOwn(this.state.outgoing, p.replyTo)) {
       const sent = this.state.outgoing[p.replyTo]

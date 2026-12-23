@@ -29,7 +29,9 @@ const model = createServer(async (req, res) => {
   const input = JSON.parse(body)
     .input.filter((x) => x.role === 'user')
     .at(-1)
-  assert(input.content.some((x) => x.text === text))
+  assert(input.content.some((x) => x.text?.includes(text)))
+  if (calls === 1) assert(input.content.some((x) => x.type === 'input_image'))
+  if (calls === 2) assert(input.content.some((x) => x.text?.includes('笔记.md')))
   calls++
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   const emit = (type, data) =>
@@ -112,6 +114,11 @@ async function test() {
     app.on('studio-test-chat', (fixture) => {
       const events = new Map(),
         sent = []
+      fixture.download = async (url) => {
+        if (url === 'fixture:photo') return Buffer.from(globalThis.samplePng, 'base64')
+        if (url === 'fixture:file') return Buffer.from('备注')
+        throw Error('unexpected download')
+      }
       const chat = {
         on: (name, fn) => events.set(name, fn),
         login: async ({ userID }) => {
@@ -119,13 +126,19 @@ async function test() {
           events.get('ready')()
         },
         createCustomMessage: (s) => s,
-        sendMessage: async (msg, options) => sent.push({ ...msg, options }),
+        createFileMessage: (s) => s,
+        sendMessage: async (msg, options) => {
+          if (msg.payload.file) {
+            const data = Buffer.from(await msg.payload.file.arrayBuffer()).toString('base64')
+            globalThis.upload = { to: msg.to, metadata: msg.cloudCustomData, data }
+          } else sent.push({ ...msg, options })
+        },
         getUserProfile: async () => ({ data: [] }),
         destroy: async () => events.clear()
       }
       fixture.sdk = {
         create: () => chat,
-        TYPES: { MSG_CUSTOM: 'TIMCustomElem', CONV_C2C: 'C2C' },
+        TYPES: { MSG_FILE: 'TIMFileElem', MSG_CUSTOM: 'TIMCustomElem', CONV_C2C: 'C2C' },
         EVENT: {
           SDK_READY: 'ready',
           SDK_NOT_READY: 'lost',
@@ -248,6 +261,51 @@ async function test() {
   const repeated = await until('result', request.id)
   assert.deepEqual(repeated, previous)
   assert.equal(calls, 1)
+  const sample = execFileSync('qrencode', ['-o', '-', 'sample image'])
+  const image = join(project, '示例.png')
+  writeFileSync(image, sample)
+  await app.evaluate(
+    ({ dialog }, { bytes, image }) => {
+      globalThis.samplePng = bytes
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [image] })
+    },
+    { bytes: sample.toString('base64'), image }
+  )
+  for (const [kind, name, size, url] of [
+    ['image', '图片.png', sample.length, 'fixture:photo'],
+    ['file', '笔记.md', 6, 'fixture:file']
+  ]) {
+    const cloudCustomData = codec(['file', device, target, kind, name, String(size)], text)
+    const packet = JSON.parse(cloudCustomData).studio
+    const msg = {
+      cloudCustomData,
+      type: 'TIMFileElem',
+      conversationType: 'C2C',
+      flow: 'in',
+      from: owner.human,
+      to: account.im_user_id,
+      payload: { fileUrl: url, fileName: name, fileSize: size }
+    }
+    await app.evaluate((_, file) => {
+      globalThis.mockIm.receive(file)
+      globalThis.mockIm.receive(file)
+    }, msg)
+    await until('result', packet.id)
+  }
+  assert.equal(calls, 3)
+  await page.locator('article .sent-media img').waitFor()
+  const cached = await page.locator('article .sent-media .media-file').getAttribute('title')
+  assert.equal(readFileSync(cached, 'utf8'), '备注')
+  await page.getByTitle('添加', { exact: true }).click()
+  await page.getByText('发送文件或图片到手机', { exact: true }).click()
+  await page.getByText('已发送', { exact: true }).first().waitFor({ timeout: 5000 })
+  const upload = await app.evaluate(() => globalThis.upload)
+  assert.equal(upload.to, owner.human)
+  assert.equal(upload.data, sample.toString('base64'))
+  const checked = JSON.parse(codec(['decode-file'], upload.metadata))
+  assert.equal(checked.studio.from.session, target)
+  assert.deepEqual(checked.attachment, { kind: 'image', name: '示例.png', size: sample.length })
+  console.log('Swift ↔ Electron image, document, session isolation and byte-preserving share passed')
   console.log('Swift list, input, receipt, progress, result, UTF-8, routing and duplicate delivery passed')
 }
 test()

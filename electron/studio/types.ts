@@ -10,7 +10,10 @@ export type Status =
   | 'failed'
   | 'interrupted'
 export type CatalogEntry = { key: string; label: string; description: string }
-export type Extras = { selection?: string; plan?: boolean; sketch?: string }
+// Heavy image data stays in drafts and RPC input, never workspace snapshots.
+export type Attachment = { kind: 'image' | 'folder' | 'file'; name: string; path?: string; size?: number }
+export type Picked = Attachment & { url?: string }
+export type Extras = { files?: Picked[]; selection?: string; plan?: boolean; sketch?: string }
 export type CommandAction =
   | { type: 'read'; name: string; path: string }
   | { type: 'search'; query?: string | null; path?: string | null }
@@ -44,6 +47,7 @@ export type Item = {
   scheduledFor?: number
   link?: { device: string; session: string; direction: 'in' | 'out'; packetId: string; replyTo?: string }
   labels?: string[]
+  attachments?: Attachment[]
   sketch?: boolean
   id: string
   kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan' | 'schedule'
@@ -158,6 +162,9 @@ export type Action =
   | { type: 'goal'; id: string; objective: string | null }
   | { type: 'saveSkill'; id: string; name: string; description: string; steps: string }
   | { type: 'catalog'; id: string }
+  | { type: 'picture'; id: string; message: string; index: number }
+  | { type: 'captureWindow'; id: string }
+  | { type: 'sharePhone'; id: string }
   | { type: 'sketch'; id: string; message: string }
   | { type: 'reference'; id: string; folder?: boolean }
   | { type: 'branch'; id: string }
@@ -165,6 +172,7 @@ export type Action =
   | { type: 'reply'; id: string; prompt: string; allow: boolean; answers?: Record<string, string> }
   | { type: 'send'; id: string; contact: Contact; text: string }
 export interface StudioApi {
+  filePath(file: File): string
   invoke(action: Action): Promise<string | undefined>
   watch(listener: (s: Snapshot) => void): () => void
 }

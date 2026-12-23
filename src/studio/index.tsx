@@ -25,6 +25,7 @@ import type {
   Action,
   Contact,
   Item,
+  Picked,
   Prompt,
   Snapshot,
   Status,
@@ -35,6 +36,8 @@ import logo from '../../build/icon.svg'
 import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
+import { Attachments, Sources, transferred } from './Attachments'
+import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard } from './Schedules'
 import { Timeline } from './Activity'
@@ -117,15 +120,7 @@ function AccountAvatar({ name, photo, online }: { name: string; photo?: string; 
     </span>
   )
 }
-function Modal({
-  title,
-  close,
-  children
-}: {
-  title: string
-  close: () => void
-  children: React.ReactNode
-}) {
+function Modal({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     ref.current?.showModal()
@@ -215,10 +210,19 @@ function Transcript({ item, compact = false, thread }: { item: Item; compact?: b
     )
   if (item.kind === 'user')
     return (
-      <div className={item.sketch ? 'bubble with-sketch' : 'bubble'}>
+      <div
+        id={'input-' + item.id}
+        className={item.sketch || item.attachments?.length ? 'bubble with-sketch' : 'bubble'}
+      >
+        {thread && <Attachments files={item.attachments} thread={thread} message={item.id} />}
         {item.sketch && thread && <SentSketch id={thread} message={item.id} />}
         {!!item.labels?.length && <span className="sent-tools">{item.labels.join(' · ')}</span>}
-        {item.text && (item.sketch ? <span className="caption">{item.text}</span> : item.text)}
+        {item.text &&
+          (item.sketch || item.attachments?.length ? (
+            <span className="caption">{item.text}</span>
+          ) : (
+            item.text
+          ))}
         {feedback && <small>{feedback}</small>}
       </div>
     )
@@ -442,13 +446,17 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const text = drafts[draftKey] || ''
   const setText = (v: string) => setDrafts((prev) => ({ ...prev, [draftKey]: v }))
   const choosePeer = (peer?: Contact) => {
+    mediaError((v) => ({ ...v, [id]: '' }))
     setTargets((prev) => ({ ...prev, [id]: peer }))
     editor.current?.focus()
   }
-  const canSend = target ? !!contact && !!text.trim() : !!(text.trim() || draft.sketch)
+  const [dragging, drag] = useState(false)
+  const [reading, read] = useState<Record<string, boolean>>({})
+  const [mediaErrors, mediaError] = useState<Record<string, string>>({})
+  const canSend = target ? !!contact && !!text.trim() : !!(text.trim() || draft.sketch || draft.files?.length)
   const canStop = !!t && !target && active(t) && !canSend
   async function send() {
-    if (!canSend || s.codex !== 'ready' || sending[id]) return
+    if (!canSend || s.codex !== 'ready' || sending[id] || reading[id]) return
     if (target) {
       if (!contact) return
       setSending((prev) => ({ ...prev, [id]: true }))
@@ -461,20 +469,24 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       return
     }
     const extras =
-      draft.plan || draft.selection || draft.sketch
+      draft.plan || draft.selection || draft.sketch || draft.files?.length
         ? {
             plan: draft.plan,
             selection: draft.selection,
+            files: draft.files,
             sketch: draft.sketch
           }
         : undefined
     setText('')
     stick.current = true
+    setSending((prev) => ({ ...prev, [id]: true }))
+    mediaError((prev) => ({ ...prev, [id]: '' }))
     if ((await run({ type: 'input', id, text: text.trim() ? text : '', extras })) === undefined) {
       setDrafts((prev) => ({ ...prev, [id]: prev[id] || text }))
     } else if (extras) {
       setTools((prev) => (prev[id] === draft ? { ...prev, [id]: { recordFrom: draft.recordFrom } } : prev))
     }
+    setSending((prev) => ({ ...prev, [id]: false }))
   }
   const row = (x: Thread) => (
     <button
@@ -494,10 +506,29 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     const path = await run({ type: 'workspace' })
     if (path) setCwd(path)
   }
-  // Only a path selected by the user is referenced, never read or uploaded here.
-  const addFile = async (folder = false) => {
-    const file = await run({ type: 'reference', id, folder })
-    if (file) setDrafts((prev) => ({ ...prev, [id]: (prev[id] || '') + file + ' ' }))
+  // Capture the initiating session across native dialogs and FileReader callbacks.
+  const attach = async (data?: DataTransfer, folder = false, capture = false) => {
+    if (sending[id] || reading[id]) return
+    read((v) => ({ ...v, [id]: true }))
+    mediaError((v) => ({ ...v, [id]: '' }))
+    try {
+      if (target) throw Error('会话协作仅支持文字，请先取消协作对象')
+      const added: Picked[] = data
+        ? await transferred(data)
+        : JSON.parse(
+            (await run(capture ? { type: 'captureWindow', id } : { type: 'reference', id, folder })) || '[]'
+          )
+      if (!added.length) return
+      const files = [...(draft.files ?? []), ...added]
+      if (files.length > 12) throw Error('每条消息最多添加 12 个附件')
+      if (files.reduce((n, f) => n + (f.kind === 'image' ? f.size || 0 : 0), 0) > studioMediaLimit)
+        throw Error('图片总大小不能超过 20 MB')
+      change({ files })
+    } catch (e) {
+      mediaError((v) => ({ ...v, [id]: e instanceof Error ? e.message : '读取附件失败' }))
+    } finally {
+      read((v) => ({ ...v, [id]: false }))
+    }
   }
   const confirm = async () => {
     if (modal === 'create') {
@@ -779,7 +810,50 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       ))}
                   </div>
                 )}
-                <div className="composer">
+                <div
+                  className={'composer' + (dragging ? ' dragging' : '')}
+                  onDragOver={(e) => {
+                    if (e.dataTransfer.types.includes('Files')) {
+                      e.preventDefault()
+                      drag(true)
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) drag(false)
+                  }}
+                  onDrop={(e) => {
+                    drag(false)
+                    if (e.dataTransfer.files.length) {
+                      e.preventDefault()
+                      void attach(e.dataTransfer)
+                    }
+                  }}
+                  onPaste={(e) => {
+                    if (e.clipboardData.files.length) {
+                      e.preventDefault()
+                      void attach(e.clipboardData)
+                    }
+                  }}
+                >
+                  {!recipient && (
+                    <Attachments
+                      files={draft.files}
+                      thread={id}
+                      remove={
+                        reading[id] || sending[id]
+                          ? undefined
+                          : (n) => {
+                              change({ files: draft.files?.filter((_, i) => i !== n) })
+                              mediaError((v) => ({ ...v, [id]: '' }))
+                            }
+                      }
+                    />
+                  )}
+                  {(mediaErrors[id] || reading[id]) && (
+                    <div role="status" className="media-notice">
+                      {reading[id] ? '正在读取附件…' : mediaErrors[id]}
+                    </div>
+                  )}
                   {recipient ? (
                     <div className="draft-badges row">
                       <button
@@ -819,7 +893,15 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         <PlusIcon size={18} />
                       </button>
                     ) : (
-                      <AddMenu thread={t} draft={draft} run={run} change={change} reference={addFile} />
+                      <AddMenu
+                        thread={t}
+                        draft={draft}
+                        run={run}
+                        change={change}
+                        reference={(folder) => void attach(undefined, folder)}
+                        capture={() => void attach(undefined, false, true)}
+                        share={s.connected ? () => void run({ type: 'sharePhone', id }) : undefined}
+                      />
                     )}
                     <Popup
                       className="peer-picker"
@@ -844,9 +926,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                               <Avatar id={c.id} />
                               <span className="cut">{c.name}</span>
                               {matches(c) && <CheckIcon size={14} />}
-                              <small className="push cut">
-                                {c.device === s.device ? '本机' : c.device}
-                              </small>
+                              <small className="push cut">{c.device === s.device ? '本机' : c.device}</small>
                             </button>
                           ))}
                           {!contacts.length && <div className="empty-plugin">暂无其他会话</div>}
@@ -868,7 +948,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     <button
                       className={target ? 'primary round peer-send' : 'primary round'}
                       title={canStop ? '停止' : '发送'}
-                      disabled={s.codex !== 'ready' || sending[id] || (!canSend && !canStop)}
+                      disabled={s.codex !== 'ready' || sending[id] || reading[id] || (!canSend && !canStop)}
                       onClick={() => (canStop ? run({ type: 'stop', id }) : send())}
                     >
                       {canStop ? <span className="stop" /> : <ArrowUpIcon />}
@@ -885,6 +965,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     <PanelIcon right />
                   </button>
                 </div>
+                <Sources key={t.id} items={t.items} />
                 <Schedules thread={t} selected={schedule} select={selectSchedule} run={run} />
                 {!!t.plan?.length && (
                   <section>
@@ -991,9 +1072,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         <Modal title="搜索会话" close={close}>
           <input autoFocus value={query} onChange={(e) => filter(e.target.value)} />
           {threads
-            .filter((x) =>
-              [x.name, x.cwd, x.task].some((v) => v.toLowerCase().includes(query.toLowerCase()))
-            )
+            .filter((x) => [x.name, x.cwd, x.task].some((v) => v.toLowerCase().includes(query.toLowerCase())))
             .map(row)}
         </Modal>
       )}
@@ -1008,7 +1087,7 @@ function App() {
       warn('')
       return (
         (await window.studio.invoke(a)) ??
-        (a.type === 'workspace' || a.type === 'reference' ? undefined : 'ok')
+        (a.type === 'workspace' || a.type === 'reference' || a.type === 'captureWindow' ? undefined : 'ok')
       )
     } catch (e) {
       warn(String(e))

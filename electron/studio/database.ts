@@ -89,6 +89,12 @@ export class StudioDatabase {
       db.pragma('journal_mode = WAL')
       db.pragma('synchronous = FULL')
       if (version === 0) db.transaction(() => db.exec(schema))()
+      // Keep the one-sketch table intact. Ordered images must not multiply
+      // rows in the conversation view or require rewriting existing history.
+      db.exec(`CREATE TABLE IF NOT EXISTS message_images (
+        session_id TEXT NOT NULL, message_id TEXT NOT NULL, position INTEGER NOT NULL,
+        mime TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(session_id,message_id,position),
+        FOREIGN KEY(session_id,message_id) REFERENCES messages(session_id,id))`)
     } catch (error) {
       db.close()
       throw error
@@ -104,6 +110,14 @@ export class StudioDatabase {
       .get(sessionId, messageId) as Buffer | undefined
     if (!data) throw Error('草图不存在')
     return 'data:image/png;base64,' + data.toString('base64')
+  }
+
+  picture(session: string, message: string, index: number) {
+    const row = this.sql(
+      'SELECT mime,data FROM message_images WHERE session_id=? AND message_id=? AND position=?'
+    ).get(session, message, index) as { mime: string; data: Buffer } | undefined
+    if (!row) throw Error('图片不存在')
+    return 'data:' + row.mime + ';base64,' + row.data.toString('base64')
   }
 
   load(): State {
@@ -139,10 +153,7 @@ export class StudioDatabase {
       }
       const t = sessions.get(session_id)!
       const task: Schedule = { ...JSON.parse(spec_json), id, nextRun: next_run_ms }
-      this.saved.set(
-        JSON.stringify(['schedules', id]),
-        JSON.stringify([next_run_ms, JSON.parse(spec_json)])
-      )
+      this.saved.set(JSON.stringify(['schedules', id]), JSON.stringify([next_run_ms, JSON.parse(spec_json)]))
       ;(t.schedules ??= []).push(task)
     }
     for (const row of this.sql('SELECT * FROM jobs ORDER BY position').iterate()) {
@@ -154,8 +165,14 @@ export class StudioDatabase {
       const job: State['active'][string] = JSON.parse(job_json)
       if (position === -1) state.active[session_id] = job
       else {
-        for (const part of job.additions?.parts ?? [])
-          if (part.type === 'image') part.url = this.sketch(session_id, job.id)
+        // Prior queued jobs without the new flag can only contain one sketch.
+        let sketch = job.additions?.sketch ?? true
+        let index = 0
+        for (const part of job.additions?.parts ?? []) {
+          if (part.type !== 'image') continue
+          part.url = sketch ? this.sketch(session_id, job.id) : this.picture(session_id, job.id, index++)
+          sketch = false
+        }
         state.queues[session_id].push(job)
       }
     }
@@ -206,9 +223,7 @@ export class StudioDatabase {
         const running = active && JSON.stringify({ ...active, answer: undefined, additions: undefined })
         const queued = state.queues[id].map((job) =>
           JSON.stringify(job, (key, value) =>
-            key === 'url' && typeof value === 'string' && value.startsWith('data:image/')
-              ? undefined
-              : value
+            key === 'url' && typeof value === 'string' && value.startsWith('data:image/') ? undefined : value
           )
         )
         // JSON escapes literal line breaks, so the key preserves row boundaries.
@@ -219,7 +234,7 @@ export class StudioDatabase {
           queued.forEach((job, n) => put.run(id, n, job))
         }
       }
-      for (const [item, { sessionId, png }] of writes) {
+      for (const [item, { sessionId, png, images }] of writes) {
         const {
           id,
           timestamp,
@@ -258,6 +273,15 @@ export class StudioDatabase {
           scheduledFor ?? null,
           JSON.stringify(meta)
         )
+        images?.forEach((url, index) => {
+          this.sql('INSERT INTO message_images VALUES (?,?,?,?,?)').run(
+            sessionId,
+            id,
+            index,
+            url.slice(5, url.indexOf(';')),
+            Buffer.from(url.split(',')[1], 'base64')
+          )
+        })
         if (png)
           this.sql('INSERT INTO attachments VALUES (?,?,?,?)').run(
             sessionId,

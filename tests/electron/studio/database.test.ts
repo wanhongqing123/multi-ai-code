@@ -200,3 +200,29 @@ it('keeps an advanced schedule cursor and pending job atomic across restart and 
   expect(last.db.load().threads[0].schedules).toBeUndefined()
   expect(rows(path)).toHaveLength(3)
 })
+
+it('keeps ordered pictures distinct from a sketch when restoring a queued turn', async () => {
+  const path = folder(),
+    { h } = start(path),
+    id = h.create('/repo', 'photos')
+  const sketch = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
+  const urls = [sketch + 'AAAA', sketch + 'AAAB']
+  h.box.receive('phone', encode(frame(phone, h.box.addr(id), 'input', 'busy')))
+  await flush()
+  await h.input(h.thread(id), '', {
+    sketch,
+    files: urls.map((url, i) => ({ url, kind: 'image', name: i + '.png' }))
+  })
+  const msg = h.thread(id).items.at(-1)!
+  expect(JSON.stringify(msg)).not.toContain('base64')
+  dbs.pop()!.close()
+  const { db, calls } = start(path)
+  await flush()
+  expect(db.sketch(id, msg.id)).toBe(sketch)
+  expect(db.picture(id, msg.id, 0)).toBe(urls[0])
+  expect(db.picture(id, msg.id, 1)).toBe(urls[1])
+  expect(() => db.picture('elsewhere', msg.id, 0)).toThrow()
+  expect(calls.find((c) => c.method === 'turn/start')?.params.input).toEqual(
+    [sketch, ...urls].map((url) => ({ type: 'image', url }))
+  )
+})

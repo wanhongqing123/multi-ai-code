@@ -23,6 +23,8 @@ type Props = {
   draft: DraftTools
   change: (delta: Partial<DraftTools>) => void
   run: (a: Action) => Promise<string | undefined>
+  capture: () => void
+  share?: () => void
   reference: (folder?: boolean) => void
 }
 type Form = 'goal' | 'sketch' | 'record' | 'save'
@@ -47,7 +49,7 @@ function Editor({ title, children, close }: { title: string; children: ReactNode
 }
 
 const mac = navigator.platform.startsWith('Mac')
-export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
+export function AddMenu({ thread: t, draft, change, run, reference, share, capture }: Props) {
   const [form, setForm] = useState<Form>()
   const [catalog, setCatalog] = useState<Catalog>()
   const [objective, setObjective] = useState('')
@@ -131,7 +133,7 @@ export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
               <div className="picker-label">添加</div>
               <button onClick={act(() => reference())}>
                 <PaperclipIcon />
-                {mac ? '文件和文件夹' : '文件'}
+                {mac ? '图片、文件和文件夹' : '图片和文件'}
                 <kbd className="push">{mac ? '⌘U' : 'Ctrl+U'}</kbd>
               </button>
               {!mac && (
@@ -140,10 +142,18 @@ export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
                   文件夹
                 </button>
               )}
-              <button disabled title="暂不支持应用快照">
-                <DeviceCameraIcon />
-                附加应用快照
-              </button>
+              {share && (
+                <button onClick={act(share)}>
+                  <PaperclipIcon />
+                  发送文件或图片到手机
+                </button>
+              )}
+              {mac && (
+                <button onClick={act(capture)} title="选择窗口，按 Esc 取消">
+                  <DeviceCameraIcon />
+                  附加窗口截图
+                </button>
+              )}
               <button onClick={act(goal)}>
                 <GoalIcon />
                 目标 <small>{t.goal ? '管理当前目标' : '设置持续目标'}</small>
@@ -212,10 +222,7 @@ export function AddMenu({ thread: t, draft, change, run, reference }: Props) {
                 <small>开始后，Codex 可以连续执行多轮任务。</small>
                 <div className="actions">
                   {t.goal && (
-                    <button
-                      disabled={busy}
-                      onClick={() => save({ type: 'goal', id: t.id, objective: null })}
-                    >
+                    <button disabled={busy} onClick={() => save({ type: 'goal', id: t.id, objective: null })}>
                       清除目标
                     </button>
                   )}

@@ -1,0 +1,100 @@
+.media-list {
+  display: flex;
+  gap: 10px;
+  max-width: 100%;
+  align-items: center;
+}
+.draft-media {
+  padding: 6px 6px 8px 3px;
+  overflow-x: auto;
+}
+.sent-media {
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.media-entry {
+  flex: none;
+  max-width: 100%;
+  position: relative;
+}
+.media-file,
+.media-photo {
+  display: flex;
+  align-items: center;
+  border: 1px solid #dce1ea;
+  border-radius: 11px;
+  height: 57px;
+  padding: 0;
+  background: white;
+  overflow: hidden;
+}
+.media-photo {
+  width: 64px;
+  cursor: zoom-in;
+}
+.sent-media .media-photo {
+  width: 112px;
+  height: 98px;
+}
+.media-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.media-file {
+  gap: 9px;
+  color: #526487;
+  padding: 7px 14px 7px 11px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.media-file div {
+  min-width: 0;
+}
+.media-file strong {
+  display: block;
+  max-width: 155px;
+  font-weight: 500;
+  color: #222c40;
+}
+.media-file small {
+  display: block;
+  font-size: 11px;
+}
+.media-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  background: #435067;
+  color: white;
+  border-radius: 50%;
+  padding: 2px;
+  border: 1px solid white;
+  display: grid;
+}
+.media-remove:hover {
+  background: #192334;
+}
+.composer.dragging {
+  outline: 2px dashed #3774dd;
+  background: #f5f9ff;
+}
+.media-notice {
+  font-size: 12px;
+  color: #aa4500;
+  padding: 2px 5px;
+}
+
+.media-sources button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  color: #5c6a82;
+  padding: 5px 0;
+  font-size: 13px;
+}
+.media-sources button svg {
+  flex: none;
+}

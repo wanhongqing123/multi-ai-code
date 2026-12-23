@@ -1,3 +1,4 @@
+import { addMedia } from './attachments'
 import { mkdir, writeFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Server, Json } from './codex'
@@ -79,7 +80,8 @@ export function prepareExtras(extras: Extras | undefined, catalog?: Map<string, 
     parts.push({ type: 'image', url })
     // The transcript renders the actual attachment separately from tool labels.
   }
-  return { parts, labels, plan: extras?.plan === true }
+  const attachments = extras?.files?.length ? addMedia(extras.files, parts) : undefined
+  return { parts, labels, plan: extras?.plan === true, attachments, sketch: !!extras?.sketch }
 }
 
 // Only save explicitly reviewed text, inside a newly created private skill.

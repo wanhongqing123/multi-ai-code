@@ -243,6 +243,26 @@ const ok = async (l) =>
     .getByText('OK_' + l, { exact: true })
     .first()
     .waitFor({ timeout: 35000 })
+// Compare the first glyph with the editable content edge, not the rounded
+// composer border. A reserved scrollbar must not shift the transcript alone.
+const checkTextAlignment = async () => {
+  const metrics = await page.evaluate(() => {
+    const stream = document.querySelector('.stream')
+    const editor = document.querySelector('.composer textarea')
+    const range = document.createRange()
+    range.selectNodeContents(document.querySelector('article .prose p'))
+    const style = getComputedStyle(editor)
+    const caret = editor.getBoundingClientRect().left +
+      parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+    const before = range.getBoundingClientRect().left
+    stream.style.scrollbarGutter = 'stable'
+    const reserved = range.getBoundingClientRect().left
+    stream.style.removeProperty('scrollbar-gutter')
+    return { before, reserved, caret }
+  })
+  for (const left of [metrics.before, metrics.reserved])
+    assert(Math.abs(left - metrics.caret) < 0.5, JSON.stringify(metrics))
+}
 const test = async () => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   port = server.address().port
@@ -504,6 +524,20 @@ const test = async () => {
   assert(!(await heading.innerText()).includes('扫码登录'))
   assert.equal(await page.locator('.session.selected .bot').count(), 1)
   await shot('chat')
+  await checkTextAlignment()
+  await page.getByTitle('收起工作区').click()
+  await checkTextAlignment()
+  const size = await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    const original = win.getContentSize()
+    win.setContentSize(980, 700)
+    return original
+  })
+  await page.waitForFunction(() => innerWidth <= 1120)
+  await checkTextAlignment()
+  await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), size)
+  await page.waitForFunction(() => innerWidth > 1120)
+  await page.getByTitle('展开工作区').click()
   // Exercise the actual picker and draft through the renderer. No real user
   // folders or account skills are selected. The folder dialog uses our fixture.
   const menu = page.getByTitle('添加', { exact: true })

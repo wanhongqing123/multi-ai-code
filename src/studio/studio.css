@@ -526,14 +526,23 @@ header button {
   width: 48px;
   height: 48px;
 }
+.chat {
+  container-type: inline-size;
+  --chat-gutter: clamp(20px, 3.2vw, 54px);
+  --composer-border: 1px;
+  --composer-padding: 12px;
+  --editor-padding: 5px;
+}
 article,
 footer {
-  width: min(100%, 890px);
-  padding: 24px clamp(20px, 3.2vw, 54px);
-  margin: auto;
+  /* Center both columns on the chat pane, even if only the transcript scrolls. */
+  margin: auto max(0px, (100cqi - 890px) / 2);
+  padding: 24px var(--chat-gutter);
   min-height: 100%;
 }
 article {
+  /* Align replies with the caret while keeping the bubble's right edge in place. */
+  padding-left: calc(var(--chat-gutter) + var(--composer-border) + var(--composer-padding) + var(--editor-padding));
   font-size: 15px;
   line-height: 1.8;
   overflow-wrap: anywhere;
@@ -616,8 +625,8 @@ footer {
 }
 .composer {
   border-radius: 17px;
-  border: 1px solid #d7dce5;
-  padding: 12px;
+  border: var(--composer-border) solid #d7dce5;
+  padding: 10px var(--composer-padding);
   box-shadow: 0 4px 16px #2339660b;
 }
 .composer:focus-within {
@@ -831,11 +840,8 @@ header {
   font-size: 13px;
   padding: 6px;
 }
-.composer {
-  padding: 10px 12px;
-}
 .composer textarea {
-  padding: 3px 5px;
+  padding: 3px var(--editor-padding);
   height: 49px;
   resize: none;
   display: block;
@@ -903,9 +909,8 @@ article:has(> .empty) {
     padding-left: 83px;
     gap: 5px;
   }
-  article,
-  footer {
-    padding-inline: 19px;
+  .chat {
+    --chat-gutter: 19px;
   }
 }
 @media (max-width: 970px) {
@@ -1269,9 +1274,6 @@ article .patch pre span {
   pointer-events: none;
 }
 @media (max-width: 1120px) {
-  .stream article {
-    padding-left: 32px;
-  }
   .toolbar .permissions svg {
     display: none;
   }

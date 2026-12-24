@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 // Keep protocol request IDs separate from thread/turn IDs. Notifications and
 // server-initiated requests may interleave across threads and use the same IDs.
@@ -10,6 +11,22 @@ export interface Server {
   call(method: string, params: Json): Promise<Json>
   close(): void
 }
+// The bundled Codex defaults to trying the system proxy only after direct
+// requests fail. On macOS let Codex use the OS route (including exclusions)
+// from the first WebSocket handshake. Don't replace an explicit route.
+export function serverArgs(platform: string, env: NodeJS.ProcessEnv, home: string) {
+  const args = ['app-server', '--listen', 'stdio://']
+  if (platform !== 'darwin' || Object.keys(env).some((k) => /^(https?|all)_proxy$/i.test(k) && env[k]))
+    return args
+  try {
+    const config = readFileSync(join(home, 'config.toml'), 'utf8')
+    if (/\brespect_system_proxy\b/.test(config)) return args
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return args
+  }
+  return [...args, '--enable', 'respect_system_proxy']
+}
+
 export class CodexServer implements Server {
   private seq = 0
   private closed = false
@@ -32,7 +49,7 @@ export class CodexServer implements Server {
     for (const key of Object.keys(env))
       if (/^(MULTI_AI_CODE_|MAISTUDIO_|ELECTRON_|CODEX_(?!HOME$))/.test(key))
         delete (env as NodeJS.ProcessEnv)[key]
-    const child = (this.child = spawn(exe, ['app-server', '--listen', 'stdio://'], {
+    const child = (this.child = spawn(exe, serverArgs(process.platform, env, home), {
       cwd: home,
       env,
       windowsHide: true

@@ -134,6 +134,7 @@ export type Snapshot = {
   device?: string
   models?: Model[]
   connected?: boolean
+  retrying?: string[]
   codex: CodexPhase
   problem?: string
   threads: Thread[]

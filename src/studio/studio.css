@@ -400,6 +400,10 @@ nav button {
   color: #14b77c;
 }
 .status {
+  /* Keep the indicator circular even when a long title takes the whole row. */
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   gap: 6px;
   color: #8791a4;
@@ -414,6 +418,7 @@ nav button {
 .status.running i,
 .status.starting i,
 .spinner {
+  background: transparent;
   display: inline-block;
   width: 13px;
   height: 13px;

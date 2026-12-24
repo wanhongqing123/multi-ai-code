@@ -88,6 +88,7 @@ function update() {
     ownerProfile: ready ? ownerProfile : undefined,
     device: studio?.self.device,
     connected: studio?.box.connected,
+    retrying: ready ? [...ready.retrying] : undefined,
     models: ready?.models,
     weekly: ready ? quota.value : undefined,
     approvals: ready ? Object.fromEntries(ready.approvals) : undefined,

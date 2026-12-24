@@ -138,11 +138,23 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
   )
 }
 type Run = (a: Action) => Promise<string | undefined>
-function StatusView({ t }: { t: Thread }) {
+// Count from the persisted start of this turn so switching sessions does
+// not restart the clock. One timer is enough for the selected conversation.
+function StatusView({ t, retrying, header }: { t: Thread; retrying?: boolean; header?: boolean }) {
+  const timed = !!header && (t.status === 'starting' || t.status === 'running')
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!timed) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [timed, t.id, t.updated])
+  const elapsed = Math.floor((now - t.updated) / 1000)
   return (
     <span className={'status ' + t.status}>
       <i />
-      {labels[t.status]}
+      {retrying && t.status === 'running' ? '重试中' : labels[t.status]}
+      {timed && elapsed >= 5 && <span>{elapsed} 秒</span>}
     </span>
   )
 }
@@ -497,9 +509,12 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     >
       <Avatar id={x.id} />
       <span className="cut">{x.name}</span>
-      <span className={'push status ' + x.status} title={labels[x.status]}>
-        <i />
-      </span>
+      {/* The open conversation already has a labeled status in the header. */}
+      {x.id !== id && (
+        <span className={'push status ' + x.status} title={s.retrying?.includes(x.id) ? '重试中' : labels[x.status]}>
+          <i />
+        </span>
+      )}
     </button>
   )
   const choose = async () => {
@@ -686,7 +701,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           )}
           {t && (
             <div className="push row">
-              <StatusView t={t} />
+              <StatusView t={t} retrying={s.retrying?.includes(t.id)} header />
               <i className="separator" />
               <button className="pane-toggle" onClick={peers} title="协作会话">
                 <PeopleIcon />
@@ -743,7 +758,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         <span className="cut">{x.task || '—'}</span>
                       </button>
                       <button onClick={() => open(x.id)}>
-                        <StatusView t={x} />
+                        <StatusView t={x} retrying={s.retrying?.includes(x.id)} />
                       </button>
                       <time>{relative(x.updated)}</time>
                     </div>

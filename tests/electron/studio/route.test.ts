@@ -499,3 +499,30 @@ it('keeps approval fields intact and reports the original plan step and kernel t
   ])
   h.close()
 })
+
+it('surfaces only the active turn retry and clears it on resumed output or completion', async () => {
+  const h = start()
+  try {
+    const id = h.create('/work', 'slow')
+    await h.input(h.thread(id), 'hello')
+    await tick()
+    const { threadId } = h.thread(id)
+    const turnId = h.data.active[id].turn
+    const error = { threadId, turnId, willRetry: true, error: { message: 'transient' } }
+    h.receive('error', { ...error, turnId: 'old' })
+    expect(h.retrying.has(id)).toBe(false)
+    h.receive('error', error)
+    expect(h.retrying.has(id)).toBe(true)
+    expect(h.thread(id).status).toBe('running')
+    expect(h.thread(id).items).toHaveLength(1)
+    h.receive('item/agentMessage/delta', { threadId, turnId, delta: 'partial' })
+    expect(h.retrying.has(id)).toBe(false)
+    expect(h.thread(id).items).toHaveLength(1)
+    h.receive('error', error)
+    done(h, id, 'done')
+    expect(h.retrying.has(id)).toBe(false)
+    expect(h.thread(id).items.map((x) => x.text)).toEqual(['hello', 'done'])
+  } finally {
+    h.close()
+  }
+})

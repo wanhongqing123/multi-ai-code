@@ -64,6 +64,8 @@ export class Studio {
   // Approval choices are local to this process, never restored from a
   // workspace file, IM packet, or model tool argument.
   readonly approvals = new Map<string, ApprovalMode>()
+  // Transient network state belongs to this connection, never SQLite or IM.
+  readonly retrying = new Set<string>()
   readonly box: Mailbox
   private catalogs = new Map<string, Map<string, NativeEntry>>()
   private loaded = new Set<string>()
@@ -482,6 +484,7 @@ export class Studio {
   private finish(t: Thread, status: Status, reason?: string) {
     const job = this.data.active[t.id]
     if (!job) return
+    this.retrying.delete(t.id)
     delete this.data.active[t.id]
     for (const p of t.prompts) this.callbacks.delete(p.id)
     t.prompts = []
@@ -677,6 +680,16 @@ export class Studio {
       reply?.(null, true)
       return
     }
+    // A retry is still the same Codex turn. Do not resubmit the prompt or
+    // surface raw transport errors. Only matching progress clears the hint.
+    if (method === 'error' && p.willRetry === true) {
+      if (!this.retrying.has(t.id)) {
+        this.retrying.add(t.id)
+        this.notify()
+      }
+      return
+    }
+    if (method.startsWith('item/') && this.retrying.delete(t.id)) this.notify()
     if (reply) {
       if (method === 'item/tool/call') {
         void this.tool(t, job, p, reply, requestId)

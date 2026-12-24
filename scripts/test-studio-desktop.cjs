@@ -435,6 +435,10 @@ const test = async () => {
   await Promise.race([partial, page.waitForTimeout(35000)])
   await page.waitForTimeout(250)
   assert.equal(await page.locator('article .prose').count(), 0)
+  // Both turns are still in flight. Only the background row needs a spinner.
+  await page.locator('header .status.running').waitFor()
+  assert.equal(await page.locator('.projects .selected .status').count(), 0)
+  assert.equal(await page.locator('.projects .session:not(.selected) .status.running').count(), 1)
   finishMessage()
   await ok('B')
   assert.deepEqual(await page.locator('article .prose').allTextContents(), ['OK_B'])

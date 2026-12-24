@@ -47,7 +47,8 @@ export class StudioLogin {
     private name: string,
     private update: (login: Login) => void,
     private ready: (identity: Identity) => void,
-    private allowFixture = false
+    private allowFixture = false,
+    private request: (url: string, init: RequestInit) => Promise<Response> = fetch
   ) {
     if (origin) {
       const u = new URL(origin)
@@ -68,8 +69,9 @@ export class StudioLogin {
     this.cancel = undefined
   }
   private async post(method: string, body: unknown) {
-    const res = await fetch(this.origin + '/v1/auth/studio/' + method, {
+    const res = await this.request(this.origin + '/v1/auth/studio/' + method, {
       method: 'POST',
+      credentials: 'omit',
       redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

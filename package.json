@@ -1,6 +1,6 @@
 {
   "name": "maistudio",
-  "version": "3.0.0-alpha.1",
+  "version": "3.0.0-alpha.2",
   "description": "MaiStudio — AI 开发工作室",
   "main": "out/main/main.js",
   "type": "module",

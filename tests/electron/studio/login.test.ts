@@ -39,6 +39,18 @@ describe('MaiStudio application-scoped login', () => {
     const api = new StudioLogin(origin, 'B', 'Studio', update, ready, mock)
     return { api, update, ready, fetch }
   }
+  it('uses the supplied system transport without ambient cookies or redirects', async () => {
+    const raw = vi.fn()
+    vi.stubGlobal('fetch', raw)
+    const post = vi.fn(async () => new Response(null, { status: 410 }))
+    const login = new StudioLogin('https://test.invalid/api', 'B', 'Studio', vi.fn(), vi.fn(), false, post)
+    await login.start()
+    expect(post).toHaveBeenCalledWith(
+      'https://test.invalid/api/v1/auth/studio/request',
+      expect.objectContaining({ method: 'POST', credentials: 'omit', redirect: 'error' })
+    )
+    expect(raw).not.toHaveBeenCalled()
+  })
   const grant = {
     app_id: 'maistudio',
     owner_id: 'whq',

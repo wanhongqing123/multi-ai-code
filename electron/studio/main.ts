@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { incomingFile, type NativeFile } from './phoneFiles'
 import { pickLocal } from './attachments'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, hostname } from 'node:os'
@@ -72,7 +72,10 @@ const auth = new StudioLogin(
     update()
   },
   activate,
-  isolated
+  isolated,
+  // Route QR request, polling and cancellation through the same system
+  // network settings as Electron. Never retry a one-time claim on another path.
+  (url, init) => net.fetch(url, init)
 )
 
 function update() {

@@ -34,7 +34,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # The capsule suite uses node:sqlite in plain Node. The installed addon targets Electron.
+          node-version: '22'
           cache: npm
 
       - name: Install deps

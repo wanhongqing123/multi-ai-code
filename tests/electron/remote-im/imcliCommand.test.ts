@@ -91,6 +91,7 @@ describe('imcli command', () => {
     expect(stdout).toContain('imcli send-file <user> <filePath>')
     expect(stdout).toContain('imcli send-capsule <user>')
     expect(stdout).toContain('ALL conversations')
+    expect(stdout).toContain('entire local IM history')
     expect(stdout).toContain('imcli send-diff <user>')
     expect(stdout).toContain('imcli send-video <user> <videoPath>')
     expect(stdout).toContain('imcli add-contact <user>')
@@ -655,14 +656,19 @@ describe('imcli command', () => {
       storedMessage({ id: 3, direction: 'outgoing', fromUserId: null, toUserId: 'agent-b', content: '回复' }),
       storedMessage({ id: 4, role: 'system', content: 'internal receipt' })
     ]
-    const listMessagesForSummary = vi.fn(() => messages)
+    // The CLI bridge supplies the owner, never a peer filter or a renderer snapshot.
+    const exportCapsule = vi.fn(async (_projectId: string, ownerUserId: string) => {
+      const path = join(rootDir, 'test-capsule.md')
+      await writeFile(path, buildRemoteImMessageSummaryMarkdown(messages, { ownerUserId }))
+      return path
+    })
     const sendPeerFile = vi.fn(async (_project: string, _path: string, peer?: string | null) =>
       ({ ok: true, toUserId: peer ?? undefined }))
     const authorizeCaller = vi.fn(() => ({ ok: true as const }))
     const bridge = await startRemoteImCliServer({
       rootDir, getConfig: async () => config, getStatus: async () => status,
       listMessages: () => { throw new Error('ordinary history must not be used') },
-      listMessagesForSummary, sendPeerFile, authorizeCaller,
+      exportCapsule, sendPeerFile, authorizeCaller,
       sendPeerMessage: async () => { throw new Error('must send a file') }
     })
     try {
@@ -673,7 +679,7 @@ describe('imcli command', () => {
       )
       expect(stdout).toContain('queued time capsule for agent-b')
       expect(authorizeCaller).toHaveBeenCalledWith('project-1', 'capsule-session')
-      expect(listMessagesForSummary).toHaveBeenCalledWith('project-1')
+      expect(exportCapsule).toHaveBeenCalledWith('project-1', config.desktopUserId)
       expect(sendPeerFile).toHaveBeenCalledTimes(1)
       const [project, path, recipient] = sendPeerFile.mock.calls[0]
       expect([project, recipient]).toEqual(['project-1', 'agent-b'])
@@ -691,11 +697,11 @@ describe('imcli command', () => {
 
   it('rejects ambiguous recipients, unauthorized access and empty capsules without sending', async () => {
     const rootDir = await createTempDir()
-    const listMessagesForSummary = vi.fn(() => [storedMessage({ role: 'system' })])
+    const exportCapsule = vi.fn<() => Promise<string>>().mockRejectedValue(new Error('暂无可发送的时光胶囊消息记录'))
     const sendPeerFile = vi.fn(async () => ({ ok: false, error: 'file rejected' }))
     const bridge = await startRemoteImCliServer({
       rootDir, getConfig: async () => config, getStatus: async () => status,
-      listMessages: () => [], listMessagesForSummary, sendPeerFile,
+      listMessages: () => [], exportCapsule, sendPeerFile,
       authorizeCaller: (_, id) => id === 'allowed' ? { ok: true } : { ok: false, error: 'revoked' },
       sendPeerMessage: async () => ({ ok: false })
     })
@@ -714,10 +720,10 @@ describe('imcli command', () => {
       await expect(run('allowed', 'agent-b', '--peer', 'agent-b')).rejects.toThrow('usage:')
       await expect(run('revoked', 'agent-b')).rejects.toThrow('revoked')
       await expect(run('allowed', 'unknown')).rejects.toThrow('已添加的 IM 好友')
-      expect(listMessagesForSummary).not.toHaveBeenCalled()
+      expect(exportCapsule).not.toHaveBeenCalled()
       await expect(run('allowed', 'agent-b')).rejects.toThrow('暂无可发送')
       expect(sendPeerFile).not.toHaveBeenCalled()
-      listMessagesForSummary.mockReturnValue([storedMessage({ content: 'hello' })])
+      exportCapsule.mockResolvedValue(join(rootDir, 'capsule.md'))
       await expect(run('allowed', 'agent-b')).rejects.toThrow('file rejected')
     } finally {
       await bridge.close()

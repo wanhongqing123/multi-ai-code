@@ -3,7 +3,6 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { RemoteImMessage } from '../../electron/preload.js'
 import {
-  buildRemoteImMessageSummaryMarkdown,
   formatSummaryDay,
   formatSummaryTime,
   filterRemoteImSummaryMessages,
@@ -150,7 +149,7 @@ export interface RemoteImSummaryDialogProps {
   ownerUserId?: string | null
   // 主会话运行中才能发送；处理端把汇总落成 .md 文件并交给当前 AICLI 读取。
   canSendToAicli: boolean
-  onSendToAicli?: (markdown: string) => Promise<boolean>
+  onSendToAicli?: () => Promise<boolean>
   onClose: () => void
 }
 
@@ -247,14 +246,8 @@ function RemoteImSummaryDialogContent(props: RemoteImSummaryDialogProps): JSX.El
       observer?.disconnect()
     }
   }, [props.open, summary])
-  // 发送人筛选只控制浏览；时光胶囊交付当前账号最近记录中全部好友的消息。
-  const markdown = useMemo(
-    () =>
-      messages?.some(message => message.role !== 'system')
-        ? buildRemoteImMessageSummaryMarkdown(messages, { ownerUserId: props.ownerUserId })
-        : '',
-    [messages, props.ownerUserId]
-  )
+  // 即使预览全是系统回执，更早的历史也可能有正文。完整导出时由主进程判断是否为空。
+  const canExport = !!messages?.length && !error && !sending && props.canSendToAicli && !!props.onSendToAicli
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
@@ -276,17 +269,17 @@ function RemoteImSummaryDialogContent(props: RemoteImSummaryDialogProps): JSX.El
             <button
               type="button"
               className="remote-im-summary-send"
-              disabled={!markdown || sending || !props.canSendToAicli || !props.onSendToAicli}
+              disabled={!canExport}
               title={
                 props.canSendToAicli
-                  ? '开启时光胶囊：始终把全部好友的消息记录交给当前 AICLI，不受发送人筛选影响'
+                  ? '将当前账号全部本地聊天记录交给当前 AICLI，不受预览条数和发送人筛选影响'
                   : '主会话未运行，先启动 AICLI 会话'
               }
               onClick={() => {
-                if (!props.onSendToAicli || !markdown) return
+                if (!canExport || !props.onSendToAicli) return
                 setSending(true)
                 // 结果反馈交给 toast，按钮文案保持不变；sending 仅用于防连点。
-                void props.onSendToAicli(markdown).finally(() => setSending(false))
+                void props.onSendToAicli().finally(() => setSending(false))
               }}
             >
               ⏳ 时光胶囊

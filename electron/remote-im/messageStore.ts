@@ -22,7 +22,7 @@ export interface RemoteImDatabase {
   prepare(sql: string): PreparedStatement
 }
 
-interface RemoteImMessageRow {
+export interface RemoteImMessageRow {
   id: number
   project_id: string | null
   session_id: string | null
@@ -277,8 +277,7 @@ export function createRemoteImMessageStore(database: RemoteImDatabase) {
     return rows.map(mapRow)
   }
 
-  // 汇总视图和 imcli 时光胶囊按账号取最近的消息（升序）。上限独立于 list() 的 500，
-  // 但仍设 5000 硬顶避免超大历史一次性拖爆 IPC。
+  // 只限制弹窗预览，避免大批消息经过 IPC。时光胶囊使用独立的账号级只读快照。
   function listRecent(_projectId: string, limit = 3000): RemoteImMessage[] {
     const rows = database
       .prepare(
@@ -459,6 +458,9 @@ export function createRemoteImMessageStore(database: RemoteImDatabase) {
     findByRemoteMessageId
   }
 }
+
+// The streaming exporter needs identical attachment and caption decoding.
+export { mapRow as mapRemoteImMessageRow }
 
 function defaultStore() {
   return createRemoteImMessageStore(getDb() as unknown as RemoteImDatabase)

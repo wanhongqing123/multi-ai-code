@@ -19,7 +19,7 @@ export interface RemoteImCliServerDeps {
   getConfig(projectId: string): Promise<RemoteImConfig>
   getStatus(projectId: string): Promise<RemoteImStatus>
   listMessages(projectId: string, limit?: number): RemoteImMessage[]
-  listMessagesForSummary?(projectId: string): RemoteImMessage[]
+  exportCapsule?(projectId: string, ownerUserId: string): Promise<string>
   sendPeerMessage(projectId: string, text: string, toUserId?: string | null): Promise<RemoteImCliSendResult>
   sendPeerImage?(
     projectId: string,
@@ -313,18 +313,17 @@ export async function startRemoteImCliServer(
           const raw = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
           const toUserId = typeof raw.toUserId === 'string' ? raw.toUserId.trim() : ''
           if (!toUserId) throw new Error('toUserId is required')
-          if (!deps.listMessagesForSummary || !deps.sendPeerFile) {
+          if (!deps.exportCapsule || !deps.sendPeerFile) {
             throw new Error('time capsule sending is not available')
           }
           // Avoid persisting a private transcript when the account is already offline.
           const error = getRemoteImSendConnectionError(await deps.getStatus(projectId))
           if (error) throw new Error(error)
           const result = await sendRemoteImTimeCapsule({
-            rootDir: deps.rootDir,
             projectId,
             toUserId,
             config: await deps.getConfig(projectId),
-            listMessagesForSummary: deps.listMessagesForSummary,
+            exportCapsule: deps.exportCapsule,
             sendFile: deps.sendPeerFile
           })
           json(res, result.ok ? 200 : 400, result.ok

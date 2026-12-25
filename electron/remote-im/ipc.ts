@@ -89,7 +89,7 @@ import { createRemoteDiagnosticsService } from './diagnostics.js'
 
 import { readLatestClaudeRemoteImReply } from './claudeTranscript.js'
 import { startRemoteImCliServer } from './imcliServer.js'
-import { saveRemoteImSummaryMarkdown } from './timeCapsule.js'
+import { exportTimeCapsule } from './timeCapsule.js'
 import { addAicliStructuredOutputListener, addAicliToolEventListener } from '../aicli/structuredOutputBridge.js'
 import {
   createRemoteImToolForwardingQueue, encodeRemoteImToolFrames, resolveRemoteImToolRoute,
@@ -2784,6 +2784,19 @@ function ensureSessionListeners(): void {
   })
 }
 
+// Both callers hold the account binding until export finishes. Reject a
+// switch in progress before publishing a path or handing off the attachment.
+async function exportAccountCapsule(projectId: string, ownerUserId: string): Promise<string> {
+  const generation = remoteImAccountSecurityGeneration
+  const checkCurrent = () => {
+    if (!isRemoteImAccountSecurityGenerationCurrent(generation)) throw Error(REMOTE_IM_ACCOUNT_CHANGING_ERROR)
+  }
+  checkCurrent()
+  const path = await exportTimeCapsule(rootDir(), projectId, ownerUserId, getDb().name, checkCurrent)
+  checkCurrent()
+  return path
+}
+
 function ensureRemoteImCliServer(): void {
   if (remoteImCliServerStarted) return
   remoteImCliServerStarted = true
@@ -2792,7 +2805,7 @@ function ensureRemoteImCliServer(): void {
     getConfig: getRemoteImConfig,
     getStatus: getRemoteImStatus,
     listMessages: listRemoteImMessages,
-    listMessagesForSummary: listRemoteImMessagesForSummary,
+    exportCapsule: exportAccountCapsule,
     withAuthorizedCaller: withAuthorizedRemoteImCliCaller,
     sendPeerMessage: (projectId, text, toUserId) =>
       sendRemoteImPeerMessage(projectId, text, toUserId, 'machine'),
@@ -3078,7 +3091,7 @@ export function registerRemoteImIpc(options: RegisterRemoteImIpcOptions = {}): v
       listRemoteImMessages(projectId, limit ?? 100)
   )
 
-  // 汇总视图与 imcli 时光胶囊共用账号级查询，独立于普通列表的 500 上限。
+  // 此查询仅供弹窗预览，时光胶囊由主进程直接读取完整账号快照。
   ipcMain.handle(
     'remote-im:list-messages-for-summary',
     (_event, { projectId, limit }: { projectId: string; limit?: number }) =>
@@ -3181,20 +3194,22 @@ export function registerRemoteImIpc(options: RegisterRemoteImIpcOptions = {}): v
     }
   )
 
-  // 消息汇总落盘为 .md 文件（发送给 AICLI 时把文件路径交给它读取）。
+  // AICLI receives a local path, never a transcript supplied by the renderer.
   ipcMain.handle(
-    'remote-im:save-summary-markdown',
-    async (_event, { projectId, markdown }: { projectId: string; markdown: string }) => {
-      try {
-        const filePath = await saveRemoteImSummaryMarkdown(rootDir(), projectId, markdown)
-        return { ok: true as const, path: filePath }
-      } catch (cause) {
-        return {
-          ok: false as const,
-          error: cause instanceof Error ? cause.message : '保存消息汇总文件失败'
+    'remote-im:export-time-capsule',
+    (_event, { projectId }: { projectId: string }) =>
+      withRemoteImAccountBoundOperation(async () => {
+        try {
+          const config = await getRemoteImConfig(projectId)
+          const path = await exportAccountCapsule(projectId, config.desktopUserId)
+          return { ok: true as const, path }
+        } catch (cause) {
+          return {
+            ok: false as const,
+            error: cause instanceof Error ? cause.message : '生成时光胶囊失败'
+          }
         }
-      }
-    }
+      })
   )
 
   ipcMain.handle(

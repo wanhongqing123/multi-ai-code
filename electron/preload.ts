@@ -448,7 +448,7 @@ const api = {
       ipcRenderer.invoke('remote-im:retry-file', { projectId, messageId }) as Promise<
         { ok: true } | { ok: false; error: string }
       >,
-    // 与 imcli 共用消息库的账号级汇总上限（默认 3000 条，最多 5000 条）。
+    // 仅限界面的账号级预览（默认 3000 条，最多 5000 条）。
     listMessagesForSummary: (projectId: string, limit?: number) =>
       ipcRenderer.invoke('remote-im:list-messages-for-summary', { projectId, limit }) as Promise<
         RemoteImMessage[]
@@ -457,9 +457,9 @@ const api = {
       ipcRenderer.invoke('remote-im:read-image-preview', input) as Promise<
         ReadRemoteImImagePreviewResult
       >,
-    // 消息汇总落盘为 .md 文件，返回绝对路径（供发送给 AICLI 读取）。
-    saveSummaryMarkdown: (projectId: string, markdown: string) =>
-      ipcRenderer.invoke('remote-im:save-summary-markdown', { projectId, markdown }) as Promise<
+    // 在主进程导出当前账号的全部本地历史，只跨 IPC 传递文件路径。
+    exportTimeCapsule: (projectId: string) =>
+      ipcRenderer.invoke('remote-im:export-time-capsule', { projectId }) as Promise<
         { ok: true; path: string } | { ok: false; error: string }
       >,
     listPeerMessagesBefore: (

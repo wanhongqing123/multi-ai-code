@@ -28,7 +28,9 @@ export function formatSummaryClock(timestamp: number): string {
 }
 
 // 会话对端：入站看发送者、出站看接收者；internal/system 归到有名字的一方，否则「系统」。
-function peerOf(message: RemoteImMessage): string {
+export function summaryPeer(
+  message: Pick<RemoteImMessage, 'direction' | 'fromUserId' | 'toUserId'>
+): string {
   if (message.direction === 'incoming') return message.fromUserId?.trim() || '未知会话'
   if (message.direction === 'outgoing') return message.toUserId?.trim() || '未知会话'
   return message.fromUserId?.trim() || message.toUserId?.trim() || '系统'
@@ -152,7 +154,7 @@ export function summarizeRemoteImMessages(messages: RemoteImMessage[]): RemoteIm
   const sorted = [...meaningful].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id)
   const groups = new Map<string, RemoteImMessage[]>()
   for (const message of sorted) {
-    const peer = peerOf(message)
+    const peer = summaryPeer(message)
     const bucket = groups.get(peer)
     if (bucket) bucket.push(message)
     else groups.set(peer, [message])
@@ -169,59 +171,48 @@ export function summarizeRemoteImMessages(messages: RemoteImMessage[]): RemoteIm
   }
 }
 
+// Both the in-memory formatter and the SQLite export use the same Markdown
+// fragments. Each fragment owns its final newline, including across batches.
+export function summaryHeader(summary: Omit<RemoteImMessageSummaryData, 'groups'>): string {
+  return '# 消息记录汇总\n\n' +
+    `> 📊 **共 ${summary.total} 条消息 · ${summary.sessionCount} 个会话** · 时间范围：` +
+    `${formatSummaryTime(summary.firstAt)} ~ ${formatSummaryTime(summary.lastAt)}\n`
+}
+
+export function summaryGroupHeader(peer: string, count: number): string {
+  return `\n---\n\n## 💬 ${peer} · ${count} 条\n`
+}
+
+export function summaryEntry(
+  message: RemoteImMessage, lastDay: string, ownerUserId?: string | null
+): string {
+  const day = formatSummaryDay(message.createdAt)
+  const failed = message.status === 'failed' ? ' ⚠️ 发送失败' : ''
+  const sender = summarySenderLabel(message, ownerUserId)
+  const lines = [
+    day !== lastDay ? `### 📅 ${day}` : null,
+    `**${sender}** · \`${formatSummaryTime(message.createdAt)}\`${failed}`,
+    attachmentLine(message),
+    imageMarkdownLine(message),
+    summaryMessageContent(message)
+  ]
+  return '\n' + lines.filter(Boolean).join('\n\n') + '\n'
+}
+
 export function buildRemoteImMessageSummaryMarkdown(
   messages: RemoteImMessage[],
   options: RemoteImMessageSummaryOptions = {}
 ): string {
   const summary = summarizeRemoteImMessages(messages)
-  if (!summary) {
-    return '# 消息记录汇总\n\n_暂无消息记录。_\n'
-  }
-
-  const lines: string[] = []
-  lines.push('# 消息记录汇总')
-  lines.push('')
-  lines.push(
-    `> 📊 **共 ${summary.total} 条消息 · ${summary.sessionCount} 个会话** · 时间范围：${formatSummaryTime(summary
-      .firstAt)} ~ ${formatSummaryTime(summary.lastAt)}`
-  )
-
-  for (const { peer, messages: peerMessages } of summary.groups) {
-    lines.push('')
-    lines.push('---')
-    lines.push('')
-    lines.push(`## 💬 ${peer} · ${peerMessages.length} 条`)
+  if (!summary) return '# 消息记录汇总\n\n_暂无消息记录。_\n'
+  const blocks = [summaryHeader(summary)]
+  for (const { peer, messages: rows } of summary.groups) {
+    blocks.push(summaryGroupHeader(peer, rows.length))
     let lastDay = ''
-    for (const message of peerMessages) {
-      // 同一会话内按天插入日期分隔；消息头带完整「日期 时:分」，
-      // 便于摘录单条时不依赖上方分隔行也能确定时间。
-      const day = formatSummaryDay(message.createdAt)
-      if (day !== lastDay) {
-        lastDay = day
-        lines.push('')
-        lines.push(`### 📅 ${day}`)
-      }
-      const failed = message.status === 'failed' ? ' ⚠️ 发送失败' : ''
-      lines.push('')
-      lines.push(`**${summarySenderLabel(message,
-        options.ownerUserId)}** · \`${formatSummaryTime(message.createdAt)}\`${failed}`)
-      const attachment = attachmentLine(message)
-      if (attachment) {
-        lines.push('')
-        lines.push(attachment)
-      }
-      const image = imageMarkdownLine(message)
-      if (image) {
-        lines.push('')
-        lines.push(image)
-      }
-      const content = summaryMessageContent(message)
-      if (content) {
-        lines.push('')
-        lines.push(content)
-      }
+    for (const row of rows) {
+      blocks.push(summaryEntry(row, lastDay, options.ownerUserId))
+      lastDay = formatSummaryDay(row.createdAt)
     }
   }
-  lines.push('')
-  return lines.join('\n')
+  return blocks.join('')
 }

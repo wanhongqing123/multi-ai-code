@@ -99,7 +99,7 @@ Command details:
 
   imcli send-capsule <user>
     Send the Time Capsule (时光胶囊) as one Markdown file to a configured friend.
-    Includes ALL conversations in the current account's latest 3,000 local IM records,
+    Includes ALL conversations in the current account's entire local IM history,
     excluding system receipts. The recipient and --project do not filter the history.
     Use only when asked to share this full summary. Attachments are referenced, not uploaded.
     "queued" means the desktop accepted the file for sending.

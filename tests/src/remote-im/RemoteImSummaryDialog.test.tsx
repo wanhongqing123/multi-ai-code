@@ -49,7 +49,7 @@ describe('RemoteImSummaryDialog controls', () => {
     />)
     expect(markup).toContain('aria-label="发送人"')
     expect(markup).toContain('全部发送人')
-    expect(markup).toContain('始终把全部好友的消息记录交给当前 AICLI，不受发送人筛选影响')
+    expect(markup).toContain('将当前账号全部本地聊天记录交给当前 AICLI，不受预览条数和发送人筛选影响')
     expect(markup).not.toContain('remote-im-summary-stats')
     expect(markup).not.toContain('remote-im-summary-stat-range')
   })

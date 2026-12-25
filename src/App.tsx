@@ -792,16 +792,15 @@ function AppShell() {
     [currentProjectId, remoteImMessages]
   )
 
-  // 消息汇总 → AICLI：先把 Markdown 落成 .md 文件，再把文件路径发给当前主会话读取
-  //（汇总可能有几千条消息，发路径而不是全文，避免撑爆终端输入）。
+  // 主进程分批导出全部本地历史。向当前 AICLI 只发送文件路径，避免把正文塞进终端。
   const handleSendRemoteImSummaryToAicli = useCallback(
-    async (markdown: string): Promise<boolean> => {
+    async (): Promise<boolean> => {
       if (!currentProjectId) return false
       if (!sessionId || sessionStatus !== 'running') {
         showToast('主会话未运行，无法发送给 AICLI，请先启动主会话', { level: 'warn' })
         return false
       }
-      const saved = await window.api.remoteIm.saveSummaryMarkdown(currentProjectId, markdown)
+      const saved = await window.api.remoteIm.exportTimeCapsule(currentProjectId)
       if (!saved.ok) {
         showToast(saved.error ?? '保存消息汇总文件失败', { level: 'error' })
         return false
@@ -1067,7 +1066,7 @@ function AppShell() {
             data-tone="blue"
             onClick={() => setShowRemoteImSummary(true)}
             disabled={!currentProjectId}
-            title="消息汇总：查看当前账号最近 3,000 条 IM 记录中的所有会话"
+            title="预览最近 3,000 条 IM 记录。时光胶囊导出全部本地历史"
             aria-label="消息汇总"
           >
             🗒

@@ -8,6 +8,18 @@
 
 ![远程 IM 客户端：多台机器作为联系人，AICLI 回传控制命令结果](docs/readme/qt-im-remote.png)
 
+## IM 语音输入
+
+授权好友在 MaiChat 发送语音时，Multi-AI Code 会将录音投递到该项目收到消息时的 Codex 会话。
+模型须声明支持音频输入。旧版内核、其他终端或不支持语音的模型会收到明确提示。
+支持 M4A、WAV、MP3、WebM、Ogg 和 Android 单声道或立体声 AAC-LC 录音。单条上限 20 MiB、20 分钟。
+Android ADTS 只更换容器，保留原有 AAC 帧。录音缓存在本机账号目录的 `remote-im/voice` 下，
+并随任务发给所选模型。下载链接不会进入模型提示词。
+
+构建时运行 `npm run build:aicli` 生成与桌面端配套的内核。
+构建脚本读取固定子模块提交，在临时副本应用 `scripts/patches/codex-im-voice.patch`。
+内核清单记录原始提交、应用补丁后的源码树和补丁 SHA-256。子模块检出保持只读。
+
 ## IM 控制命令
 
 MaiChat iOS、Android 或桌面客户端，以及通过 `imcli` 的 AICLI，均可给目标机器发消息。MaiChat 客户端、MaiAgent 与配套服务的源码位于独立的 [MaiChat 仓库](https://github.com/wanhongqing123/MaiChat)；双方沿用远程 IM 互操作协议。除直接发任务文本外：

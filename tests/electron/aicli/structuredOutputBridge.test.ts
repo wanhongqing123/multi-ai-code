@@ -794,3 +794,22 @@ describe('AICLI structured output bridge', () => {
     expect(receivedLines.join('')).not.toContain('"text":"/interrupt"')
   })
 })
+
+// Older kernels silently ignore attachments they do not recognize. An IM
+// recording must not be submitted as a text-only task on such a connection.
+it('requires native audio support on the current Codex socket', async () => {
+  const bridge = await createAicliStructuredOutputBridge('voice', 'codex')
+  const {port,token} = parseTcpEndpoint(bridge.endpoint)
+  const socket = net.createConnection({host:'127.0.0.1',port})
+  let wire=''
+  socket.on('data', chunk => {wire+=chunk})
+  try {
+    socket.write(JSON.stringify({token,kind:'control_ready'})+'\n')
+    expect(await bridge.waitUntilReady(2000)).toBe(true)
+    await expect(bridge.requestControlCommand({
+      command:'submit_user_message',text:'voice',displayText:'voice',inputOrigin:'remote-im',
+      attachments:[{type:'audio',localPath:'/tmp/recording.m4a',mimeType:'audio/mp4'}]
+    })).resolves.toMatchObject({ok:false,error:expect.stringContaining('原声')})
+    expect(wire).toBe('')
+  } finally {socket.destroy(); await bridge.close()}
+})

@@ -1,0 +1,178 @@
+diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+index 1d2c3832af..f5f4b1c81f 100644
+--- a/codex-rs/tui/src/app/event_dispatch.rs
++++ b/codex-rs/tui/src/app/event_dispatch.rs
+@@ -870,12 +870,16 @@ impl App {
+                 text,
+                 display_text,
+                 local_image_paths,
++                local_audio_path,
+                 remote_im_input,
+                 preserve_remote_im_route,
+                 reply_id,
+                 task_id,
+             } => {
+-                let declined_approvals = if remote_im_input {
++                // Reject unsupported voice before changing pending approval state.
++                let declined_approvals = if local_audio_path.is_some() && !self.chat_widget.can_receive_im_audio() {
++                    Err("当前 Codex 模型不支持语音，请切换到支持音频的模型后重发".to_string())
++                } else if remote_im_input {
+                     self.decline_pending_exec_approvals_before_remote_im_input(app_server)
+                         .await
+                         .map_err(|err| format!("failed to release pending approval: {err:#}"))
+@@ -890,10 +894,11 @@ impl App {
+                         Some(&message),
+                     ),
+                     Ok(declined_approvals) => {
+-                        match self.chat_widget.submit_user_message_from_remote_im(
++                        match self.chat_widget.submit_im_message_with_media(
+                             text,
+                             display_text,
+                             local_image_paths,
++                            local_audio_path,
+                             remote_im_input,
+                             preserve_remote_im_route,
+                             reply_id,
+diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
+index 2ba68a5c8b..de6711d6e9 100644
+--- a/codex-rs/tui/src/app_event.rs
++++ b/codex-rs/tui/src/app_event.rs
+@@ -935,6 +935,7 @@ pub(crate) enum AppEvent {
+         text: String,
+         display_text: String,
+         local_image_paths: Vec<std::path::PathBuf>,
++        local_audio_path: Option<std::path::PathBuf>,
+         remote_im_input: bool,
+         preserve_remote_im_route: bool,
+         reply_id: Option<String>,
+diff --git a/codex-rs/tui/src/chatwidget/input_submission.rs b/codex-rs/tui/src/chatwidget/input_submission.rs
+index afc87784a4..90e6b4c9f3 100644
+--- a/codex-rs/tui/src/chatwidget/input_submission.rs
++++ b/codex-rs/tui/src/chatwidget/input_submission.rs
+@@ -183,12 +183,47 @@ impl ChatWidget {
+         command
+     }
+
++    // New terminals may receive IM before thread/start completes. Model
++    // capability comes from the catalog, not the presence of a thread ID.
++    pub(crate) fn can_receive_im_audio(&self) -> bool {
++        self.model_catalog.models().iter().any(|preset| {
++            preset.model == self.current_model()
++                && preset
++                    .input_modalities
++                    .contains(&codex_protocol::openai_models::InputModality::Audio)
++        })
++    }
++
++    #[cfg(test)]
+     pub(crate) fn submit_user_message_from_remote_im(
+         &mut self,
+         text: String,
+         display_text: String,
+         local_image_paths: Vec<PathBuf>,
+         remote_im_input: bool,
++        preserve_remote_im_route: bool,
++        reply_id: Option<String>,
++        task_id: Option<String>,
++    ) -> Result<(), String> {
++        self.submit_im_message_with_media(
++            text,
++            display_text,
++            local_image_paths,
++            None,
++            remote_im_input,
++            preserve_remote_im_route,
++            reply_id,
++            task_id,
++        )
++    }
++
++    pub(crate) fn submit_im_message_with_media(
++        &mut self,
++        text: String,
++        display_text: String,
++        local_image_paths: Vec<PathBuf>,
++        local_audio_path: Option<PathBuf>,
++        remote_im_input: bool,
+         _preserve_remote_im_route: bool,
+         reply_id: Option<String>,
+         task_id: Option<String>,
+@@ -212,11 +247,15 @@ impl ChatWidget {
+             user_message.clone(),
+             &UserMessageHistoryRecord::UserMessageText,
+         );
+-        let (accepted, submission) = self.submit_user_message_with_history_and_shell_escape_policy(
++        // Use the existing prepared-input queue so steering and the first
++        // turn carry the same typed input and retain normal IM correlation.
++        let audio = local_audio_path.map(|path| vec![UserInput::LocalAudio { path }]);
++        let (accepted, submission) = self.submit_user_message_with_prepared_images(
+             user_message,
+             history_record,
+             ShellEscapePolicy::Disallow,
+             UserMessageSource::Prompt,
++            audio,
+         );
+         if accepted {
+             self.set_remote_im_input_origin(remote_im_input);
+@@ -470,6 +509,14 @@ impl ChatWidget {
+                 .queued_user_messages
+                 .push_front(QueuedUserMessage {
+                     source,
++                    // Plain queue entries rebuild only text and images. Literal
++                    // entries retain the prepared recording through thread startup.
++                    action: if prepared_images.is_some() {
++                        QueuedInputAction::Literal
++                    } else {
++                        QueuedInputAction::Plain
++                    },
++                    prepared_images,
+                     ..QueuedUserMessage::from(user_message)
+                 });
+             self.input_queue
+diff --git a/codex-rs/tui/src/multi_ai_code_im_bridge.rs b/codex-rs/tui/src/multi_ai_code_im_bridge.rs
+index 779f547619..1341a86f9a 100644
+--- a/codex-rs/tui/src/multi_ai_code_im_bridge.rs
++++ b/codex-rs/tui/src/multi_ai_code_im_bridge.rs
+@@ -142,6 +142,7 @@ pub(crate) fn start_control_listener(app_event_tx: AppEventSender) {
+             let ready = json!({
+                 "token": config.token,
+                 "kind": "control_ready",
++                "audioInput": true,
+             });
+             if stream.write_all(format!("{ready}\n").as_bytes()).is_err() {
+                 continue;
+@@ -210,7 +211,26 @@ fn control_payload_to_app_event(payload: ControlPayload, token: &str) -> Option<
+             let task_id = (!preserve_remote_im_route)
+                 .then_some(payload.task_id)
+                 .flatten();
++            // The host has downloaded and validated a single recording. Never
++            // interpret markup in the IM text as an instruction to open a path.
++            let local_audio_path = match payload.attachments.as_slice() {
++                [clip] if clip.attachment_type == "audio" => {
++                    let path = PathBuf::from(&clip.local_path);
++                    if !path.is_absolute() || !clip.mime_type.starts_with("audio/") {
++                        send_control_result(
++                            payload.request_id.as_deref()?,
++                            false,
++                            "",
++                            Some("Invalid IM audio"),
++                        );
++                        return None;
++                    }
++                    Some(path)
++                }
++                _ => None,
++            };
+             Some(AppEvent::MultiAiCodeImSubmitUserMessage {
++                local_audio_path,
+                 request_id: payload.request_id?,
+                 text: payload.text.unwrap_or_default(),
+                 display_text: payload.display_text.unwrap_or_default(),
+@@ -1481,6 +1501,7 @@ mod tests {
+                 text,
+                 display_text,
+                 local_image_paths,
++                local_audio_path: None,
+                 remote_im_input,
+                 preserve_remote_im_route,
+                 reply_id,

@@ -99,6 +99,7 @@ export interface RemoteImRouterDeps {
     toUserId: string,
     localPath: string
   ) => Promise<{ ok: boolean; error?: string }>
+  prepareAudio?: (message: RemoteImIncomingAudioMessage) => Promise<AicliUserMessageAttachment>
   transcribeAudio?: (
     message: RemoteImIncomingAudioMessage
   ) => Promise<{ ok: true; text: string } | { ok: false; error: string }>
@@ -595,6 +596,7 @@ export function createRemoteImRouter(deps: RemoteImRouterDeps) {
     origin: RemoteImMessageOrigin
     quote?: RemoteImMessageQuote
     recordRole?: RemoteImMessage['role']
+    audio?: RemoteImIncomingAudioMessage
   }): Promise<RemoteImRouteResult> {
     const routePermission = canRouteRemoteImTaskFrom(
       deps.getConfig(input.message.projectId),
@@ -675,9 +677,24 @@ export function createRemoteImRouter(deps: RemoteImRouterDeps) {
     // accepting the prompt; the bound session makes that retransmission a
     // no-op instead of a second model input.
     deps.store.updateStatus(incoming.id, { sessionId: session.sessionId, error: null })
+    let attachments: AicliUserMessageAttachment[] | undefined
+    if (input.audio) {
+      // Reserve the same row and session before download. A duplicate or a
+      // foreground tab change must not dispatch a second task.
+      try {
+        if (!deps.prepareAudio || !usesSourceLevelRouting(session))
+          throw Error('当前会话不支持语音，请切换到支持音频的 Codex 模型')
+        attachments = [await deps.prepareAudio(input.audio)]
+      } catch (e) {
+        const error = e instanceof Error ? e.message : '无法读取语音'
+        deps.store.updateStatus(incoming.id, { status: 'failed', error })
+        await sendIncomingFailureIfHuman(deps, input.origin, input.message.projectId, input.fromUserId, error)
+        return { ok: false, error }
+      }
+    }
     const sendResult = outputRoute
-      ? await sendUserWithOutputRoute(outputRoute, buildPrompt, displayText)
-      : await sendMachineInput(session.sessionId, buildPrompt(), displayText)
+      ? await sendUserWithOutputRoute(outputRoute, buildPrompt, displayText, attachments)
+      : await sendMachineInput(session.sessionId, buildPrompt(), displayText, attachments)
     if (!sendResult.ok) {
       const error = sendResult.error ?? 'failed to send message to AICLI'
       deps.store.updateStatus(incoming.id, { status: 'failed', error })
@@ -937,6 +954,17 @@ export function createRemoteImRouter(deps: RemoteImRouterDeps) {
       return { ok: false, error: `sender ${fromUserId} is not allowed` }
     }
 
+    if (deps.prepareAudio) {
+      // Do not put signed media URLs, bytes or synthetic transcripts in
+      // history. Keep normal IM reply and origin semantics for this turn.
+      return routeTaskTextToAicli({
+        message: { ...message, text: placeholder },
+        fromUserId,
+        text: placeholder,
+        recordText: placeholder,
+        now, origin, recordRole, audio: message
+      })
+    }
     if (!deps.transcribeAudio) {
       const error = '桌面端已不再内置语音转文字，请改用文字，或在手机上用语音输入后发送'
       deps.store.create(createIncomingAudioRecord(message, placeholder, 'failed', error, now, recordRole))

@@ -1,3 +1,4 @@
+import { cacheRemoteImAudio } from './audioCache.js'
 import { app, BrowserWindow, ipcMain, net } from 'electron'
 import { createHash, randomUUID } from 'crypto'
 import { promises as fs } from 'fs'
@@ -3595,6 +3596,19 @@ export function registerRemoteImIpc(options: RegisterRemoteImIpcOptions = {}): v
         getConfig: () => config,
         resolveSession: () => session,
         ...createOutputRoutingDeps(config, securityGeneration),
+        prepareAudio: async (incoming) => {
+          const recording = await cacheRemoteImAudio(rootDir(), incoming, (url, init) => net.fetch(url, init))
+          // A download may outlive the account, friend or original session.
+          const current = await getRemoteImConfig(incoming.projectId)
+          if (!isRemoteImAccountSecurityGenerationCurrent(securityGeneration) ||
+              !isCurrentRemoteImRuntime(incoming.projectId, runtimeIdentity) ||
+              !current.friendUserIds.includes(incoming.fromUserId.trim()) ||
+              !session || getSessionRuntimeInfo(session.sessionId)?.command !== 'codex') {
+            await fs.rm(recording.localPath, { force: true }).catch(() => {})
+            throw Error('语音接收时账号或会话已变更')
+          }
+          return recording
+        },
         sendUser: sendUserMessageToSession,
         sendImText,
         store: {

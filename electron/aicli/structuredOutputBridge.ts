@@ -9,7 +9,7 @@ export type AicliUserMessageInputOrigin = 'remote-im' | 'remote-im-machine' | 'l
 export type AicliApprovalDecision = 'accept' | 'accept-persistent' | 'cancel'
 
 export interface AicliUserMessageAttachment {
-  type: 'image'
+  type: 'image' | 'audio'
   localPath: string
   mimeType: string
   fileName?: string
@@ -201,6 +201,9 @@ export async function createAicliStructuredOutputBridge(
     toolType: AicliToolEvent['toolType']
     completed: boolean
   }>()
+  // Old control listeners accept text and silently discard non-image
+  // attachments. Require explicit support on the current socket generation.
+  let audioInput = false
   let ready = false
   const readyWaiters = new Set<(ready: boolean) => void>()
   const pendingControlRequests = new Map<
@@ -215,7 +218,10 @@ export async function createAicliStructuredOutputBridge(
     let buffer = ''
     const forgetControlSocket = () => {
       controlSockets.delete(socket)
-      if (controlSockets.size === 0) ready = false
+      if (controlSockets.size === 0) {
+        ready = false
+        audioInput = false
+      }
     }
     socket.on('close', forgetControlSocket)
     socket.on('error', forgetControlSocket)
@@ -246,6 +252,7 @@ export async function createAicliStructuredOutputBridge(
             previous.destroy()
           }
           controlSockets.add(socket)
+          audioInput = parsed.audioInput === true
           ready = true
           for (const resolve of readyWaiters) resolve(true)
           readyWaiters.clear()
@@ -424,6 +431,11 @@ export async function createAicliStructuredOutputBridge(
       })
     },
     requestControlCommand: (input, timeoutMs = 5000) => {
+      if (input.command === 'submit_user_message' && input.attachments?.some(a => a.type === 'audio')) {
+        if (!audioInput || input.attachments.length !== 1) {
+          return Promise.resolve({ ok: false, error: '当前 Codex 内核未启用原声输入，请更新并重启会话' })
+        }
+      }
       try { observeControl?.(input.command) } catch { /* diagnostics must not affect control */ }
       const requestId = randomUUID()
       return new Promise<AicliControlCommandResult>((resolve) => {

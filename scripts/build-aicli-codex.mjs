@@ -1,10 +1,10 @@
 import { existsSync, statSync } from 'fs'
-import { join } from 'path'
+import { join, resolve } from 'path'
+import { buildWithVoiceBridge } from './prepare-codex-voice.mjs'
 import {
   binaryName,
   capture,
   copyExecutable,
-  gitCommit,
   platformArch,
   repoRoot,
   requireCommand,
@@ -18,7 +18,8 @@ import {
   writeManifestEntry
 } from './aicli-build-utils.mjs'
 
-const codexRoot = join(repoRoot, 'third_party', 'aicli', 'codex')
+// A linked worktree may share an existing read-only submodule of the same revision.
+const codexRoot = resolve(process.env.MULTI_AI_CODE_CODEX_SOURCE || join(repoRoot, 'third_party/aicli/codex'))
 const codexRsRoot = join(codexRoot, 'codex-rs')
 const platform = platformArch()
 const outputDir = join(repoRoot, 'bin', 'aicli', 'codex', platform)
@@ -76,7 +77,7 @@ const outputBinary = requiredBinaries.find((entry) => entry.name === 'codex').ou
 // 打进安装包体积和速度都不可接受。日常改代码迭代可用 CODEX_BUILD_PROFILE=dev
 // 走增量 debug 构建（秒级），发布打包前再跑一次默认 release。
 const profile = process.env.CODEX_BUILD_PROFILE === 'dev' ? 'dev' : 'release'
-const targetDir = join(codexRsRoot, 'target', profile === 'dev' ? 'debug' : 'release')
+const targetDir = join(repoRoot, '.cache/codex-voice/target', profile === 'dev' ? 'debug' : 'release')
 for (const entry of requiredBinaries) {
   entry.builtPath = join(targetDir, entry.fileName)
 }
@@ -104,7 +105,7 @@ const v8EnvJson = capture(
     join(repoRoot, 'scripts', 'resolve-codex-v8-env.py'),
     rustTargetForPlatform()
   ],
-  { cwd: repoRoot }
+  { cwd: repoRoot, env: { CODEX_REPO_ROOT: codexRoot } }
 )
 const v8Env = JSON.parse(v8EnvJson)
 
@@ -113,7 +114,9 @@ const v8Env = JSON.parse(v8EnvJson)
 const cargoBinaries = requiredBinaries.flatMap((entry) => ['--bin', entry.name])
 const cargoArgs =
   profile === 'dev' ? ['build', '--locked', ...cargoBinaries] : ['build', '--release', '--locked', ...cargoBinaries]
-run('cargo', cargoArgs, { cwd: codexRsRoot, env: v8Env })
+const source = buildWithVoiceBridge(codexRoot, (cwd, target) => {
+  run('cargo', cargoArgs, { cwd, env: { ...v8Env, CARGO_TARGET_DIR: target } })
+})
 // 先在构建目录验证原始产物并读取版本，再复制/strip。企业终端安全软件可能对
 // 新复制的可执行文件做延迟扫描，不能让这种本机策略把 manifest 静默写成 null。
 const builtVersion = requireVersion(builtBinary)
@@ -151,7 +154,7 @@ for (const entry of requiredBinaries) {
 writeManifestEntry({
   tool: 'codex',
   platformArch: platform,
-  sourceCommit: gitCommit(codexRoot),
+  ...source,
   version: builtVersion,
   binaryPath: outputBinary,
   helperPaths: Object.fromEntries(

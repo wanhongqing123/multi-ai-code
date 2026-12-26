@@ -17,7 +17,8 @@ import urllib.request
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CODEX_ROOT = REPO_ROOT / "third_party" / "aicli" / "codex"
+# The build may read the pinned checkout of a sibling worktree.
+CODEX_ROOT = Path(os.environ.get("CODEX_REPO_ROOT", REPO_ROOT / "third_party/aicli/codex"))
 CODEX_SCRIPTS = CODEX_ROOT / "scripts"
 sys.path.insert(0, str(CODEX_SCRIPTS))
 

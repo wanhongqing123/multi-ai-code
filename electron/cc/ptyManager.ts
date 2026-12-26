@@ -570,6 +570,11 @@ export async function sendUserMessageToSession(
         emitSessionLocalInput(sessionId, 'submit-attempt')
       }
       const sourceSubmitted = current.command === 'codex'
+      // The terminal text fallback cannot convey a recording.
+      if (!sourceSubmitted && options.attachments?.some(a => a.type === 'audio')) {
+        sourceResult = { ok: false, error: '当前会话不支持语音输入' }
+        return
+      }
       if (sourceSubmitted) {
         if (!current.structuredOutputBridge) {
           sourceResult = { ok: false, error: 'AICLI source bridge is not available' }

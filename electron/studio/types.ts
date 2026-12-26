@@ -113,7 +113,20 @@ export type Thread = {
   schedules?: Schedule[]
 }
 export type Contact = { device: string; id: string; name: string }
+// Only allowlisted categories and HTTP status codes cross the login boundary.
+export type LoginFailure =
+  | 'network'
+  | 'timeout'
+  | 'authorization'
+  | 'rate'
+  | 'upgrade'
+  | 'serviceVersion'
+  | 'im'
+  | 'service'
+  | 'invalid'
 export type Login = {
+  reason?: LoginFailure
+  httpStatus?: number
   localAllowed?: boolean
   status: 'offline' | 'pending' | 'scanned' | 'expired' | 'denied' | 'failed'
   png?: string

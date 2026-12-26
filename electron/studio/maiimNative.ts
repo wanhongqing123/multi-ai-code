@@ -1,0 +1,121 @@
+// Only the main process loads the in-tree Node-API bridge. SDK handles never
+// cross IPC. The platform retains the grant token and all attachment bytes.
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import type { MaiGrant } from './auth'
+import type { Json } from './codex'
+import { mediaStore } from './maiimFiles'
+import { DeliveryRejected, type Address } from './protocol'
+
+interface Binding {
+  create(config: string): object
+  call(handle: object, action: string): string
+  close(handle: object): void
+}
+// The epoch is the destination grant supplied by the authenticated roster.
+// The native core resolves this address and creates the v1 input frame.
+export type SessionRoute = { to: Address & { epoch: string }; source_session: string }
+export type Request = (url: string, init: RequestInit) => Promise<Response>
+const requireNode = createRequire(import.meta.url)
+function binding(): Binding {
+  // Never load native code from the working directory of a packaged app.
+  const app = process.type === 'browser' ? requireNode('electron').app : undefined
+  const location = app?.isPackaged
+    ? join(process.resourcesPath, 'maiim')
+    : join(
+        app?.getAppPath() ?? process.cwd(),
+        '.cache/maistudio/maiim-sdk',
+        process.platform + '-' + process.arch
+      )
+  return requireNode(join(location, 'maiim.node'))
+}
+
+// Execute only the platform requests issued by this instance. A ticket is
+// completed exactly once even on a failed transfer. The SDK drives all
+// multi-step operations (including signed uploads and downloads).
+export function openMaiIM(
+  origin: string,
+  device: string,
+  im: MaiGrant,
+  request: Request,
+  expire: () => void
+) {
+  const sdk = binding()
+  const url = new URL(origin)
+  const loopback_port = url.protocol === 'http:' ? Number(url.port) : undefined
+  const { self, human, peers, expires, grant_id, grants } = im
+  const handle = sdk.create(
+    JSON.stringify({ device, self, human, peers, expires, loopback_port, grant_id, grants })
+  )
+  const controller = new AbortController()
+  const signal = controller.signal
+  const media = mediaStore(origin, signal, request)
+  function call(op: Json): Json {
+    if (signal.aborted) throw Error('MaiIM 已关闭')
+    const reply = JSON.parse(sdk.call(handle, JSON.stringify(op)))
+    // A roster for a different grant is rejected by the shared SDK. Stop
+    // the old instance just as for an HTTP 401, without reusing its tickets.
+    if (!reply.ok && reply.error === 'expired') expire()
+    if (!reply.ok && reply.error === 'refresh_roster') throw new DeliveryRejected('目标授权已变更')
+    if (!reply.ok) throw Error('MaiIM 操作失败')
+    return reply
+  }
+  async function run(op: Json, bytes?: Buffer) {
+    let step = call(op)
+    let received: Buffer | undefined
+    while (step.request) {
+      const { method, path, url, headers, body } = step.request
+      let status = 0,
+        size: number | undefined,
+        response: Json | undefined
+      try {
+        if (method === 'POST' && /^(roster|poll|ack|defer|send|upload|download)$/.test(path)) {
+          const res = await request(origin + '/v1/auth/studio/maiim/' + path, {
+            method,
+            credentials: 'omit',
+            redirect: 'error',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + im.token },
+            body: JSON.stringify(body ?? {}),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
+          })
+          status = res.status
+          if (res.ok) response = await res.json()
+        } else if (method === 'PUT' && bytes) {
+          await media.put({ upload_url: url, upload_headers: headers }, bytes)
+          size = bytes.length
+          status = 200
+        } else if (method === 'GET' && op.op === 'download') {
+          received = await media.get(url, op.message.attachment)
+          size = received.length
+          status = 200
+        }
+      } catch {
+        // Do not propagate URLs, header contents or lower-level diagnostics.
+        status = 0
+      }
+      try {
+        step = call({ op: 'complete', ticket: step.ticket, status, body: response, size })
+      } catch (error) {
+        if (method === 'POST' && status === 401) expire()
+        if (path === 'send' && [400, 403, 404, 409, 410, 413, 422].includes(status))
+          throw new DeliveryRejected('消息未获接收')
+        throw error
+      }
+    }
+    return { result: step.result as Json, received }
+  }
+  return {
+    run,
+    createText(sessionRoute: SessionRoute, id: string, text: string) {
+      return call({ op: 'create', sessionRoute, id, text }).message as Json
+    },
+    create(frame: Json, attachment?: Json) {
+      return call({ op: 'create', frame, attachment }).message as Json
+    },
+    close() {
+      if (signal.aborted) return
+      controller.abort()
+      sdk.close(handle)
+    }
+  }
+}

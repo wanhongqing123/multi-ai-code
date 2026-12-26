@@ -1,20 +1,27 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Login } from './types'
+import type { Login, LoginFailure } from './types'
+// This credential grants only the approved installation access to the
+// corresponding owner's Studio inbox. It never enters the renderer or SQLite.
+export interface MaiGrant {
+  self: string
+  human: string
+  peers: Record<string, string>
+  expires: number
+  transport: 'maiim'
+  // Opaque authorization generations are interpreted by the shared SDK.
+  grant_id?: string
+  grants?: Record<string, string>
+  delivery_version?: number
+  token: string
+  nickname?: string
+  avatar?: string
+}
 export interface Identity {
   owner: string
   device: string
-  // IM account IDs are separate from account and installation UUIDs.
-  im?: {
-    mock?: boolean
-    sdkAppId: number
-    self: string
-    human: string
-    peers: Record<string, string>
-    sig: string
-    expires: number
-  }
+  im?: MaiGrant
 }
 export function installation(dir: string) {
   const path = join(dir, 'installation')
@@ -36,6 +43,33 @@ export function validId(s: unknown): s is string {
     !['.', '..', '__proto__', 'prototype', 'constructor'].includes(s)
   )
 }
+// Validate both the initial claim and subsequent directory snapshots. A
+// transport ID may name exactly one sender within the active installation set.
+export function validPeers(
+  peers: unknown,
+  device: string,
+  self: string,
+  human: string
+): peers is Record<string, string> {
+  if (!peers || Array.isArray(peers) || typeof peers !== 'object') return false
+  const ids = new Set([human, self])
+  for (const [key, id] of Object.entries(peers)) {
+    if (!validId(key) || key === device || key === 'owner' || !validId(id) || ids.has(id)) return false
+    ids.add(id)
+  }
+  return true
+}
+
+// Avoid exposing response bodies, request IDs or transport error strings to the UI.
+class LoginError extends Error {
+  constructor(
+    readonly reason: LoginFailure,
+    readonly httpStatus?: number
+  ) {
+    super(reason)
+  }
+}
+
 // A distinct endpoint is intentional. Old /desktop accepts unknown fields but
 // would still revoke an existing MaiChat login in the same platform slot.
 export class StudioLogin {
@@ -47,7 +81,6 @@ export class StudioLogin {
     private name: string,
     private update: (login: Login) => void,
     private ready: (identity: Identity) => void,
-    private allowFixture = false,
     private request: (url: string, init: RequestInit) => Promise<Response> = fetch
   ) {
     if (origin) {
@@ -60,7 +93,6 @@ export class StudioLogin {
         !(u.protocol === 'https:' || (local && u.protocol === 'http:'))
       )
         throw Error('账号服务地址无效')
-      this.allowFixture = local && allowFixture
     }
   }
   stop() {
@@ -69,17 +101,42 @@ export class StudioLogin {
     this.cancel = undefined
   }
   private async post(method: string, body: unknown) {
-    const res = await this.request(this.origin + '/v1/auth/studio/' + method, {
-      method: 'POST',
-      credentials: 'omit',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10000)
+    const signal = AbortSignal.timeout(10000)
+    let res: Response
+    try {
+      res = await this.request(this.origin + '/v1/auth/studio/' + method, {
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal
+      })
+    } catch {
+      throw new LoginError(signal.aborted ? 'timeout' : 'network')
+    }
+    const status = res.status
+    if (status === 410) return { status, data: {} }
+    if (!res.ok) {
+      if (status === 429) throw new LoginError('rate', status)
+      if (status === 401 || status === 403) throw new LoginError('authorization', status)
+      if (method === 'claim' && status === 409) {
+        const failure = await res.json().catch(() => null)
+        if (failure?.errorCode === 'studio_maiim_required') throw new LoginError('upgrade', status)
+      }
+      // Only classify the auth service's explicit device setup failure.
+      // An unrelated gateway outage can also return HTTP 503.
+      if (method === 'claim' && status === 503) {
+        const failure = await res.json().catch(() => null)
+        if (failure?.error === 'Studio IM unavailable') throw new LoginError('im', status)
+      }
+      throw new LoginError('service', status)
+    }
+    const data = await res.json().catch(() => {
+      throw new LoginError(signal.aborted ? 'timeout' : 'invalid')
     })
-    if (res.status === 410) return { status: 410, data: {} }
-    if (!res.ok) throw Error('登录请求失败')
-    return { status: res.status, data: await res.json() }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new LoginError('invalid')
+    return { status, data }
   }
   async start() {
     this.stop()
@@ -95,8 +152,9 @@ export class StudioLogin {
       const { data: r } = await this.post('request', {
         ...base,
         device_name: this.name,
-        platform:
-          process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux',
+        maiim_version: 1,
+        maiim_required: true,
+        platform: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux',
         code_challenge: createHash('sha256').update(verifier).digest('base64url')
       })
       if (
@@ -108,8 +166,12 @@ export class StudioLogin {
         r.qr_png_base64.length > 32768 ||
         !r.qr_png_base64.startsWith('iVBORw0KGgo')
       )
-        throw Error('二维码无效')
-      const body = { ...base, request_id: r.request_id, verifier: verifier.toString('base64url') }
+        throw new LoginError('invalid')
+      const body = {
+        ...base,
+        request_id: r.request_id,
+        verifier: verifier.toString('base64url')
+      }
       const revoke = () => {
         void this.post('cancel', body).catch(() => {})
       }
@@ -117,10 +179,17 @@ export class StudioLogin {
         revoke()
         return
       }
+      // An older service may ignore capability fields. Cancel before showing
+      // its QR, so a scan cannot enroll the installation on another network.
+      if (r.maiim_version !== 1) {
+        revoke()
+        throw new LoginError('serviceVersion')
+      }
       this.cancel = revoke
       const expires = Date.now() + Math.min(r.expires_in, 120) * 1000
       const png = 'data:image/png;base64,' + r.qr_png_base64
       this.update({ status: 'pending', png, code: r.display_code })
+      // Poll pending scans only. A failed claim may have consumed the grant.
       while (gen === this.generation && Date.now() < expires) {
         await new Promise((resolve) => setTimeout(resolve, 1500))
         if (gen !== this.generation || Date.now() >= expires) break
@@ -142,37 +211,39 @@ export class StudioLogin {
           data.device_id !== this.id ||
           !validId(data.owner_id) ||
           !validId(im?.self) ||
-          (im.mock !== undefined && im.mock !== false && !(this.allowFixture && im.mock === true)) ||
           !validId(im.human) ||
           im.self === im.human ||
-          !Number.isSafeInteger(im.sdkAppId) ||
-          im.sdkAppId <= 0 ||
-          typeof im.sig !== 'string' ||
-          !im.sig ||
           !Number.isSafeInteger(im.expires) ||
           im.expires <= Date.now() ||
-          !im.peers ||
-          Array.isArray(im.peers) ||
-          typeof im.peers !== 'object' ||
-          Object.entries(im.peers).some(
-            ([key, v]) =>
-              !validId(key) ||
-              !validId(v) ||
-              key === this.id ||
-              key === 'owner' ||
-              [im.human, im.self].includes(v)
-          ) ||
-          new Set(Object.values(im.peers)).size !== Object.keys(im.peers).length
+          !validPeers(im.peers, this.id, im.self, im.human)
         )
-          throw Error('设备授权无效')
+          throw new LoginError('invalid')
+        if (im.transport !== 'maiim') throw new LoginError('upgrade')
+        if (typeof im.token !== 'string' || !/^[!-~]{1,4096}$/.test(im.token)) throw new LoginError('invalid')
+        // Only validate the shape here. The SDK authenticates the roster
+        // and binds operations to the grant active at creation time.
+        if (
+          (im.grant_id !== undefined && !validId(im.grant_id)) ||
+          (im.grants !== undefined &&
+            (!im.grants ||
+              typeof im.grants !== 'object' ||
+              Array.isArray(im.grants) ||
+              Object.entries(im.grants).some(
+                ([id, grant]) => !Object.hasOwn(im.peers, id) || !validId(grant)
+              ))) ||
+          (im.delivery_version >= 2 && (!im.grant_id || !im.grants))
+        )
+          throw new LoginError('invalid')
         this.cancel = undefined
         this.generation++
         this.ready({ owner: data.owner_id, device: this.id, im })
         return
       }
       if (gen === this.generation) this.update({ status: 'expired' })
-    } catch {
-      if (gen === this.generation) this.update({ status: 'failed' })
+    } catch (error) {
+      if (gen !== this.generation) return
+      const { reason, httpStatus } = error instanceof LoginError ? error : new LoginError('invalid')
+      this.update({ status: 'failed', reason, httpStatus })
     }
   }
 }

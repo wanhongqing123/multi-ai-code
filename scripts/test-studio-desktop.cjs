@@ -43,7 +43,9 @@ const server = createServer(async (req, res) => {
   const p = JSON.parse(data)
   if (req.url === '/v1/auth/studio/request') {
     request = p
+    assert.equal(p.maiim_required, true)
     return json(200, {
+      maiim_version: 1,
       request_id: randomUUID(),
       qr_png_base64: png,
       display_code: '397268',

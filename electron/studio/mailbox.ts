@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { Identity } from './auth'
 import type { Contact, Thread, Item } from './types'
 import {
+  DeliveryRejected,
   same,
   phone,
   parse,
@@ -19,7 +20,8 @@ export interface Mail {
   // Delivery IDs include the verified sender. Deduplication survives restarts.
   seen: Record<string, Packet>
   outgoing: Record<string, Packet>
-  pending: Packet[]
+  // Pre-migration rows lack a route. Never submit them to a new service.
+  pending: (Packet & { via?: 'maiim'; sourceGrant?: string; targetGrant?: string })[]
 }
 export function mail(): Mail {
   return { seen: {}, outgoing: {}, pending: [] }
@@ -73,6 +75,23 @@ export class Mailbox {
       void this.flush()
     }
     this.notify()
+  }
+  // Only the authenticated directory can add peers. Drop stale catalog replies
+  // immediately, even if they arrive between removal and the next refresh.
+  updatePeers(peers: Record<string, string>) {
+    const im = this.self.im
+    if (!im || this.closed) return
+    const previous = im.peers
+    im.peers = peers
+    let changed = false
+    for (const device of new Set([...Object.keys(previous), ...Object.keys(peers)])) {
+      if (previous[device] === peers[device]) continue
+      changed = true
+      this.remote.delete(device)
+      this.requests.delete(device)
+      if (Object.hasOwn(peers, device) && this.connected) this.refresh(device)
+    }
+    if (changed) this.notify()
   }
   // Catalog data is reconstructed, not replayed as authority after relogin.
   private refresh(device: string) {
@@ -141,17 +160,17 @@ export class Mailbox {
     if (!this.connected || !this.transport?.sendFile) throw Error('请先连接 MaiChat')
     const file = await outgoingFile(this.addr(source.id), path, replyTo)
     if (!this.connected) throw Error('手机连接已断开')
-    await this.transport.sendFile(file.metadata, file.name, file.data)
+    await this.transport.sendFile(file)
     if (this.closed) return
     const item: Item = {
-      id: file.id,
+      id: file.frame.id,
       kind: 'peer',
       source: 'local',
       title: '发往 MaiChat',
-      text: file.name,
+      text: file.attachment.name,
       status: '已发送',
       timestamp: Date.now(),
-      link: { ...phone, direction: 'out', packetId: file.id, replyTo }
+      link: { ...phone, direction: 'out', packetId: file.frame.id, replyTo }
     }
     source.items.push(item)
     this.track(source, item)
@@ -166,16 +185,16 @@ export class Mailbox {
     if (p.kind === 'input' && (file || this.loading.has(p.to.session))) {
       const prior = this.loading.get(p.to.session) ?? Promise.resolve()
       const task = prior
+        // The caller of the previous delivery observes its own failure. Keep
+        // later independent inputs eligible after that attempt has settled.
+        .catch(() => {})
         .then(async () => {
           if (this.closed || !parse(wire, sender, this.self)) return
           if (!file || this.state.seen[key(p)] || !this.threads.some((t) => t.id === p.to.session))
             return this.route(p)
-          let picked: Picked
-          try {
-            picked = await file.load()
-          } catch {
-            return this.finish(p, '附件接收失败，请检查文件并重新发送', true)
-          }
+          // Download and disk failures are not terminal job results. Reject
+          // this delivery without writing a receipt, so redelivery can load it.
+          const picked = await file.load()
           if (!this.closed && parse(wire, sender, this.self)) this.route(p, picked)
         })
         .finally(() => {
@@ -226,7 +245,14 @@ export class Mailbox {
       // No await between reserving this ID and durably queuing its input.
       const receipt = frame(p.to, p.from, 'receipt', '已接收', p.id)
       this.state.seen[key(p)] = receipt
-      this.dispatch(p, file)
+      try {
+        this.dispatch(p, file)
+      } catch (error) {
+        // Undo the reservation if preparing or persisting the job failed.
+        // Otherwise a retry could receive a receipt for a job never enqueued.
+        delete this.state.seen[key(p)]
+        throw error
+      }
       this.deliver(receipt)
     } else if (target && p.replyTo && Object.hasOwn(this.state.outgoing, p.replyTo)) {
       const sent = this.state.outgoing[p.replyTo]
@@ -271,7 +297,15 @@ export class Mailbox {
       this.persist()
       return
     }
-    this.state.pending.push(p)
+    // Store only the public grant IDs. Queued work must keep the original
+    // destination even if a same-name installation is authorized again.
+    const im = this.self.im
+    this.state.pending.push({
+      ...p,
+      via: 'maiim',
+      sourceGrant: im?.grant_id,
+      targetGrant: im?.grants?.[p.to.device]
+    })
     this.persist()
     void this.flush()
   }
@@ -280,9 +314,34 @@ export class Mailbox {
     this.sending = true
     try {
       while (this.connected && this.state.pending.length) {
-        const p = this.state.pending[0]
-        const user = same(p.to, phone) ? this.self.im!.human : this.self.im!.peers[p.to.device]
-        if (user) await this.transport!.send(user, encode(p))
+        const { via, sourceGrant, targetGrant, ...p } = this.state.pending[0]
+        const im = this.self.im!
+        const user = same(p.to, phone) ? im.human : im.peers[p.to.device]
+        try {
+          // Never replay an unresolved job over a different channel after login.
+          if (
+            !user ||
+            via !== 'maiim' ||
+            sourceGrant !== im.grant_id ||
+            targetGrant !== im.grants?.[p.to.device]
+          )
+            throw new DeliveryRejected('目标已离线或授权已变更')
+          if (p.kind === 'input' && targetGrant && this.transport!.sendText)
+            await this.transport!.sendText(p, targetGrant)
+          else await this.transport!.send(user, encode(p))
+        } catch (error) {
+          if (this.closed || !(error instanceof DeliveryRejected)) throw error
+          if (p.kind === 'input' && Object.hasOwn(this.state.outgoing, p.id)) {
+            const source = this.threads.find((t) => t.id === p.from.session)
+            const item = source?.items.find((i) => i.id === p.id)
+            if (source && item) {
+              item.status = '未确认送达'
+              this.track(source, item)
+            }
+            delete this.state.outgoing[p.id]
+            this.notify()
+          }
+        }
         if (this.closed) return
         this.state.pending.shift()
         this.persist()

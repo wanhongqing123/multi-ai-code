@@ -266,7 +266,18 @@ export class Studio {
       },
       job.additions
     )
-    this.persist()
+    try {
+      this.persist()
+    } catch (error) {
+      // A failed synchronous SQLite transaction leaves the write set intact.
+      // Remove this inbound job before a sibling delivery can commit it.
+      const item = t.items.at(-1)
+      if (job.origin && item?.jobId === job.id && this.writes.delete(item)) {
+        t.items.pop()
+        this.data.queues[t.id].pop()
+      }
+      throw error
+    }
     void this.pump(t)
   }
   async catalog(t: Thread) {

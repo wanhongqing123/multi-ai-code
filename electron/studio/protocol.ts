@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { validId, type Identity } from './auth'
+import type { OutgoingFile } from './phoneFiles'
 import type { Contact } from './types'
 
-// C2C custom frames and verified file envelopes only. Never interpret ordinary chat, 2.x text tags,
+// Authenticated session frames and verified file envelopes only. Never interpret ordinary chat, 2.x text tags,
 // guessed senders, project names or a missing session as a routing instruction.
 export const namespace = 'maistudio.session'
 export type Address = { device: string; session: string }
@@ -16,9 +17,14 @@ export type Packet = {
   text: string
   replyTo?: string
 }
+// A definitive refusal must not block unrelated messages behind the failed
+// frame. Network errors stay retryable with the exact same frame ID.
+export class DeliveryRejected extends Error {}
 export interface Transport {
   send(user: string, data: string): Promise<void>
-  sendFile?(metadata: string, name: string, data: Buffer): Promise<void>
+  // Peers registered with a grant support the SDK's typed session route.
+  sendText?(packet: Packet, epoch: string): Promise<void>
+  sendFile?(file: OutgoingFile): Promise<void>
   close(): void
 }
 export const phone: Address = { device: 'owner', session: 'inbox' }
@@ -79,7 +85,7 @@ export function parse(wire: string, sender: string, self: Identity): Packet | nu
   if (p.kind === 'input' || p.kind === 'list' || p.kind === 'changed') {
     if (p.replyTo !== undefined) return null
   } else if (!validId(p.replyTo)) return null
-  // Identity comes from the authenticated SDK sender and the owner's roster,
+  // Identity comes from the authenticated transport sender and the owner's roster,
   // never the packet alone. Device sessions cannot impersonate the phone.
   if (sender === self.im.human) {
     if (!same(p.from, phone) || !['list', 'input'].includes(p.kind)) return null

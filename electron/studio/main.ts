@@ -1,6 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import { incomingFile, type NativeFile } from './phoneFiles'
 import { pickLocal } from './attachments'
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
 import { execFile } from 'node:child_process'
@@ -12,8 +11,7 @@ import { StudioLogin, installation, type Identity } from './auth'
 import { CodexServer, type Json } from './codex'
 import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
-import type { ChatSdk } from './tencent'
-import { connectIm } from './relay'
+import { connectMaiIm } from './maiim'
 import { confirmFullAccess, dismissFullAccess } from './fullAccess'
 import { saveSkill } from './additions'
 import { Studio } from './studio'
@@ -72,7 +70,6 @@ const auth = new StudioLogin(
     update()
   },
   activate,
-  isolated,
   // Route QR request, polling and cancellation through the same system
   // network settings as Electron. Never retry a one-time claim on another path.
   (url, init) => net.fetch(url, init)
@@ -180,44 +177,38 @@ function activate(identity: Identity) {
 
 function startIm(active: Studio) {
   const identity = active.self
-  if (identity.im && !imStarted) {
-    imStarted = true
-    // The integration driver can supply an in-process SDK double only for
-    // an explicit loopback fixture. No renderer, network or IM control hook.
-    const fixture: { sdk?: ChatSdk; download?: (url: string, size: number) => Promise<Buffer> } = {}
-    const receive = (from: string, data: string, file?: ReturnType<typeof incomingFile>) => {
-      if (studio !== active || access?.phase !== 'ready') return
-      void active.box.receive(from, data, file)?.catch(() => {
-        if (studio === active) {
-          problem = '附件处理失败'
-          update()
-        }
-      })
-    }
-    if (isolated && identity.im.mock) app.emit('studio-test-chat', fixture)
-    void connectIm(
-      identity,
-      (from, data) => receive(from, data),
-      (ready) => active.box.onlineChanged(ready),
-      (profile) => {
+  if (!identity.im || imStarted || !authOrigin) return
+  imStarted = true
+  // Bind all requests to the same verified origin used to acquire the grant.
+  const transport = connectMaiIm(
+    authOrigin,
+    device,
+    identity.im,
+    home(identity),
+    {
+      profile(value) {
         if (studio !== active) return
-        ownerProfile = profile
+        ownerProfile = value
         update()
       },
-      fixture.sdk,
-      (from: string, metadata: string, native: NativeFile) => {
-        const file = incomingFile(metadata, native, home(identity), fixture.download)
-        if (file) receive(from, file.wire, file)
+      online: (ready) => active.box.onlineChanged(ready),
+      roster: (peers) => active.box.updatePeers(peers),
+      expired: () => {
+        if (studio !== active) return
+        shutdown()
+        sizeWindow(false)
+        login = { status: 'expired' }
+        update()
+      },
+      receive(from, data, file) {
+        // Leave delivery unacknowledged if Codex needs a fresh sign-in.
+        if (studio !== active || access?.phase !== 'ready') throw Error('工作区暂不可用')
+        return active.box.receive(from, data, file)
       }
-    )
-      .then((t) => active.box.attach(t))
-      .catch(() => {
-        if (studio === active) {
-          problem = 'MaiChat 未连接，请重新扫码'
-          update()
-        }
-      })
-  }
+    },
+    (url, init) => net.fetch(url, init)
+  )
+  active.box.attach(transport)
 }
 
 // The multiplier comes from the catalog and varies by model. Do not infer

@@ -4,16 +4,16 @@ import { encode, frame, phone, type Packet } from '../../../electron/studio/prot
 import type { Identity } from '../../../electron/studio/auth'
 import type { Json } from '../../../electron/studio/codex'
 
-// Loop back C2C bytes at exactly the SDK sender boundary. The device account,
+// Loop back frames at the authenticated sender boundary. The device account,
 // the user and other instances must not be taken from untrusted message text.
 const identity = (id: string): Identity => ({
   device: id,
   owner: 'whq',
   im: {
-    sdkAppId: 1,
+    transport: 'maiim' as const,
     human: 'A',
     self: 'im-' + id,
-    sig: 'fixture',
+    token: 'fixture',
     expires: Date.now() + 60000,
     peers: id === 'B' ? { C: 'im-C' } : { B: 'im-B' }
   }
@@ -525,4 +525,74 @@ it('surfaces only the active turn retry and clears it on resumed output or compl
   } finally {
     h.close()
   }
+})
+
+// The first PC predates the second grant. It must discover the later PC
+// without logging out, then stop accepting its frames when it is removed.
+it('updates sibling catalogs from the authenticated roster and rejects a removed sender', async () => {
+  const b = start('B')
+  b.self.im!.peers = {}
+  const id = b.create('/project', 'first')
+  observe(b)
+  b.box.updatePeers({ C: 'im-C' })
+  await tick()
+  const list = messages.find((m) => m.kind === 'list' && m.to.device === 'C')!
+  const remote = { device: 'C', session: 'second' }
+  const entry = frame(remote, list.from, 'session', 'second', list.id)
+  const end = frame(list.to, list.from, 'end', 'sessions', list.id)
+  b.box.receive('im-C', encode(entry))
+  b.box.receive('im-C', encode(end))
+  expect(b.box.contacts()).toContainEqual({ device: 'C', id: 'second', name: 'second' })
+  b.box.updatePeers({ C: 'im-C' })
+  await tick()
+  expect(messages.filter((m) => m.kind === 'list')).toHaveLength(1)
+  b.box.updatePeers({})
+  b.box.receive('im-C', encode(entry))
+  b.box.receive('im-C', encode(end))
+  b.box.receive('im-C', encode(frame(remote, b.box.addr(id), 'input', 'late')))
+  await tick()
+  expect(b.box.contacts().map((c) => c.device)).toEqual(['B'])
+  expect(calls).toHaveLength(0)
+  b.close()
+})
+
+it('keeps the old outbox from crossing transports and continues with new messages', async () => {
+  const b = start()
+  const id = b.create('/work','isolated')
+  const old = frame(b.box.addr(id),{device:'C',session:'prior'},'input','old')
+  b.data.mail.pending.push(old)
+  b.data.mail.outgoing[old.id]=old
+  b.self.im = {
+    self: 'im-B', human:'A', peers:{C:'im-C'}, expires:Date.now()+60000,
+    transport:'maiim',token:'test'
+  }
+  observe(b)
+  await tick()
+  expect(messages.some(m=>m.id===old.id)).toBe(false)
+  expect(b.data.mail.outgoing).toEqual({})
+  expect(b.data.mail.pending).toEqual([])
+  expect(messages.find(m=>m.kind==='list')).toBeDefined()
+  expect(messages.every(m=>!Object.hasOwn(m,'via'))).toBe(true)
+  b.close()
+})
+
+it('does not retarget a queued peer input to a reauthorized installation', async () => {
+  const b=start('B')
+  const im=b.self.im!
+  im.grant_id='b-current'
+  im.grants={C:'c-current'}
+  const id=b.create('/work','source')
+  const packet=frame(b.box.addr(id),{device:'C',session:'42'},'input','hello')
+  const sendText=vi.fn(async()=>{})
+  for (const [sourceGrant,targetGrant] of [
+    ['b-old','c-current'],['b-current','c-old'],['b-current','c-current']
+  ]){
+    b.data.mail.pending.push({...packet,id:sourceGrant+targetGrant,via:'maiim',sourceGrant,targetGrant})
+  }
+  b.box.attach({send:async()=>{},sendText,close(){}})
+  b.box.onlineChanged(true)
+  await tick()
+  expect(sendText).toHaveBeenCalledTimes(1)
+  expect(sendText).toHaveBeenCalledWith({...packet,id:'b-currentc-current'},'c-current')
+  b.close()
 })

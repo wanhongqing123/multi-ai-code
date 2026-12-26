@@ -25,10 +25,10 @@ function start(path: string) {
       owner: 'owner',
       device: 'd',
       im: {
-        sdkAppId: 1,
+        transport: 'maiim' as const,
         human: 'phone',
         self: 'demo',
-        sig: 'never-persist-this',
+        token: 'never-persist-this',
         expires: Date.now() + 100000,
         peers: {}
       }
@@ -225,4 +225,57 @@ it('keeps ordered pictures distinct from a sketch when restoring a queued turn',
   expect(calls.find((c) => c.method === 'turn/start')?.params.input).toEqual(
     [sketch, ...urls].map((url) => ({ type: 'image', url }))
   )
+})
+
+// The transport belongs to the queued envelope only. A fresh device grant
+// can drain the same outbox without writing bearer credentials to SQLite.
+it('restores a MaiIM outbox with stable frame IDs under a new device grant', async () => {
+  const path = folder()
+  const { h } = start(path)
+  const im = {
+    transport: 'maiim' as const, token: 'test-only-grant',
+    human: 'phone', self: 'me', peers: {}, expires: Date.now() + 60000
+  }
+  h.self.im = im
+  const id = h.create('/repo', 'native')
+  const job = frame(phone, h.box.addr(id), 'input', 'offline reply')
+  h.box.receive('phone', encode(job))
+  await flush()
+  finish(h, id, 'done')
+  await flush()
+  const pending = h.data.mail.pending
+  expect(pending.map(p => p.kind)).toEqual(['receipt', 'result'])
+  dbs.pop()!.close()
+  const { h: restored } = start(path)
+  expect(restored.data.mail.pending).toEqual(pending)
+  expect(JSON.stringify(restored.data)).not.toContain(im.token)
+  restored.self.im = { ...im, token: 'renewed' }
+  const sent: Json[] = []
+  restored.box.attach({close() {}, async send(_, wire) { sent.push(JSON.parse(wire)) }})
+  restored.box.onlineChanged(true)
+  await flush()
+  expect(sent.filter(p => p.replyTo === job.id).map(p => p.id)).toEqual(pending.map(p => p.id))
+  expect(sent.every(p => !Object.hasOwn(p, 'via'))).toBe(true)
+  expect(restored.data.mail.pending).toEqual([])
+})
+
+it('rolls back the inbox reservation when SQLite rejects one delivery and runs its retry once', async () => {
+  const { db, h, calls } = start(folder())
+  const first = h.create('/repo', 'retry')
+  const second = h.create('/repo', 'independent')
+  const one = encode(frame(phone, h.box.addr(first), 'input', 'one'))
+  const two = encode(frame(phone, h.box.addr(second), 'input', 'two'))
+  vi.spyOn(db, 'save').mockImplementationOnce(() => { throw Error('temporary storage failure') })
+  expect(() => h.box.receive('phone', one)).toThrow('temporary storage failure')
+  h.box.receive('phone', two)
+  await flush()
+  expect(db.load().queues[first]).toHaveLength(0)
+  expect(h.thread(first).items).toHaveLength(0)
+  expect(Object.values(db.load().mail.seen)).toHaveLength(1)
+  h.box.receive('phone', one)
+  h.box.receive('phone', one)
+  await flush()
+  expect(h.thread(first).items).toHaveLength(1)
+  expect(h.thread(second).items).toHaveLength(1)
+  expect(calls.filter(c=>c.method==='turn/start')).toHaveLength(2)
 })

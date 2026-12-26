@@ -7,12 +7,38 @@
 | Multi-AI Code 2.x | `main` | 该分支的 README 和构建脚本 |
 | MaiStudio | `refactor/3.0` | `src/studio/`、`electron/studio/preload.ts`、`electron/studio/main.ts` |
 
-通过腾讯 IM 收发的自定义业务消息协议可以不向后兼容。每次变更必须同步修改 MaiChat、Multi-AI Code 和 MaiStudio 三端代码并联调，见[三端维护约定](docs/design/maistudio.md#腾讯-im-业务消息协议的三端维护约定)。
+MaiStudio 使用 [MaiIM C++ SDK](docs/design/maistudio.md#maiim-c-sdk)。消息传输和账号授权由配套的 MaiChat 服务提供。
 以下命令和说明适用于当前分支的 MaiStudio。
 
 ## 开发启动
 
-需要 Node.js 22、Python 3.11+、Rust 1.99.1 和本平台的编译工具。先构建官方内核，再启动 Electron。
+需要 Node.js 22、Python 3.11+、Rust 1.99.1 和本平台的 C++17 编译工具。
+MaiStudio 直接链接 MaiChat 生成的 MaiIM SDK（1.1.0 起，ABI 1）。构建时按下表从上到下选择来源。
+
+| 环境变量 | 来源 |
+| --- | --- |
+| `MAIIM_SDK_DIR` | 指向已解压的 SDK 目录，目录内包含 manifest.json |
+| `MAIIM_RELEASE_TAG` | 指定 [MaiChat Release](https://github.com/wanhongqing123/MaiChat/releases) 标签，自动下载当前平台的 SDK |
+| `MAICHAT_REPO` | 从本地仓库的 `.cache/maiim-sdk/<platform>-<arch>` 读取，默认仓库位置为 `../MaiChat` |
+
+独立构建可以只设置 `MAIIM_RELEASE_TAG`。选择包含 SDK 的已发布标签，将下方占位符
+`vX.Y.Z` 换成该标签，随后运行 `npm run build`。macOS 的 shell 用
+`export MAIIM_RELEASE_TAG=vX.Y.Z`，Windows PowerShell 用 `$env:MAIIM_RELEASE_TAG = "vX.Y.Z"`。
+
+构建脚本下载 `MaiIM-SDK-X.Y.Z-<platform>-<arch>.zip` 和同名 `.zip.sha256`。
+文件名使用 MaiChat 版本，包内 manifest 分别记录 release_tag、commit、SDK 版本及 ABI。
+校验成功后按标签和平台缓存到 `.cache/maistudio/maiim-releases/`，重复构建会重新校验本地内容。
+缺件、目标平台不符或校验失败会终止构建。早期未附带 SDK 的 Release 仍可配合本地 SDK 目录开发。
+
+需要自行生成本地 SDK 时，在 MaiChat 仓库执行相应平台的命令。
+
+| 平台 | 在 MaiChat 仓库根目录生成 SDK | 库文件 |
+| --- | --- | --- |
+| macOS arm64 | `python3 MaiChat/MaiIM/build-sdk.py --target darwin-arm64` | `lib/libMaiIM.a` |
+| Windows x64 | `python MaiChat/MaiIM/build-sdk.py --target win32-x64` | `lib/MaiIM.lib` |
+
+`npm run build:maiim` 核验包的 ABI、目标架构和清单摘要，只编译 Node-API 桥接层。
+dev、build、test 和 dist 会自动执行这一步。首次准备好 SDK 后在 MaiStudio 仓库运行以下命令。
 
 ```sh
 npm ci
@@ -30,7 +56,7 @@ npm run dev
 
 点击输入框的加号或按 ⌘U / Ctrl+U 多选附件，也可以拖入文件、粘贴截图。在“来源”里点击文件名可回到对应消息。图片直接发给模型，文档和文件夹使用本地路径引用。
 
-连接 MaiChat 后，手机可向指定会话发图片或文件。桌面通过“加号 → 发送文件或图片到手机”选择并确认，单个附件上限 20 MiB。详见[三端附件约定](docs/design/tencent-im-attachments.md)。
+连接 MaiChat 后，手机可向指定会话发图片或文件。桌面通过“加号 → 发送文件或图片到手机”选择并确认，单个附件上限 20 MiB。详见[MaiIM 传输约定](docs/design/maistudio.md#maiim-c-sdk)。
 
 ## MaiStudio 数据和定时任务
 
@@ -43,6 +69,7 @@ MaiStudio 使用独立 SQLite 数据库，首次打开没有历史会话。Multi
 ```sh
 npm run typecheck
 npm run check:line-width
+python3 scripts/test_fetch_maiim.py
 npm run test:studio
 npm test
 npm run build
@@ -59,7 +86,7 @@ NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-deskt
 ## MaiChat 扫码与手机收发联调
 
 在 macOS 上准备相邻的 MaiChat 仓库、该仓库的 services/auth 依赖、Swift 编译器和上文的 Playwright Core。
-如仓库位置不同，设置 `MAICHAT_REPO`。在构建 MaiStudio 后运行以下命令。
+跨仓回环测试另需 MaiChat 本地服务和 Swift 源码，如仓库位置不同，设置 `MAICHAT_REPO`。在构建 MaiStudio 后运行以下命令。
 
 ```sh
 NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs
@@ -67,5 +94,5 @@ NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maich
 
 脚本在随机回环端口启动 MaiChat 的独立测试服务，用 Swift 读取桌面显示的二维码，
 验证拒绝、重新扫码和设备登记。iOS 的实际编解码器生成会话列表请求和中文多行输入，
-并解析桌面返回的回执、进度和最终结果。账号、模型服务和腾讯网络为测试替身。
+并解析桌面返回的回执、进度和最终结果。两套独立的 Electron 实例共用本地账号，验证第二台电脑上线、同账号协作、重登和原件回传。模型和对象存储使用隔离替身。
 不使用真实手机登录态，不会发送线上 IM，退出时清理独立测试目录。

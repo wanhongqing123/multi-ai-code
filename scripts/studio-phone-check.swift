@@ -26,7 +26,7 @@ struct StudioPhoneCheck {
     case "input":
       output = try StudioSessionFrame.input(device: args[2], session: args[3],
         text: String(decoding: input, as: UTF8.self)).encoded()
-    // The actual iOS file envelope surrounds a native Tencent file element.
+    // Reuse the iOS envelope to obtain the session frame and attachment descriptor.
     case "file":
       let attachment = StudioAttachment(kind: args[4], name: args[5], size: Int(args[6])!)
       output = try StudioFileEnvelope.input(device: args[2], session: args[3],

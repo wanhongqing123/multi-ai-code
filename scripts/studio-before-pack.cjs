@@ -8,6 +8,12 @@ const { Arch } = require('builder-util')
 module.exports = async function beforePack({ electronPlatformName, arch }) {
   if (process.platform !== electronPlatformName)
     throw Error('Build the native Codex runtime on the target platform')
+  // The Node-API library is outside ASAR. Refuse a cross-architecture or
+  // incomplete build before writing an installer that cannot load MaiIM.
+  const target = electronPlatformName + '-' + Arch[arch]
+  const sdk = join(__dirname, '../.cache/maistudio/maiim-sdk', target)
+  if (Arch[arch] !== process.arch) throw Error('Build MaiIM on the target architecture')
+  require('./build-maiim.cjs').verifyPackagedInput(sdk, target)
   const dir = join(__dirname, '../bin/aicli/studio', electronPlatformName + '-' + Arch[arch])
   const meta = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))
   if (

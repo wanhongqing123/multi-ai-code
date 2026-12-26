@@ -1,6 +1,6 @@
 // macOS cross-repository check: actual auth service routes, QR pixels, iOS
 // frame codec, Electron, SQLite and the bundled Codex. Only the phone account,
-// Tencent delivery and model are isolated fixtures. No real identities or IM.
+// object storage and model are isolated fixtures. No real identities or IM.
 const { _electron: electron } = require('playwright-core')
 const assert = require('node:assert/strict')
 const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = require('node:fs')
@@ -20,6 +20,7 @@ const auth = localStudio()
 const text = '来自手机的中文消息\n第二行 👋'
 const answer = '已收到两行消息。\n处理完成 ✅'
 let app,
+  sibling,
   page,
   calls = 0
 const model = createServer(async (req, res) => {
@@ -76,78 +77,46 @@ async function test() {
   async function api(path, body) {
     const res = await fetch(origin + '/v1/auth/studio/' + path, {
       method: body ? 'POST' : 'GET',
-      headers: { authorization: 'Bearer ' + phone.access_token, 'content-type': 'application/json' },
+      headers: {
+        authorization: 'Bearer ' + phone.access_token,
+        'content-type': 'application/json',
+        'x-test-phone': '1'
+      },
       body: body ? JSON.stringify(body) : undefined,
       redirect: 'error'
     })
     assert.equal(res.status, 200, path)
     return res.json()
   }
-  const devices = () => api('devices')
+  const devices = () => api('maiim/roster', {})
   const owner = await devices()
   assert(owner.mock && owner.human && owner.owner_id)
-  app = await electron.launch({
-    executablePath: require('electron'),
-    args: [process.cwd()],
-    env: {
-      PATH: process.env.PATH,
-      USER: process.env.USER,
-      HOME: root,
-      TMPDIR: root,
-      LANG: 'zh_CN.UTF-8',
-      MAISTUDIO_TEST_DIR: root,
-      MAISTUDIO_AUTH_ORIGIN: origin,
-      HTTP_PROXY: 'http://127.0.0.1:1',
-      HTTPS_PROXY: 'http://127.0.0.1:1',
-      NO_PROXY: 'localhost,127.0.0.1'
-    }
-  })
+  const launch = (dir) =>
+    electron.launch({
+      executablePath: require('electron'),
+      args: [process.cwd()],
+      env: {
+        PATH: process.env.PATH,
+        USER: process.env.USER,
+        HOME: dir,
+        TMPDIR: dir,
+        LANG: 'zh_CN.UTF-8',
+        MAISTUDIO_TEST_DIR: dir,
+        MAISTUDIO_AUTH_ORIGIN: origin,
+        HTTP_PROXY: 'http://127.0.0.1:1',
+        HTTPS_PROXY: 'http://127.0.0.1:1',
+        NO_PROXY: 'localhost,127.0.0.1'
+      }
+    })
+  app = await launch(root)
+  app.process().once('exit', (code, signal) => console.log('Desktop exit', code, signal))
   page = await app.firstWindow()
   page.setDefaultTimeout(15000)
-  // Inject an in-process SDK only in this temporary dev profile. All traffic
-  // below goes through the real C2C filters, sender checks and mailbox.
-  await app.evaluate(({ app, BrowserWindow, dialog }, project) => {
+  await app.evaluate(({ BrowserWindow, dialog }, project) => {
     const win = BrowserWindow.getAllWindows()[0]
     win.setOpacity(0)
     win.setIgnoreMouseEvents(true)
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
-    app.on('studio-test-chat', (fixture) => {
-      const events = new Map(),
-        sent = []
-      fixture.download = async (url) => {
-        if (url === 'fixture:photo') return Buffer.from(globalThis.samplePng, 'base64')
-        if (url === 'fixture:file') return Buffer.from('备注')
-        throw Error('unexpected download')
-      }
-      const chat = {
-        on: (name, fn) => events.set(name, fn),
-        login: async ({ userID }) => {
-          globalThis.mockIm = { userID, sent, receive: (msg) => events.get('in')({ data: [msg] }) }
-          events.get('ready')()
-        },
-        createCustomMessage: (s) => s,
-        createFileMessage: (s) => s,
-        sendMessage: async (msg, options) => {
-          if (msg.payload.file) {
-            const data = Buffer.from(await msg.payload.file.arrayBuffer()).toString('base64')
-            globalThis.upload = { to: msg.to, metadata: msg.cloudCustomData, data }
-          } else sent.push({ ...msg, options })
-        },
-        getUserProfile: async () => ({ data: [] }),
-        destroy: async () => events.clear()
-      }
-      fixture.sdk = {
-        create: () => chat,
-        TYPES: { MSG_FILE: 'TIMFileElem', MSG_CUSTOM: 'TIMCustomElem', CONV_C2C: 'C2C' },
-        EVENT: {
-          SDK_READY: 'ready',
-          SDK_NOT_READY: 'lost',
-          KICKED_OUT: 'kick',
-          FRIEND_LIST_UPDATED: 'friends',
-          MESSAGE_RECEIVED: 'in'
-        }
-      }
-    })
   }, project)
   const device = readFileSync(join(root, 'installation'), 'utf8')
   const profile = createHash('sha256')
@@ -161,27 +130,37 @@ async function test() {
     provider +
     '/v1"\n'
   writeFileSync(join(home, 'config.toml'), config)
-  async function decide(path) {
-    const qr = page.getByAltText('MaiChat 登录二维码')
+  async function decide(path, window = page, installation = device, supported = true) {
+    const qr = window.getByAltText('MaiChat 登录二维码')
     const png = await qr.getAttribute('src')
     const id = codec(['scan'], Buffer.from(png.split(',')[1], 'base64'))
     const info = await api('request/' + id)
     assert.equal(info.app_id, 'maistudio')
-    assert.equal(info.device_id, device)
-    assert.equal(await page.getByLabel('核对码').innerText(), info.display_code)
-    await api(path, { request_id: id, display_code: info.display_code })
+    assert.equal(info.device_id, installation)
+    assert.equal(await window.getByLabel('核对码').innerText(), info.display_code)
+    await api(path, {
+      request_id: id,
+      display_code: info.display_code,
+      ...(supported && path === 'approve' ? { maiim_version: 1 } : {})
+    })
   }
   await decide('deny')
   await page.getByText('已取消登录', { exact: true }).waitFor()
   assert.equal((await devices()).devices.length, 0)
   await page.getByText('刷新二维码', { exact: true }).click()
+  // Simulate a phone that did not negotiate MaiIM. The service must not
+  // register a device as a side effect of the incompatible approval.
+  await decide('approve', page, device, false)
+  await page.getByText('请更新 MaiChat 后重新扫码', { exact: false }).waitFor()
+  assert.equal((await devices()).devices.length, 0)
+  await page.getByText('重新连接', { exact: true }).click()
   await decide('approve')
   await page.locator('.account-avatar i.online').waitFor({ timeout: 60000 })
   const roster = await devices()
   assert.equal(roster.devices.length, 1)
   const account = roster.devices[0]
   assert.equal(account.device_id, device)
-  assert.equal(account.im_user_id, await app.evaluate(() => globalThis.mockIm.userID))
+  assert.equal(account.transport, 'maiim')
   console.log('QR decode, denial, rescan, owner approval and device enrollment passed')
   const open = async (name) => {
     if (await page.locator('.session').count()) await page.getByTitle('在此项目新建会话').first().click()
@@ -195,37 +174,36 @@ async function test() {
   }
   await open('收件测试')
   await open('前台会话')
-  const receive = (wire, from = owner.human) =>
-    app.evaluate((_, msg) => globalThis.mockIm.receive(msg), {
-      type: 'TIMCustomElem',
-      conversationType: 'C2C',
-      flow: 'in',
-      from,
-      to: account.im_user_id,
-      payload: { data: wire }
-    })
+  const receive = (wire) => api('maiim/send', { frame: JSON.parse(wire) })
   const outgoing = []
+  let attachment
+  async function fetchNative() {
+    const { messages } = await api('maiim/poll', {})
+    for (const m of messages) {
+      assert.equal(m.sender, account.im_user_id)
+      assert.equal(m.frame.from.device, device)
+      if (m.attachment) {
+        attachment = m
+        outgoing.push(m.frame)
+      } else outgoing.push(JSON.parse(codec(['decode'], JSON.stringify(m.frame))))
+    }
+    if (messages.length) await api('maiim/ack', { ids: messages.map((m) => m.id) })
+  }
   async function until(kind, replyTo) {
     const deadline = Date.now() + 65000
     while (Date.now() < deadline) {
-      const batch = await app.evaluate(() => globalThis.mockIm.sent.splice(0))
-      for (const msg of batch) {
-        assert.equal(msg.to, owner.human)
-        assert.equal(msg.options.messageControlInfo.excludedFromLastMessage, true)
-        assert.equal(msg.options.messageControlInfo.excludedFromUnreadCount, true)
-        assert.equal(msg.conversationType, 'C2C')
-        const packet = JSON.parse(codec(['decode'], msg.payload.data))
-        assert.equal(packet.from.device, device)
-        outgoing.push(packet)
-      }
+      await fetchNative()
       const hit = outgoing.find((p) => p.kind === kind && p.replyTo === replyTo)
       if (hit) return hit
+      if (kind !== 'error' && outgoing.some((p) => p.kind === 'error' && p.replyTo === replyTo))
+        throw Error('Desktop rejected the test request while awaiting ' + kind)
       await page.waitForTimeout(120)
     }
     throw Error('Timed out waiting for ' + kind)
   }
   // Device discovery can precede Codex login. A fresh catalog hint signals readiness.
   await until('changed', undefined)
+  console.log('Received catalog hint')
   const list = codec(['list', device])
   await receive(list)
   const listId = JSON.parse(list).id
@@ -235,11 +213,51 @@ async function test() {
   const target = sessions.find((p) => p.text === '收件测试').from.session
   const wire = codec(['input', device, target], text),
     request = JSON.parse(wire)
-  await receive(codec(['input', device, target], text), 'unrelated-test-sender')
-  await receive(wire)
-  await receive(wire)
+  // Interrupt a desktop ack after its input was accepted. The real service
+  // redelivers the pending envelope. The local job must execute only once.
+  let missedAck = false
+  let downloads = 0
+  const desktopAcks = new Map()
+  const deferred = []
+  {
+    const [serve] = auth.listeners('request')
+    auth.removeListener('request', serve)
+    auth.on('request', (req, res) => {
+      if (!missedAck && req.url === '/v1/auth/studio/maiim/ack' && !req.headers['x-test-phone']) {
+        missedAck = true
+        req.resume()
+        res.writeHead(503).end()
+        return
+      }
+      // Exercise a retryable attachment failure on the real SDK and check
+      // which deliveries the desktop acknowledges before the next download.
+      if (req.url === '/v1/auth/studio/maiim/download' && !req.headers['x-test-phone'] && ++downloads === 1) {
+        req.resume()
+        res.writeHead(503).end()
+        return
+      }
+      const isDefer = req.url === '/v1/auth/studio/maiim/defer'
+      if ((isDefer || req.url === '/v1/auth/studio/maiim/ack') && !req.headers['x-test-phone']) {
+        let body = ''
+        req.on('data', (chunk) => {
+          body += chunk
+        })
+        req.on('end', () => {
+          for (const id of JSON.parse(body).ids) {
+            if (isDefer) deferred.push(id)
+            else if (!desktopAcks.has(id)) desktopAcks.set(id, downloads)
+          }
+        })
+      }
+      serve.call(auth, req, res)
+    })
+  }
+  const first = await receive(wire)
+  const duplicate = await receive(wire)
+  assert.equal(first.id, duplicate.id)
   for (const kind of ['receipt', 'progress', 'result']) {
     const packet = await until(kind, request.id)
+    console.log('Received', kind)
     assert.equal(packet.from.session, target)
     if (kind === 'result') assert.equal(packet.text, answer)
     if (kind === 'progress') assert.equal(JSON.parse(packet.text).state, 'running')
@@ -253,45 +271,51 @@ async function test() {
   await receive(bad)
   await until('error', JSON.parse(bad).id)
   assert.equal(calls, 1)
-  // Re-delivery after completion must resend the stored result without
-  // starting a second local turn, even after another session became active.
-  const previous = outgoing.find((p) => p.kind === 'result' && p.replyTo === request.id)
+  // A repeated submission must not start a second turn, even after
+  // another session became active.
   outgoing.length = 0
-  await receive(wire)
-  const repeated = await until('result', request.id)
-  assert.deepEqual(repeated, previous)
+  assert.equal((await receive(wire)).id, first.id)
   assert.equal(calls, 1)
   const sample = execFileSync('qrencode', ['-o', '-', 'sample image'])
   const image = join(project, '示例.png')
   writeFileSync(image, sample)
-  await app.evaluate(
-    ({ dialog }, { bytes, image }) => {
-      globalThis.samplePng = bytes
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [image] })
-    },
-    { bytes: sample.toString('base64'), image }
-  )
-  for (const [kind, name, size, url] of [
-    ['image', '图片.png', sample.length, 'fixture:photo'],
-    ['file', '笔记.md', 6, 'fixture:file']
+  await app.evaluate(({ dialog }, image) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [image] })
+  }, image)
+  for (const [kind, name, size] of [
+    ['image', '图片.png', sample.length],
+    ['file', '笔记.md', 6]
   ]) {
-    const cloudCustomData = codec(['file', device, target, kind, name, String(size)], text)
-    const packet = JSON.parse(cloudCustomData).studio
-    const msg = {
-      cloudCustomData,
-      type: 'TIMFileElem',
-      conversationType: 'C2C',
-      flow: 'in',
-      from: owner.human,
-      to: account.im_user_id,
-      payload: { fileUrl: url, fileName: name, fileSize: size }
+    const { studio: packet, attachment } = JSON.parse(
+      codec(['file', device, target, kind, name, String(size)], text)
+    )
+    const ticket = await api('maiim/upload', { attachment })
+    assert.equal(new URL(ticket.upload_url).origin, origin)
+    const put = await fetch(ticket.upload_url, {
+      method: 'PUT',
+      headers: ticket.upload_headers,
+      redirect: 'error',
+      body: kind === 'image' ? sample : Buffer.from('备注')
+    })
+    assert(put.ok)
+    const sent = await api('maiim/send', { frame: packet, attachment, file_id: ticket.file_id })
+    if (kind === 'image') {
+      const query = codec(['list', device])
+      const independent = await receive(query)
+      await until('end', JSON.parse(query).id)
+      assert.equal(desktopAcks.get(independent.id), 1)
     }
-    await app.evaluate((_, file) => {
-      globalThis.mockIm.receive(file)
-      globalThis.mockIm.receive(file)
-    }, msg)
     await until('result', packet.id)
+    if (kind === 'image') {
+      assert.deepEqual(deferred, roster.delivery_version >= 2 ? [sent.id] : [])
+      assert.equal(downloads, 2)
+      assert.equal(desktopAcks.get(sent.id), 2)
+      assert.equal(calls, 2)
+      console.log('Download 503, independent catalog ACK and single execution after redelivery passed')
+    }
+    console.log('Received attachment result', kind)
   }
+  assert(missedAck)
   assert.equal(calls, 3)
   await page.locator('article .sent-media img').waitFor()
   const cached = await page.locator('article .sent-media .media-file').getAttribute('title')
@@ -299,12 +323,78 @@ async function test() {
   await page.getByTitle('添加', { exact: true }).click()
   await page.getByText('发送文件或图片到手机', { exact: true }).click()
   await page.getByText('已发送', { exact: true }).first().waitFor({ timeout: 5000 })
-  const upload = await app.evaluate(() => globalThis.upload)
+  async function readOriginal() {
+    await until('attachment', undefined)
+    const ticket = await api('maiim/download', { file_id: attachment.file_id })
+    assert.equal(new URL(ticket.read_url).origin, origin)
+    const res = await fetch(ticket.read_url, { redirect: 'error' })
+    assert(res.ok)
+    return {
+      to: owner.human,
+      data: Buffer.from(await res.arrayBuffer()).toString('base64'),
+      metadata: JSON.stringify({
+        namespace: 'multi-ai-code',
+        version: 2,
+        origin: 'machine',
+        attachment: attachment.attachment,
+        studio: attachment.frame
+      })
+    }
+  }
+  const upload = await readOriginal()
+  console.log('Phone received original')
   assert.equal(upload.to, owner.human)
   assert.equal(upload.data, sample.toString('base64'))
   const checked = JSON.parse(codec(['decode-file'], upload.metadata))
   assert.equal(checked.studio.from.session, target)
   assert.deepEqual(checked.attachment, { kind: 'image', name: '示例.png', size: sample.length })
+  {
+    // Same account, same hostname and project. The already connected window
+    // must learn the new installation without re-scanning its own QR.
+    const dir = mkdtempSync(join(root, 'sibling-'))
+    sibling = await launch(dir)
+    const other = await sibling.firstWindow()
+    await sibling.evaluate(({ BrowserWindow, dialog }, project) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      win.setOpacity(0)
+      win.setIgnoreMouseEvents(true)
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
+    }, project)
+    const second = readFileSync(join(dir, 'installation'), 'utf8')
+    assert.notEqual(second, device)
+    const hash = createHash('sha256')
+      .update(JSON.stringify(['cloud', owner.owner_id, second]))
+      .digest('hex')
+    const secondHome = join(dir, 'profiles', hash, 'codex')
+    mkdirSync(secondHome, { recursive: true })
+    writeFileSync(join(secondHome, 'config.toml'), config)
+    await decide('approve', other, second)
+    console.log('Approved second installation')
+    await other.locator('.account-avatar i.online').waitFor({ timeout: 60000 })
+    assert.deepEqual(new Set((await devices()).devices.map((d) => d.device_id)), new Set([device, second]))
+    await other.locator('.board').getByText('新建会话').click()
+    await other.getByText('选择文件夹').click()
+    await other.locator('dialog input').fill('第二台电脑')
+    await other.locator('dialog .primary').click()
+    await page.getByTitle('协作会话').click()
+    await page.locator('.peer-picker .popover').getByText('第二台电脑').click({ timeout: 45000 })
+    const composer = page.locator('footer textarea')
+    await composer.fill(text)
+    await composer.press('Enter')
+    await page.locator('article .peer').filter({ hasText: '处理完成' }).first().waitFor({ timeout: 45000 })
+    assert.equal(calls, 4)
+    assert.equal(await other.locator('article .bubble').count(), 1)
+    // A fresh grant for one installation must leave the other app online.
+    await other.evaluate(() => window.studio.invoke({ type: 'logout' }))
+    await decide('approve', other, second)
+    console.log('Approved second installation')
+    await other.locator('.account-avatar i.online').waitFor({ timeout: 60000 })
+    await other.locator('.projects .session').filter({ hasText: '第二台电脑' }).waitFor()
+    assert.equal((await devices()).devices.length, 2)
+    assert.equal(await page.locator('.account-avatar i.online').count(), 1)
+    assert.equal(calls, 4)
+    console.log('MaiIM same owner, concurrent installations, live discovery and peer result passed')
+  }
   console.log('Swift ↔ Electron image, document, session isolation and byte-preserving share passed')
   console.log('Swift list, input, receipt, progress, result, UTF-8, routing and duplicate delivery passed')
 }
@@ -314,6 +404,7 @@ test()
     process.exitCode = 1
   })
   .finally(async () => {
+    if (sibling) await sibling.close().catch(() => {})
     if (app) await app.close().catch(() => {})
     for (const server of [auth, model]) {
       server.closeAllConnections()

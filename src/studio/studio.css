@@ -183,6 +183,8 @@ svg {
   padding-bottom: 0;
 }
 .scanHint {
+  max-width: 92%;
+  text-align: center;
   display: flex;
   align-items: center;
   gap: 9px;

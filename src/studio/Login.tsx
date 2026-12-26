@@ -57,6 +57,17 @@ type Props = { login: Login; deviceName: string; run: (a: Action) => Promise<str
 export function LoginPage({ login, deviceName, run }: Props) {
   const scanned = login.status === 'scanned'
   const waiting = scanned || login.status === 'pending'
+  const failure = {
+    network: '无法连接登录服务，请检查网络',
+    timeout: '登录请求超时，请重新扫码',
+    authorization: '设备授权未通过，请重新扫码',
+    rate: '登录请求过于频繁，请稍后再试',
+    upgrade: '请更新 MaiChat 后重新扫码',
+    serviceVersion: '账号服务尚未支持 MaiIM，请联系管理员更新服务',
+    im: '设备 IM 授权暂不可用，请稍后重试',
+    service: '登录服务请求失败，请稍后重试',
+    invalid: '登录服务返回的数据无效，请重新扫码'
+  }[login.reason ?? 'network']
   const hint = {
     offline: '登录服务尚未接入',
     pending: login.png ? (
@@ -71,7 +82,7 @@ export function LoginPage({ login, deviceName, run }: Props) {
         请在 <b>MaiChat</b> 确认
       </>
     ),
-    failed: '无法连接登录服务',
+    failed: login.httpStatus ? failure + '（' + login.httpStatus + '）' : failure,
     expired: '二维码已过期',
     denied: '已取消登录'
   }[login.status]

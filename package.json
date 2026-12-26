@@ -5,23 +5,23 @@
   "main": "out/main/main.js",
   "type": "module",
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "dev": "npm run build:maiim && electron-vite dev",
+    "build:maiim": "node scripts/build-maiim.cjs",
+    "build": "npm run build:maiim && electron-vite build",
     "build:aicli": "node scripts/build-studio-codex.mjs",
     "start": "electron-vite preview",
     "icons": "node scripts/build-icons.mjs",
-    "dist": "npm run icons && electron-vite build && electron-builder --publish never",
-    "dist:mac": "npm run icons && electron-vite build && electron-builder --mac --publish never",
-    "dist:win": "npm run icons && electron-vite build && electron-builder --win --publish never",
+    "dist": "npm run icons && npm run build && electron-builder --publish never",
+    "dist:mac": "npm run icons && npm run build && electron-builder --mac --publish never",
+    "dist:win": "npm run icons && npm run build && electron-builder --win --publish never",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json && node ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json",
     "check:line-width": "node scripts/check-line-width.mjs",
-    "test": "node scripts/test-studio-suite.cjs",
+    "test": "npm run build:maiim && node scripts/test-studio-suite.cjs",
     "test:remote-im": "vitest run --exclude=\".worktrees/**\" tests/electron/remote-im tests/src/remote-im tests/electron/preload.remoteIm.test.ts",
     "postinstall": "electron-rebuild -f -o better-sqlite3,node-pty",
-    "test:studio": "node scripts/test-studio-suite.cjs tests/electron/studio tests/src/studio"
+    "test:studio": "npm run build:maiim && node scripts/test-studio-suite.cjs tests/electron/studio tests/src/studio"
   },
   "dependencies": {
-    "@tencentcloud/lite-chat": "^4.4.0",
     "better-sqlite3": "^11.3.0"
   },
   "devDependencies": {
@@ -45,6 +45,7 @@
     "iconv-lite": "^0.6.3",
     "koffi": "^3.1.5",
     "mermaid": "^11.15.0",
+    "node-gyp": "^11.5.0",
     "node-pty": "^1.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -118,6 +119,11 @@
       "target": "AppImage"
     },
     "extraResources": [
+      {
+        "from": ".cache/maistudio/maiim-sdk/${platform}-${arch}",
+        "to": "maiim",
+        "filter": ["maiim.node", "LICENSE.*", "sdk-manifest.json", "bridge.json"]
+      },
       {
         "from": "bin/aicli/studio/${platform}-${arch}",
         "to": "codex"

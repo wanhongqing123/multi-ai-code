@@ -99,6 +99,41 @@ describe('MaiStudio application-scoped login', () => {
     peers: { C: 'peer-id' }
   }
 
+  it('omits both capability fields for Tencent and rejects mixed, mock and wrong-route grants', async () => {
+    const legacy = {
+      self: 'pc',
+      human: 'owner',
+      peers: {},
+      expires: native.expires,
+      sdkAppId: 17,
+      sig: 'isolated'
+    }
+    for (const im of [
+      legacy,
+      native,
+      { ...legacy, mock: true },
+      { ...legacy, token: 'conflict' },
+      { ...legacy, sig: '' }
+    ]) {
+      const { post, update, ready } = claimFlow(Response.json({ ...grant, im }))
+      const api = new StudioLogin('https://test.invalid/api', 'B', 'desktop', update, ready, post, 'tencent')
+      const flow = api.start()
+      await vi.advanceTimersByTimeAsync(3000)
+      await flow
+      const request = JSON.parse(String(post.mock.calls[0][1].body))
+      expect(request).not.toHaveProperty('maiim_version')
+      expect(request).not.toHaveProperty('maiim_required')
+      if (im === legacy)
+        expect(ready).toHaveBeenCalledWith({
+          owner: 'whq',
+          device: 'B',
+          im: { ...legacy, transport: 'tencent' }
+        })
+      else expect(ready).not.toHaveBeenCalled()
+      expect(JSON.stringify(update.mock.calls)).not.toContain(legacy.sig)
+    }
+  })
+
   it('advertises MaiIM and keeps a native grant out of UI events', async () => {
     const { login, ready, update, post } = claimFlow(Response.json({ ...grant, im: native }))
     const flow = login.start()

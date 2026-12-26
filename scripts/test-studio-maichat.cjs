@@ -17,6 +17,7 @@ const root = mkdtempSync(join(tmpdir(), 'studio-phone-'))
 const swift = join(root, 'phone')
 const codec = (args, input = '') => execFileSync(swift, args, { input, encoding: 'utf8' })
 const auth = localStudio()
+const c2c = process.argv.includes('--tencent') ? require('./studio-c2c-fixture.cjs') : undefined
 const text = '来自手机的中文消息\n第二行 👋'
 const answer = '已收到两行消息。\n处理完成 ✅'
 let app,
@@ -88,13 +89,14 @@ async function test() {
     assert.equal(res.status, 200, path)
     return res.json()
   }
-  const devices = () => api('maiim/roster', {})
+  const devices = () => (c2c ? api('devices') : api('maiim/roster', {}))
+  if (c2c) c2c.prepare(auth, root)
   const owner = await devices()
   assert(owner.mock && owner.human && owner.owner_id)
   const launch = (dir) =>
     electron.launch({
       executablePath: require('electron'),
-      args: [process.cwd()],
+      args: [c2c ? root : process.cwd()],
       env: {
         PATH: process.env.PATH,
         USER: process.env.USER,
@@ -102,6 +104,7 @@ async function test() {
         TMPDIR: dir,
         LANG: 'zh_CN.UTF-8',
         MAISTUDIO_TEST_DIR: dir,
+        MAISTUDIO_IM_TRANSPORT: c2c ? 'tencent' : 'maiim',
         MAISTUDIO_AUTH_ORIGIN: origin,
         HTTP_PROXY: 'http://127.0.0.1:1',
         HTTPS_PROXY: 'http://127.0.0.1:1',
@@ -118,6 +121,7 @@ async function test() {
     win.setIgnoreMouseEvents(true)
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
   }, project)
+  if (c2c) await c2c.install(app)
   const device = readFileSync(join(root, 'installation'), 'utf8')
   const profile = createHash('sha256')
     .update(JSON.stringify(['cloud', owner.owner_id, device]))
@@ -148,19 +152,23 @@ async function test() {
   await page.getByText('已取消登录', { exact: true }).waitFor()
   assert.equal((await devices()).devices.length, 0)
   await page.getByText('刷新二维码', { exact: true }).click()
-  // Simulate a phone that did not negotiate MaiIM. The service must not
-  // register a device as a side effect of the incompatible approval.
-  await decide('approve', page, device, false)
-  await page.getByText('请更新 MaiChat 后重新扫码', { exact: false }).waitFor()
-  assert.equal((await devices()).devices.length, 0)
-  await page.getByText('重新连接', { exact: true }).click()
+  if (!c2c) {
+    // Simulate a phone that did not negotiate MaiIM. The service must not
+    // register a device as a side effect of the incompatible approval.
+    await decide('approve', page, device, false)
+    await page.getByText('请更新 MaiChat 后重新扫码', { exact: false }).waitFor()
+    assert.equal((await devices()).devices.length, 0)
+    await page.getByText('重新连接', { exact: true }).click()
+  }
   await decide('approve')
   await page.locator('.account-avatar i.online').waitFor({ timeout: 60000 })
   const roster = await devices()
   assert.equal(roster.devices.length, 1)
   const account = roster.devices[0]
   assert.equal(account.device_id, device)
-  assert.equal(account.transport, 'maiim')
+  assert.equal(account.transport, c2c ? 'tencent' : 'maiim')
+  const legacy = c2c?.phone(app, owner, account, codec)
+  if (legacy) assert.equal(account.im_user_id, await app.evaluate(() => globalThis.mockIm.userID))
   console.log('QR decode, denial, rescan, owner approval and device enrollment passed')
   const open = async (name) => {
     if (await page.locator('.session').count()) await page.getByTitle('在此项目新建会话').first().click()
@@ -174,7 +182,7 @@ async function test() {
   }
   await open('收件测试')
   await open('前台会话')
-  const receive = (wire) => api('maiim/send', { frame: JSON.parse(wire) })
+  const receive = legacy?.send ?? ((wire) => api('maiim/send', { frame: JSON.parse(wire) }))
   const outgoing = []
   let attachment
   async function fetchNative() {
@@ -192,7 +200,8 @@ async function test() {
   async function until(kind, replyTo) {
     const deadline = Date.now() + 65000
     while (Date.now() < deadline) {
-      await fetchNative()
+      if (legacy) await legacy.drain(outgoing)
+      else await fetchNative()
       const hit = outgoing.find((p) => p.kind === kind && p.replyTo === replyTo)
       if (hit) return hit
       if (kind !== 'error' && outgoing.some((p) => p.kind === 'error' && p.replyTo === replyTo))
@@ -219,7 +228,7 @@ async function test() {
   let downloads = 0
   const desktopAcks = new Map()
   const deferred = []
-  {
+  if (!legacy) {
     const [serve] = auth.listeners('request')
     auth.removeListener('request', serve)
     auth.on('request', (req, res) => {
@@ -252,9 +261,10 @@ async function test() {
       serve.call(auth, req, res)
     })
   }
+  if (legacy) await legacy.send(wire, 'unrelated-test-sender')
   const first = await receive(wire)
   const duplicate = await receive(wire)
-  assert.equal(first.id, duplicate.id)
+  if (!legacy) assert.equal(first.id, duplicate.id)
   for (const kind of ['receipt', 'progress', 'result']) {
     const packet = await until(kind, request.id)
     console.log('Received', kind)
@@ -274,7 +284,10 @@ async function test() {
   // A repeated submission must not start a second turn, even after
   // another session became active.
   outgoing.length = 0
-  assert.equal((await receive(wire)).id, first.id)
+  if (legacy) {
+    await receive(wire)
+    assert.equal((await until('result', request.id)).text, answer)
+  } else assert.equal((await receive(wire)).id, first.id)
   assert.equal(calls, 1)
   const sample = execFileSync('qrencode', ['-o', '-', 'sample image'])
   const image = join(project, '示例.png')
@@ -289,6 +302,11 @@ async function test() {
     const { studio: packet, attachment } = JSON.parse(
       codec(['file', device, target, kind, name, String(size)], text)
     )
+    if (legacy) {
+      await legacy.file(sample, packet, attachment)
+      await until('result', packet.id)
+      continue
+    }
     const ticket = await api('maiim/upload', { attachment })
     assert.equal(new URL(ticket.upload_url).origin, origin)
     const put = await fetch(ticket.upload_url, {
@@ -315,7 +333,7 @@ async function test() {
     }
     console.log('Received attachment result', kind)
   }
-  assert(missedAck)
+  if (!legacy) assert(missedAck)
   assert.equal(calls, 3)
   await page.locator('article .sent-media img').waitFor()
   const cached = await page.locator('article .sent-media .media-file').getAttribute('title')
@@ -341,14 +359,14 @@ async function test() {
       })
     }
   }
-  const upload = await readOriginal()
+  const upload = legacy ? await legacy.original() : await readOriginal()
   console.log('Phone received original')
   assert.equal(upload.to, owner.human)
   assert.equal(upload.data, sample.toString('base64'))
   const checked = JSON.parse(codec(['decode-file'], upload.metadata))
   assert.equal(checked.studio.from.session, target)
   assert.deepEqual(checked.attachment, { kind: 'image', name: '示例.png', size: sample.length })
-  {
+  if (!legacy) {
     // Same account, same hostname and project. The already connected window
     // must learn the new installation without re-scanning its own QR.
     const dir = mkdtempSync(join(root, 'sibling-'))

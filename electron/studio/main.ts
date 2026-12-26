@@ -11,7 +11,8 @@ import { StudioLogin, installation, type Identity } from './auth'
 import { CodexServer, type Json } from './codex'
 import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
-import { connectMaiIm } from './maiim'
+import { startupRoute, workstation } from './workstationFactory'
+import type { WorkstationChannel, WorkstationIdentity } from './workstation'
 import { confirmFullAccess, dismissFullAccess } from './fullAccess'
 import { saveSkill } from './additions'
 import { Studio } from './studio'
@@ -45,6 +46,8 @@ let login: Login = { status: 'offline' },
   problem = ''
 let access: CodexAccess | undefined
 let workspaceVisible = false
+const route = startupRoute(process.env.MAISTUDIO_IM_TRANSPORT)
+let channel: WorkstationChannel | undefined
 let imStarted = false
 let ownerProfile: OwnerProfile | undefined
 let expires: NodeJS.Timeout | undefined
@@ -72,7 +75,8 @@ const auth = new StudioLogin(
   activate,
   // Route QR request, polling and cancellation through the same system
   // network settings as Electron. Never retry a one-time claim on another path.
-  (url, init) => net.fetch(url, init)
+  (url, init) => net.fetch(url, init),
+  route
 )
 
 function update() {
@@ -107,6 +111,7 @@ function shutdown() {
   access?.close()
   access = undefined
   imStarted = false
+  channel = undefined
   ownerProfile = undefined
   server?.close()
   try {
@@ -120,7 +125,7 @@ function shutdown() {
   problem = ''
   picked.clear()
 }
-function home(identity: Identity) {
+function home(identity: WorkstationIdentity) {
   const hash = createHash('sha256')
     .update(JSON.stringify([identity.im ? 'cloud' : 'local', identity.owner, identity.device]))
     .digest('hex')
@@ -133,8 +138,11 @@ function activate(identity: Identity) {
   const db = new StudioDatabase(home(identity))
   let active: Studio
   try {
+    if (identity.im && authOrigin) {
+      channel = workstation(route, authOrigin, identity, home(identity), (url, init) => net.fetch(url, init))
+    }
     active = new Studio(
-      identity,
+      channel?.identity ?? { owner: identity.owner, device: identity.device },
       db.load(),
       (state, writes) => db.save(state, writes),
       update,
@@ -176,38 +184,29 @@ function activate(identity: Identity) {
 }
 
 function startIm(active: Studio) {
-  const identity = active.self
-  if (!identity.im || imStarted || !authOrigin) return
+  if (!channel || imStarted) return
   imStarted = true
-  // Bind all requests to the same verified origin used to acquire the grant.
-  const transport = connectMaiIm(
-    authOrigin,
-    device,
-    identity.im,
-    home(identity),
-    {
-      profile(value) {
-        if (studio !== active) return
-        ownerProfile = value
-        update()
-      },
-      online: (ready) => active.box.onlineChanged(ready),
-      roster: (peers) => active.box.updatePeers(peers),
-      expired: () => {
-        if (studio !== active) return
-        shutdown()
-        sizeWindow(false)
-        login = { status: 'expired' }
-        update()
-      },
-      receive(from, data, file) {
-        // Leave delivery unacknowledged if Codex needs a fresh sign-in.
-        if (studio !== active || access?.phase !== 'ready') throw Error('工作区暂不可用')
-        return active.box.receive(from, data, file)
-      }
+  const transport = channel.subscribe({
+    profile(value) {
+      if (studio !== active) return
+      ownerProfile = value
+      update()
     },
-    (url, init) => net.fetch(url, init)
-  )
+    online: (ready) => active.box.onlineChanged(ready),
+    roster: (peers, grants) => active.box.updatePeers(peers, grants),
+    expired: () => {
+      if (studio !== active) return
+      shutdown()
+      sizeWindow(false)
+      login = { status: 'expired' }
+      update()
+    },
+    receive(from, data, file) {
+      // Leave delivery unacknowledged if Codex needs a fresh sign-in.
+      if (studio !== active || access?.phase !== 'ready') throw Error('工作区暂不可用')
+      return active.box.receive(from, data, file)
+    }
+  })
   active.box.attach(transport)
 }
 

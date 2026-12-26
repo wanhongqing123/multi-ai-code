@@ -18,7 +18,7 @@ MaiStudio 与 Multi-AI Code 是独立维护的桌面产品，暂时共用本仓�
 
 | 路由 | 输入与响应 |
 | --- | --- |
-| /v1/auth/studio/request | app_id 固定 maistudio，device_id、device_name、platform、code_challenge 和 maiim_version=1、maiim_required=true。返回 request_id、qr_png_base64、六位字符串 display_code、expires_in 秒，最长 120 秒 |
+| /v1/auth/studio/request | app_id 固定 maistudio，device_id、device_name、platform、code_challenge。仅 MaiIM 线路添加 maiim_version=1、maiim_required=true。返回 request_id、qr_png_base64、六位字符串 display_code、expires_in 秒，最长 120 秒 |
 | /v1/auth/studio/claim | app_id、device_id、request_id、verifier。202 的 status 为 pending 或 scanned，denied 表示拒绝，410 表示过期。批准后返回下方 200 数据 |
 | /v1/auth/studio/cancel | 与 claim 同一组字段。切换本地模式、重试或退出时取消旧请求，迟到的授权须失效 |
 
@@ -31,13 +31,32 @@ POST `/v1/auth/studio/approve` 或 `/v1/auth/studio/deny`。桌面领取完成�
 桌面登录和 Codex 账号就绪后会发出 changed 提示，手机再请求该设备的会话列表。
 选择设备和会话后发送文本，执行结果回到相同设备和会话。
 
-账号服务通过 `MAICHAT_STUDIO_ENABLED=1` 启用 Studio 路由。新桌面要求服务返回
+账号服务通过 `MAICHAT_STUDIO_ENABLED=1` 启用 Studio 路由。选择 MaiIM 时桌面要求服务返回
 `maiim_version=1` 后才展示二维码。旧手机未确认 MaiIM 能力时，服务通过 409
 `studio_maiim_required` 拒绝授权。桌面提示更新，拒绝提交到其他通道。
 
+## 工作站通道
+
+`electron/studio/workstation.ts` 定义工作站公共接口。主进程启动时读取一次
+`MAISTUDIO_IM_TRANSPORT`，默认 `maiim`，另可选 `tencent`。修改后需完全退出并重启。
+非法值会阻止启动。扫码申请与 `workstationFactory.ts` 使用同一选择，拒绝不匹配的凭据。
+`Studio` 和 `Mailbox` 只收到主账号、安装身份及公开名录，密钥留在授权和适配器内。
+
+- `subscribe` 订阅在线状态、资料、设备目录和单项消息，退出时调用 `close` 释放当前订阅。
+- `send` 传输原有的目录、输入、回执、进度和结果帧。具备目标授权代次时可用 `sendText` 定向发送。
+- `sendFile` 返回发送结果。收到附件后先校验发件人、目标与重复 ID，再用 `load` 读取原件。
+- `receive` 成功表示本地处理完成。MaiIM 对成功项逐项确认，暂时失败项在支持时单独延期。
+  腾讯 C2C 没有相同的延期接口，沿用业务帧回执。任一线路超时都不切换提供方。
+- 持久队列保留首次发送的线路和授权代次，重启时拒绝跨线路重放。设备重新授权后需重新获取会话列表。
+
+腾讯线路申请时省略两个 MaiIM 字段，即使手机批准时声明支持 MaiIM，也只接受旧格式的
+`sdkAppId` 和 `sig`。主进程按需加载 Lite Chat。只接受发给当前设备的已授权 C2C 消息，
+附件元数据与原生文件名、长度必须一致。腾讯名录来自本次授权快照，重新扫码会更新名录，
+并分配新的本地代次，避免上一轮的待发任务跨授权重投。两条线路均不转发跨账号工作站请求。
+
 ## MaiIM C++ SDK
 
-MaiChat 仓库的 `MaiChat/MaiIM/MaiIM.cpp` 和 `MaiIM.h` 是两端唯一的 SDK 实现。
+MaiChat 仓库的 `MaiChat/MaiIM/MaiIM.cpp` 和 `MaiIM.h` 提供 MaiIM 线路共用的 SDK 实现。
 Qt 调用 `MaiIM::Client`，Electron 通过 `native/maiim/bridge.cc` 绑定同一实现的 C ABI。
 MaiChat 生成带版本清单的 SDK，MaiStudio 直接链接该包的静态库。桥接层只管理对象生命周期和
 UTF-8 参数。C++ 负责创建消息、验证身份与路由、投递流程、文件传输步骤和收件确认。
@@ -89,7 +108,7 @@ after 和 next_cursor 仅由 SDK 管理，重新扫码建立新实例时传入�
 收发复用已有 Mailbox、会话历史、草稿及模型工具。附件的输入帧带 attachment 和 file_id，
 电脑分享使用 attachment 帧。服务端只存路由、帧和对象引用。进度尽力发送，不回放历史进度。
 此版本使用 Studio 专用投递接口，未将安装注册成普通 MaiChat 桌面登录。
-新版 MaiStudio 不携带腾讯 IM SDK。
+使用 MaiIM 时无需初始化腾讯 IM SDK。
 
 ## 腾讯 IM 业务消息协议的三端维护约定
 
@@ -97,7 +116,7 @@ after 和 next_cursor 仅由 SDK 管理，重新扫码建立新实例时传入�
 
 该业务协议可以不向后兼容，无需支持新旧协议混用。每次变更都必须同步修改 MaiChat、Multi-AI Code 和 MaiStudio 三端代码，按同一版协议使用同一组消息样例联调，并记录各端版本。仓库拆分后仍遵循这一约定。
 
-历史兼容范围包括已发布的旧版 Studio。新版 MaiStudio 单独使用 MaiIM。Multi-AI Code 2.x 普通文本使用腾讯 C2C 和 `multi-ai-code` v2 元数据，按项目选择活跃会话。MaiChat iOS 另行分流下述 `maistudio.session` v1 自定义消息。旧客户端共用[腾讯 IM 附件约定](tencent-im-attachments.md)。2.x 处理普通附件，跳过带 Studio 会话地址的消息。
+历史兼容范围包括已发布的旧版 Studio。新版 MaiStudio 指定腾讯线路时沿用相同的消息格式。Multi-AI Code 2.x 普通文本使用腾讯 C2C 和 `multi-ai-code` v2 元数据，按项目选择活跃会话。MaiChat iOS 另行分流下述 `maistudio.session` v1 自定义消息。旧客户端共用[腾讯 IM 附件约定](tencent-im-attachments.md)。2.x 处理普通附件，跳过带 Studio 会话地址的消息。
 
 三端联调时至少验证以下场景。
 
@@ -131,7 +150,7 @@ MaiIM 直接传递 JSON 帧。普通文本、群消息、旧命名空间、未�
 
 正文非空、最多 8000 UTF-8 字节，整帧最多 10000 字节。超长结果只通知在原会话查看。ID 使用 1 到 96 字符的字母数字或 _ : @ . - 组合，保留 owner/inbox、catalog，避免对象原型名。回复和进度携带原始请求 ID。进度尽力传送，桌面以启动响应和启动通知中较早到达者发送一次 running，接收端不得让迟到的进度覆盖终态。手机按设备和会话二元组分聊天记录与未读，不能按好友 ID 单独归并。
 
-源设备、源会话、消息 ID 三元组用于去重。重发同一输入只能重用原 ID 与正文。已接收的任务与最近回执在本机保存，崩溃时未确认执行结果的任务标为中断，不自动重放。MaiIM 在授权有效期内支持拉取未确认的消息，接收确认与模型执行完成分别记录。旧腾讯路径通过在线自定义消息收发，关闭普通聊天未读、摘要和离线推送，不保证离线历史补拉。目录结果按请求 ID 合并，尚无分页和分片。
+源设备、源会话、消息 ID 三元组用于去重。重发同一输入只能重用原 ID 与正文。已接收的任务与最近回执在本机保存，崩溃时未确认执行结果的任务标为中断，不自动重放。MaiIM 在授权有效期内支持拉取未确认的消息，接收确认与模型执行完成分别记录。腾讯路径通过在线自定义消息收发，关闭普通聊天未读、摘要和离线推送，不保证离线历史补拉。目录结果按请求 ID 合并，尚无分页和分片。
 
 ## 本机执行
 

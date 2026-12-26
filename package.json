@@ -22,6 +22,7 @@
     "test:studio": "npm run build:maiim && node scripts/test-studio-suite.cjs tests/electron/studio tests/src/studio"
   },
   "dependencies": {
+    "@tencentcloud/lite-chat": "^4.4.0",
     "better-sqlite3": "^11.3.0"
   },
   "devDependencies": {

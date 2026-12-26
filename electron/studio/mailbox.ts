@@ -1,7 +1,8 @@
+import type { WorkstationSubscription } from './workstation'
 import { outgoingFile, type IncomingFile } from './phoneFiles'
 import type { Picked } from './types'
 import { randomUUID } from 'node:crypto'
-import type { Identity } from './auth'
+import type { WorkstationIdentity as Identity } from './workstation'
 import type { Contact, Thread, Item } from './types'
 import {
   DeliveryRejected,
@@ -12,8 +13,7 @@ import {
   frame,
   encode,
   type Address,
-  type Packet,
-  type Transport
+  type Packet
 } from './protocol'
 
 export interface Mail {
@@ -21,7 +21,7 @@ export interface Mail {
   seen: Record<string, Packet>
   outgoing: Record<string, Packet>
   // Pre-migration rows lack a route. Never submit them to a new service.
-  pending: (Packet & { via?: 'maiim'; sourceGrant?: string; targetGrant?: string })[]
+  pending: (Packet & { via?: string; sourceGrant?: string; targetGrant?: string })[]
 }
 export function mail(): Mail {
   return { seen: {}, outgoing: {}, pending: [] }
@@ -34,7 +34,7 @@ export class Mailbox {
   private remote = new Map<string, Map<string, Contact>>()
   private requests = new Map<string, { id: string; entries: Map<string, Contact> }>()
   private sending = false
-  private transport?: Transport
+  private transport?: WorkstationSubscription
   private online = false
   private closed = false
   private retry?: NodeJS.Timeout
@@ -50,7 +50,7 @@ export class Mailbox {
   get connected() {
     return this.online && !this.closed && !!this.transport
   }
-  attach(t: Transport) {
+  attach(t: WorkstationSubscription) {
     if (this.closed) {
       t.close()
       return
@@ -78,14 +78,18 @@ export class Mailbox {
   }
   // Only the authenticated directory can add peers. Drop stale catalog replies
   // immediately, even if they arrive between removal and the next refresh.
-  updatePeers(peers: Record<string, string>) {
+  updatePeers(peers: Record<string, string>, grants?: Record<string, string>) {
     const im = this.self.im
     if (!im || this.closed) return
     const previous = im.peers
+    // A reauthorized device may retain its IM address. Invalidate the old
+    // catalog and its pending correlation ID when only the grant changes.
+    const previousGrants = im.grants
+    im.grants = grants
     im.peers = peers
     let changed = false
     for (const device of new Set([...Object.keys(previous), ...Object.keys(peers)])) {
-      if (previous[device] === peers[device]) continue
+      if (previous[device] === peers[device] && previousGrants?.[device] === grants?.[device]) continue
       changed = true
       this.remote.delete(device)
       this.requests.delete(device)
@@ -302,7 +306,7 @@ export class Mailbox {
     const im = this.self.im
     this.state.pending.push({
       ...p,
-      via: 'maiim',
+      via: im?.transport,
       sourceGrant: im?.grant_id,
       targetGrant: im?.grants?.[p.to.device]
     })
@@ -321,7 +325,8 @@ export class Mailbox {
           // Never replay an unresolved job over a different channel after login.
           if (
             !user ||
-            via !== 'maiim' ||
+            !via ||
+            via !== im.transport ||
             sourceGrant !== im.grant_id ||
             targetGrant !== im.grants?.[p.to.device]
           )

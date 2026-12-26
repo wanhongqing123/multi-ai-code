@@ -546,6 +546,14 @@ it('updates sibling catalogs from the authenticated roster and rejects a removed
   b.box.updatePeers({ C: 'im-C' })
   await tick()
   expect(messages.filter((m) => m.kind === 'list')).toHaveLength(1)
+  // Same installation and IM identity, but a fresh authorization invalidates
+  // the outstanding catalog and any late responses from the previous epoch.
+  b.box.updatePeers({ C: 'im-C' }, { C: 'new-grant' })
+  await tick()
+  expect(messages.filter((m) => m.kind === 'list')).toHaveLength(2)
+  b.box.receive('im-C', encode(entry))
+  b.box.receive('im-C', encode(end))
+  expect(b.box.contacts().map((c) => c.device)).toEqual(['B'])
   b.box.updatePeers({})
   b.box.receive('im-C', encode(entry))
   b.box.receive('im-C', encode(end))
@@ -564,7 +572,7 @@ it('keeps the old outbox from crossing transports and continues with new message
   b.data.mail.outgoing[old.id]=old
   b.self.im = {
     self: 'im-B', human:'A', peers:{C:'im-C'}, expires:Date.now()+60000,
-    transport:'maiim',token:'test'
+    transport:'maiim'
   }
   observe(b)
   await tick()
@@ -595,4 +603,22 @@ it('does not retarget a queued peer input to a reauthorized installation', async
   expect(sendText).toHaveBeenCalledTimes(1)
   expect(sendText).toHaveBeenCalledWith({...packet,id:'b-currentc-current'},'c-current')
   b.close()
+})
+
+
+// A restart with another provider can reuse the owner and device identifiers.
+// The route on a queued request must still match before it leaves this host.
+it.each([['maiim','tencent'],['tencent','maiim']])('does not replay %s items over %s', async (via, selected) => {
+  const host = start('B')
+  const source = host.create('/work', 'cross-route')
+  const packet = frame(host.box.addr(source), { device: 'C', session: '42' }, 'input', 'original')
+  host.self.im!.transport = selected
+  host.data.mail.pending.push({ ...packet, via })
+  host.data.mail.outgoing[packet.id] = packet
+  observe(host)
+  await tick()
+  expect(messages.some(m => m.id === packet.id)).toBe(false)
+  expect(host.data.mail.pending).toEqual([])
+  expect(host.data.mail.outgoing).toEqual({})
+  host.close()
 })

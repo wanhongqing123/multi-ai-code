@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { validId, type Identity } from './auth'
-import type { OutgoingFile } from './phoneFiles'
+import { validId } from './auth'
+import type { WorkstationIdentity as Identity } from './workstation'
 import type { Contact } from './types'
 
 // Authenticated session frames and verified file envelopes only. Never interpret ordinary chat, 2.x text tags,
@@ -20,13 +20,6 @@ export type Packet = {
 // A definitive refusal must not block unrelated messages behind the failed
 // frame. Network errors stay retryable with the exact same frame ID.
 export class DeliveryRejected extends Error {}
-export interface Transport {
-  send(user: string, data: string): Promise<void>
-  // Peers registered with a grant support the SDK's typed session route.
-  sendText?(packet: Packet, epoch: string): Promise<void>
-  sendFile?(file: OutgoingFile): Promise<void>
-  close(): void
-}
 export const phone: Address = { device: 'owner', session: 'inbox' }
 export function frame(
   from: Address,

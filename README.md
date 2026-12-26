@@ -7,7 +7,7 @@
 | Multi-AI Code 2.x | `main` | 该分支的 README 和构建脚本 |
 | MaiStudio | `refactor/3.0` | `src/studio/`、`electron/studio/preload.ts`、`electron/studio/main.ts` |
 
-MaiStudio 使用 [MaiIM C++ SDK](docs/design/maistudio.md#maiim-c-sdk)。消息传输和账号授权由配套的 MaiChat 服务提供。
+MaiStudio 的 [TypeScript 工作站接口](docs/design/maistudio.md#工作站通道) 默认使用 MaiIM，也支持腾讯 IM。扫码授权由配套的 MaiChat 服务提供。
 以下命令和说明适用于当前分支的 MaiStudio。
 
 ## 开发启动
@@ -49,6 +49,7 @@ npm run dev
 
 - 从当前 Codex 子模块的 Git 对象或官方上游提取固定提交，独立构建到 bin/aicli/studio。无需切换子模块。构建缓存位于 .cache/maistudio。
 - 未配置账号服务时，源码开发窗口提供「本地开发」。扫码账号和本地开发分开保存。独立授权 Codex 后，选择项目目录并新建会话。通过输入框旁的 @ 联系其他会话。
+- `MAISTUDIO_IM_TRANSPORT` 取 `maiim`（默认）或 `tencent`。完全退出 MaiStudio 后设置环境变量，再启动并扫码。同一次启动的所有登录都使用所选线路，失败时不会自动换线。要测试同账号跨电脑协作，请把两台电脑设为同一线路。
 - `MAISTUDIO_AUTH_ORIGIN` 指向实现了[设备授权和会话协议](docs/design/maistudio.md)的服务源。支持 HTTPS 根地址或带 /api 的网关地址，末尾不带斜杠。打包版默认使用 MaiChat 的 https://ichat.life/api，服务端需单独启用 Studio 路由。不要把旧 desktop 登录接口配置为替代服务。
 - 构建正式内核使用 `npm run build:aicli`。正式包检查内核版本、平台文件和摘要，拒绝开发内核。当前分支未正式发布。
 
@@ -97,9 +98,12 @@ NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-deskt
 
 ```sh
 NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs
+NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs --tencent
 ```
 
 脚本在随机回环端口启动 MaiChat 的独立测试服务，用 Swift 读取桌面显示的二维码，
 验证拒绝、重新扫码和设备登记。iOS 的实际编解码器生成会话列表请求和中文多行输入，
-并解析桌面返回的回执、进度和最终结果。两套独立的 Electron 实例共用本地账号，验证第二台电脑上线、同账号协作、重登和原件回传。模型和对象存储使用隔离替身。
+并解析桌面返回的回执、进度和最终结果。默认线路用两个独立的 Electron 实例验证第二台电脑上线、同账号协作、重登和原件回传。
+`--tencent` 在独立测试进程中模拟腾讯 C2C 收发和原件下载，验证登录协商、消息过滤、回执和附件。
+两条线路都模拟模型和对象存储。
 不使用真实手机登录态，不会发送线上 IM，退出时清理独立测试目录。

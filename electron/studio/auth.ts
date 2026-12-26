@@ -1,18 +1,18 @@
+import type { WorkstationDirectory } from './workstation'
+import type { WorkstationRoute } from './workstationFactory'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Login, LoginFailure } from './types'
 // This credential grants only the approved installation access to the
 // corresponding owner's Studio inbox. It never enters the renderer or SQLite.
-export interface MaiGrant {
-  self: string
-  human: string
-  peers: Record<string, string>
-  expires: number
+export interface TencentGrant extends WorkstationDirectory {
+  transport: 'tencent'
+  sdkAppId: number
+  sig: string
+}
+export interface MaiGrant extends WorkstationDirectory {
   transport: 'maiim'
-  // Opaque authorization generations are interpreted by the shared SDK.
-  grant_id?: string
-  grants?: Record<string, string>
   delivery_version?: number
   token: string
   nickname?: string
@@ -21,7 +21,7 @@ export interface MaiGrant {
 export interface Identity {
   owner: string
   device: string
-  im?: MaiGrant
+  im?: MaiGrant | TencentGrant
 }
 export function installation(dir: string) {
   const path = join(dir, 'installation')
@@ -81,7 +81,8 @@ export class StudioLogin {
     private name: string,
     private update: (login: Login) => void,
     private ready: (identity: Identity) => void,
-    private request: (url: string, init: RequestInit) => Promise<Response> = fetch
+    private request: (url: string, init: RequestInit) => Promise<Response> = fetch,
+    private readonly route: WorkstationRoute = 'maiim'
   ) {
     if (origin) {
       const u = new URL(origin)
@@ -152,8 +153,7 @@ export class StudioLogin {
       const { data: r } = await this.post('request', {
         ...base,
         device_name: this.name,
-        maiim_version: 1,
-        maiim_required: true,
+        ...(this.route === 'maiim' ? { maiim_version: 1, maiim_required: true } : {}),
         platform: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux',
         code_challenge: createHash('sha256').update(verifier).digest('base64url')
       })
@@ -181,7 +181,7 @@ export class StudioLogin {
       }
       // An older service may ignore capability fields. Cancel before showing
       // its QR, so a scan cannot enroll the installation on another network.
-      if (r.maiim_version !== 1) {
+      if (this.route === 'maiim' && r.maiim_version !== 1) {
         revoke()
         throw new LoginError('serviceVersion')
       }
@@ -218,22 +218,43 @@ export class StudioLogin {
           !validPeers(im.peers, this.id, im.self, im.human)
         )
           throw new LoginError('invalid')
-        if (im.transport !== 'maiim') throw new LoginError('upgrade')
-        if (typeof im.token !== 'string' || !/^[!-~]{1,4096}$/.test(im.token)) throw new LoginError('invalid')
-        // Only validate the shape here. The SDK authenticates the roster
-        // and binds operations to the grant active at creation time.
-        if (
-          (im.grant_id !== undefined && !validId(im.grant_id)) ||
-          (im.grants !== undefined &&
-            (!im.grants ||
-              typeof im.grants !== 'object' ||
-              Array.isArray(im.grants) ||
-              Object.entries(im.grants).some(
-                ([id, grant]) => !Object.hasOwn(im.peers, id) || !validId(grant)
-              ))) ||
-          (im.delivery_version >= 2 && (!im.grant_id || !im.grants))
-        )
-          throw new LoginError('invalid')
+        // Legacy claims omit the transport. Do not infer a provider from a
+        // partial response, and never pass fixture credentials to a live SDK.
+        if (this.route === 'tencent') {
+          if (
+            im.transport !== undefined ||
+            im.token !== undefined ||
+            im.grants !== undefined ||
+            im.grant_id !== undefined ||
+            im.sig === 'mock-only' ||
+            (im.mock !== undefined && im.mock !== false) ||
+            !Number.isSafeInteger(im.sdkAppId) ||
+            im.sdkAppId <= 0 ||
+            typeof im.sig !== 'string' ||
+            !/^[!-~]{1,4096}$/.test(im.sig)
+          )
+            throw new LoginError('invalid')
+          im.transport = this.route
+        } else {
+          if (im.transport !== 'maiim') throw new LoginError('upgrade')
+          if (im.sig !== undefined || im.sdkAppId !== undefined) throw new LoginError('invalid')
+          if (typeof im.token !== 'string' || !/^[!-~]{1,4096}$/.test(im.token))
+            throw new LoginError('invalid')
+          // Only validate the shape here. The SDK authenticates the roster
+          // and binds operations to the grant active at creation time.
+          if (
+            (im.grant_id !== undefined && !validId(im.grant_id)) ||
+            (im.grants !== undefined &&
+              (!im.grants ||
+                typeof im.grants !== 'object' ||
+                Array.isArray(im.grants) ||
+                Object.entries(im.grants).some(
+                  ([id, grant]) => !Object.hasOwn(im.peers, id) || !validId(grant)
+                ))) ||
+            (im.delivery_version >= 2 && (!im.grant_id || !im.grants))
+          )
+            throw new LoginError('invalid')
+        }
         this.cancel = undefined
         this.generation++
         this.ready({ owner: data.owner_id, device: this.id, im })

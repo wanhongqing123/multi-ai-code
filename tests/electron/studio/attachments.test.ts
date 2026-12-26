@@ -102,7 +102,6 @@ it('keeps a temporary media failure out of seen and accepts its later redelivery
         self: 'pc-im',
         human: 'phone',
         peers: {},
-        token: 'test',
         expires: Date.now() + 60000
       }
     },

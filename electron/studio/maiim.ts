@@ -4,17 +4,10 @@ import { validMedia } from '../remote-im/attachment'
 import { validId, validPeers, type MaiGrant } from './auth'
 import type { Json } from './codex'
 import { openMaiIM, type Request, type SessionRoute } from './maiimNative'
-import { incomingMedia, type IncomingFile, type OutgoingFile } from './phoneFiles'
-import { DeliveryRejected, type Transport } from './protocol'
+import { incomingMedia, type OutgoingFile } from './phoneFiles'
+import { DeliveryRejected } from './protocol'
+import type { WorkstationEvents as Hooks, WorkstationSubscription } from './workstation'
 import type { OwnerProfile } from './types'
-
-interface Hooks {
-  online: (ready: boolean) => void
-  expired: () => void
-  roster: (peers: Record<string, string>) => void
-  profile: (value: OwnerProfile) => void
-  receive: (sender: string, wire: string, file?: IncomingFile) => void | Promise<void>
-}
 
 function profile(value: Json): OwnerProfile {
   const nickname = typeof value.nickname === 'string' ? value.nickname.trim() || undefined : undefined
@@ -247,7 +240,7 @@ export function connectMaiIm(
   root: string,
   hooks: Hooks,
   request: Request = fetch
-): Transport {
+): WorkstationSubscription {
   const client = new MaiIMClient(origin, device, im, hooks, request)
   const receive: Listener = async ({ data }) => {
     for (const item of data) {

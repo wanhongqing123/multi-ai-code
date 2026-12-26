@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import type { Identity } from './auth'
+import type { WorkstationIdentity as Identity } from './workstation'
 import type { Json, Respond, Server } from './codex'
 import { listAdditions, prepareExtras, type NativeEntry } from './additions'
 import { prepareSchedule, describeSchedule } from './schedules'

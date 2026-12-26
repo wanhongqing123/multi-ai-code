@@ -28,7 +28,8 @@ function start(path: string) {
         transport: 'maiim' as const,
         human: 'phone',
         self: 'demo',
-        token: 'never-persist-this',
+        // Deliberately inject an extra field to test the persistence allowlist.
+        ...{ token: 'never-persist-this' },
         expires: Date.now() + 100000,
         peers: {}
       }
@@ -249,7 +250,8 @@ it('restores a MaiIM outbox with stable frame IDs under a new device grant', asy
   const { h: restored } = start(path)
   expect(restored.data.mail.pending).toEqual(pending)
   expect(JSON.stringify(restored.data)).not.toContain(im.token)
-  restored.self.im = { ...im, token: 'renewed' }
+  const renewed = { ...im, token: 'renewed' }
+  restored.self.im = renewed
   const sent: Json[] = []
   restored.box.attach({close() {}, async send(_, wire) { sent.push(JSON.parse(wire)) }})
   restored.box.onlineChanged(true)

@@ -66,3 +66,22 @@ it.each(['codex/codex', 'codex/codex-code-mode-host', 'maiim/maiim.node', 'maiim
 it('does not sign or verify unrelated installer targets', () => {
   for (const file of ['setup.exe', 'app.zip', 'app.dmg.blockmap']) artifactBuildCompleted({ file })
 })
+
+it('grants JIT only to the embedded standalone Code Mode helper among native resources', async () => {
+  const { nativeEntitlements } = await import('./studio-sign-mac.cjs')
+  const app = join('stage', 'MaiStudio.app')
+  const dir = join(app, 'Contents/Resources/codex')
+  const plist = readFileSync(nativeEntitlements(app, join(dir, 'codex-code-mode-host')), 'utf8')
+  expect(plist.match(/<key>.*?<\/key>/g)).toEqual(['<key>com.apple.security.cs.allow-jit</key>'])
+  expect(plist).toMatch(/allow-jit<\/key>\s*<true\/>/)
+  expect(nativeEntitlements(app, join(dir, 'codex'))).toBeUndefined()
+  expect(nativeEntitlements(app, join(app, 'Contents/Frameworks/codex-code-mode-host'))).toBeUndefined()
+})
+
+it('checks tool output and correlation even if a failed turn exits normally', async () => {
+  const { hasMarker } = await import('./verify-studio-code-mode.cjs')
+  const result = { type: 'custom_tool_call_output', call_id: 'local_probe', output: 'gRPC BrokenPipe' }
+  expect(hasMarker([result])).toBe(false)
+  expect(hasMarker([{ ...result, call_id: 'other', output: 'STUDIO_EXEC_42' }])).toBe(false)
+  expect(hasMarker([{ ...result, output: [{ type: 'input_text', text: 'STUDIO_EXEC_42' }] }])).toBe(true)
+})

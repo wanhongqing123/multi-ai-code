@@ -5,7 +5,8 @@ const { spawnSync } = require('node:child_process')
 const { existsSync, readFileSync, readdirSync, writeFileSync, realpathSync } = require('node:fs')
 const { join, basename, resolve, relative, sep } = require('node:path')
 const codesign = '/usr/bin/codesign'
-const plist = join(__dirname, '../build/maistudio-entitlements.plist')
+const electronPlist = join(__dirname, '../build/maistudio-entitlements.plist')
+const codeModePlist = join(__dirname, '../build/maistudio-code-mode-entitlements.plist')
 const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function run(tool, args) {
   const r = spawnSync(tool, args, { encoding: 'utf8', timeout: 120000 })
@@ -94,11 +95,17 @@ function manifests(app) {
   }
 }
 
-function signItem(path, signer, keychain, jit = false, disk = false) {
+// The standalone V8 host does not inherit Electron's entitlements. Give
+// only that specific helper JIT access, without the app's microphone grant.
+function nativeEntitlements(app, path) {
+  if (path === join(app, 'Contents/Resources/codex/codex-code-mode-host')) return codeModePlist
+}
+
+function signItem(path, signer, keychain, plist) {
   const args = ['--force', '--sign', signer.hash, '--timestamp']
-  if (!disk) args.push('--options', 'runtime')
+  args.push('--options', 'runtime')
   if (keychain) args.push('--keychain', keychain)
-  if (jit) args.push('--entitlements', plist)
+  if (plist) args.push('--entitlements', plist)
   console.log('Signing', basename(path))
   run(codesign, [...args, path])
 }
@@ -124,14 +131,19 @@ function sign({ app, identity, keychain }) {
     if (path.includes('.app/Contents/MacOS/')) continue
     const framework = path.match(/\/([^/]+)\.framework\/Versions\/[^/]+\/([^/]+)$/)
     if (framework && framework[1] === framework[2]) continue
-    signItem(path, signer, keychain)
+    signItem(path, signer, keychain, nativeEntitlements(app, path))
   }
-  for (const bundle of bundles) signItem(bundle, signer, keychain, bundle.endsWith('.app'))
+  for (const bundle of bundles)
+    signItem(bundle, signer, keychain, bundle.endsWith('.app') ? electronPlist : undefined)
   refresh()
-  signItem(app, signer, keychain, true)
+  signItem(app, signer, keychain, electronPlist)
   run(codesign, ['--verify', '--deep', '--strict', app])
   for (const path of binaries) assertSignature(path, signer.team)
   manifests(app)
+  // Verify the final sealed app before packaging the DMG. Signature
+  // validity alone cannot tell us if the helper can initialize its runtime.
+  const cli = join(app, 'Contents/Resources/codex/codex')
+  console.log(run(process.execPath, [join(__dirname, 'verify-studio-code-mode.cjs'), cli]).trim())
   console.log('Verified Developer ID, runtime and secure timestamps:', binaries.length, 'Mach-O files')
 }
 
@@ -140,4 +152,4 @@ function sign({ app, identity, keychain }) {
 function artifactBuildCompleted({ file }) {
   if (file?.endsWith('.dmg')) assertSignature(file, undefined, false)
 }
-module.exports = { sign, artifactBuildCompleted, manifests, inventory, assertSignature }
+module.exports = { nativeEntitlements, sign, artifactBuildCompleted, manifests, inventory, assertSignature }

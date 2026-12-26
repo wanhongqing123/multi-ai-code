@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FileDirectoryIcon, FileIcon, ImageIcon, XIcon } from '@primer/octicons-react'
+import { audioMime } from '../../electron/studio/audio'
 import { imageMime, studioMediaLimit } from '../../electron/remote-im/attachment'
 import type { Item, Picked } from '../../electron/studio/types'
 import './attachments.css'
@@ -15,19 +16,20 @@ export async function transferred(data: DataTransfer) {
   let total = 0
   for (const [i, file] of files.entries()) {
     const { name, size } = file
-    if (folders[i] || !imageMime(name)) {
+    const mime = imageMime(name) || audioMime(name)
+    if (folders[i] || !mime) {
       const path = window.studio.filePath(file)
       if (!path) throw Error('请先保存该文件，再通过加号添加')
       result.push({ path, name, kind: folders[i] ? 'folder' : 'file', size })
     } else {
-      if ((total += size) > studioMediaLimit) throw Error('图片总大小不能超过 20 MB')
+      if ((total += size) > studioMediaLimit) throw Error('图片和语音总大小不能超过 20 MB')
       const url = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result))
-        reader.onerror = () => reject(Error('无法读取图片'))
-        reader.readAsDataURL(file.slice(0, size, imageMime(name)))
+        reader.onerror = () => reject(Error('无法读取附件'))
+        reader.readAsDataURL(file.slice(0, size, mime))
       })
-      result.push({ kind: 'image', name, size, url })
+      result.push({ kind: audioMime(name) ? 'audio' : 'image', name, size, url })
     }
   }
   return result
@@ -105,6 +107,48 @@ function Photo({
   )
 }
 
+// Only load audio on demand. A long history never pushes recording bytes
+// through every workspace update.
+function Clip({
+  file,
+  thread,
+  message,
+  index
+}: {
+  file: Picked
+  thread: string
+  message?: string
+  index: number
+}) {
+  const [src, set] = useState(file.url)
+  const [failed, fail] = useState(false)
+  return (message ? src : file.url) ? (
+    <audio
+      className="voice-clip"
+      controls
+      preload="metadata"
+      aria-label={file.name}
+      src={message ? src : file.url}
+    />
+  ) : (
+    <button
+      className="media-file"
+      onClick={async () => {
+        if (!message) return
+        try {
+          const url = await window.studio.invoke({ type: 'audio', id: thread, message, index })
+          if (!url) throw Error()
+          set(url)
+        } catch {
+          fail(true)
+        }
+      }}
+    >
+      {failed ? '加载失败，点击重试' : '加载语音 · ' + file.name}
+    </button>
+  )
+}
+
 export function Attachments({
   files,
   thread,
@@ -117,12 +161,21 @@ export function Attachments({
   remove?: (i: number) => void
 }) {
   if (!files?.length) return null
-  let photo = 0
+  let photo = 0,
+    clip = 0
   return (
     <div className={message ? 'media-list sent-media' : 'media-list draft-media'}>
       {files.map((f, i) => (
         <div key={i} className="media-entry">
-          {f.kind === 'image' ? (
+          {f.kind === 'audio' ? (
+            <Clip
+              key={thread + ':' + (message ?? '') + ':' + i}
+              thread={thread}
+              file={f}
+              message={message}
+              index={clip++}
+            />
+          ) : f.kind === 'image' ? (
             <Photo thread={thread} file={f} message={message} index={photo++} />
           ) : (
             <div className="media-file" title={f.path}>

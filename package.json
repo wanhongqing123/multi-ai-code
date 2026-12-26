@@ -82,6 +82,9 @@
         }
       ],
       "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "在你点击录音时录制语音，确认发送后交给当前会话的模型处理。"
+      },
       "type": "distribution",
       "sign": "./scripts/studio-sign-mac.cjs",
       "forceCodeSigning": true,

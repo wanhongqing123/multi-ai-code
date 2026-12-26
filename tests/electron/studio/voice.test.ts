@@ -1,0 +1,164 @@
+import { expect, it } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { pickLocal, audioInput } from '../../../electron/studio/attachments'
+import { prepareExtras } from '../../../electron/studio/additions'
+import { incomingMedia } from '../../../electron/studio/phoneFiles'
+import { frame, phone, encode } from '../../../electron/studio/protocol'
+import { StudioDatabase } from '../../../electron/studio/database'
+import { Studio, initial } from '../../../electron/studio/studio'
+import type { Json } from '../../../electron/studio/codex'
+
+// The desktop and the two IM adapters must converge on exactly one input.
+function silentWav() {
+  const data = Buffer.alloc(44 + 16000 * 2)
+  data.write('RIFF')
+  data.writeUInt32LE(data.length - 8, 4)
+  data.write('WAVEfmt ', 8)
+  data.writeUInt32LE(16, 16)
+  data.writeUInt16LE(1, 20)
+  data.writeUInt16LE(1, 22)
+  data.writeUInt32LE(16000, 24)
+  data.writeUInt32LE(32000, 28)
+  data.writeUInt16LE(2, 32)
+  data.writeUInt16LE(16, 34)
+  data.write('data', 36)
+  data.writeUInt32LE(data.length - 44, 40)
+  return data
+}
+const voice = audioInput('录音.WAV', silentWav())
+const model = {
+  id: 'with-audio',
+  label: 'Voice',
+  isDefault: true,
+  efforts: [],
+  defaultEffort: '',
+  audio: true
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+it('sends verified inline audio for picker and mobile files, rejecting mismatches and external URLs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-voice-'))
+  try {
+    const path = join(dir, voice.name)
+    writeFileSync(path, silentWav())
+    expect(await pickLocal([path])).toEqual([voice])
+    const remote = incomingMedia(
+      'wire',
+      { kind: 'file', name: voice.name, size: silentWav().length },
+      dir,
+      async () => silentWav()
+    )
+    expect(await remote.load()).toEqual(voice)
+    const { parts, attachments } = prepareExtras({ files: [voice] })
+    expect(parts).toEqual([{ type: 'audio', url: voice.url }])
+    expect(attachments).toEqual([{ kind: 'audio', size: voice.size, name: voice.name }])
+    expect(() => audioInput('other.m4a', silentWav())).toThrow()
+    expect(() => prepareExtras({ files: [{ ...voice, url: 'https://example.invalid/voice.wav' }] })).toThrow()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('refuses unsupported models, reports invalid media once, and does not submit placeholder text', async () => {
+  const host = new Studio(
+    {
+      device: 'PC',
+      owner: 'a',
+      im: { transport: 'test', human: 'mobile', self: 'pc', peers: {}, expires: Date.now() + 60000 }
+    },
+    initial(),
+    () => {},
+    () => {}
+  )
+  const calls: string[] = []
+  host.attach({
+    close() {},
+    async call(method) {
+      calls.push(method)
+      return { thread: { id: 'native' }, model: 'unsupported' }
+    }
+  })
+  try {
+    const id = host.create('/work', 'room')
+    host.models = [{ ...model, audio: false }]
+    await expect(host.input(host.thread(id), '', { files: [voice] })).rejects.toThrow('语音')
+    for (const valid of [true, false]) {
+      const p = frame(phone, host.box.addr(id), 'input', 'listen')
+      const wire = encode(p)
+      let loads = 0
+      const file = incomingMedia(
+        wire,
+        { kind: 'file', name: voice.name, size: voice.size! },
+        '',
+        async () => {
+          loads++
+          return valid ? silentWav() : Buffer.alloc(voice.size!)
+        }
+      )
+      await host.box.receive('mobile', wire, file)
+      await tick()
+      await host.box.receive('mobile', wire, file)
+      expect(loads).toBe(1)
+      expect(Object.values(host.data.mail.seen).find((x) => x.replyTo === p.id)).toMatchObject({
+        kind: 'error'
+      })
+    }
+    expect(calls).not.toContain('turn/start')
+  } finally {
+    host.close()
+  }
+})
+
+it('keeps recordings scoped to message and session through queue recovery and turn steering', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-audio-db-'))
+  const db = new StudioDatabase(dir)
+  const calls: Json[] = []
+  function start() {
+    const host = new Studio(
+      { owner: 'a', device: 'pc' },
+      db.load(),
+      (state, writes) => db.save(state, writes),
+      () => {}
+    )
+    host.attach(
+      {
+        close() {},
+        async call(method, params) {
+          if (method.startsWith('thread/')) return { thread: { id: 'native' }, model: model.id }
+          calls.push(params)
+          return { turn: { id: 'active' } }
+        }
+      },
+      Promise.resolve().then(() => {
+        host.models = [model]
+      })
+    )
+    return host
+  }
+  let h = start()
+  try {
+    const id = h.create('/project', 'A')
+    await h.input(h.thread(id), 'first')
+    await tick()
+    await h.input(h.thread(id), '', { files: [voice] })
+    expect(calls[1].input).toEqual([{ type: 'audio', url: voice.url }])
+    await h.input(h.thread(id), 'next', { plan: true, files: [voice] })
+    const item = h.thread(id).items.at(-1)!
+    expect(db.audio(id, item.id, 0) === voice.url).toBe(true)
+    expect(() => db.audio('other', item.id, 0)).toThrow()
+    expect(JSON.stringify(h.thread(id))).not.toContain('base64')
+    h.close()
+    h = start()
+    await tick()
+    expect(calls.at(-1)?.input).toEqual([
+      { type: 'text', text: 'next' },
+      { type: 'audio', url: voice.url }
+    ])
+  } finally {
+    h.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

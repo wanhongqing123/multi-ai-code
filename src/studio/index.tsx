@@ -36,6 +36,7 @@ import logo from '../../build/icon.svg'
 import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
+import { Voice } from './Voice'
 import { Attachments, Sources, transferred } from './Attachments'
 import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
@@ -465,10 +466,12 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const [dragging, drag] = useState(false)
   const [reading, read] = useState<Record<string, boolean>>({})
   const [mediaErrors, mediaError] = useState<Record<string, string>>({})
+  const [recording, record] = useState<string>()
+  const isRecording = recording === id
   const canSend = target ? !!contact && !!text.trim() : !!(text.trim() || draft.sketch || draft.files?.length)
   const canStop = !!t && !target && active(t) && !canSend
   async function send() {
-    if (!canSend || s.codex !== 'ready' || sending[id] || reading[id]) return
+    if (isRecording || !canSend || s.codex !== 'ready' || sending[id] || reading[id]) return
     if (target) {
       if (!contact) return
       setSending((prev) => ({ ...prev, [id]: true }))
@@ -511,7 +514,10 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       <span className="cut">{x.name}</span>
       {/* The open conversation already has a labeled status in the header. */}
       {x.id !== id && (
-        <span className={'push status ' + x.status} title={s.retrying?.includes(x.id) ? '重试中' : labels[x.status]}>
+        <span
+          className={'push status ' + x.status}
+          title={s.retrying?.includes(x.id) ? '重试中' : labels[x.status]}
+        >
           <i />
         </span>
       )}
@@ -522,8 +528,16 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     if (path) setCwd(path)
   }
   // Capture the initiating session across native dialogs and FileReader callbacks.
+  function addFiles(added: Picked[]) {
+    if (!added.length) return
+    const files = [...(draft.files ?? []), ...added]
+    if (files.length > 12) throw Error('每条消息最多添加 12 个附件')
+    const size = files.reduce((n, f) => n + (f.kind === 'image' || f.kind === 'audio' ? f.size || 0 : 0), 0)
+    if (size > studioMediaLimit) throw Error('图片和语音总大小不能超过 20 MB')
+    change({ files })
+  }
   const attach = async (data?: DataTransfer, folder = false, capture = false) => {
-    if (sending[id] || reading[id]) return
+    if (isRecording || sending[id] || reading[id]) return
     read((v) => ({ ...v, [id]: true }))
     mediaError((v) => ({ ...v, [id]: '' }))
     try {
@@ -533,16 +547,18 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         : JSON.parse(
             (await run(capture ? { type: 'captureWindow', id } : { type: 'reference', id, folder })) || '[]'
           )
-      if (!added.length) return
-      const files = [...(draft.files ?? []), ...added]
-      if (files.length > 12) throw Error('每条消息最多添加 12 个附件')
-      if (files.reduce((n, f) => n + (f.kind === 'image' ? f.size || 0 : 0), 0) > studioMediaLimit)
-        throw Error('图片总大小不能超过 20 MB')
-      change({ files })
+      addFiles(added)
     } catch (e) {
       mediaError((v) => ({ ...v, [id]: e instanceof Error ? e.message : '读取附件失败' }))
     } finally {
       read((v) => ({ ...v, [id]: false }))
+    }
+  }
+  function addRecording(file: Picked) {
+    try {
+      addFiles([file])
+    } catch (e) {
+      mediaError((v) => ({ ...v, [id]: e instanceof Error ? e.message : '录音失败' }))
     }
   }
   const confirm = async () => {
@@ -855,7 +871,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       files={draft.files}
                       thread={id}
                       remove={
-                        reading[id] || sending[id]
+                        isRecording || reading[id] || sending[id]
                           ? undefined
                           : (n) => {
                               change({ files: draft.files?.filter((_, i) => i !== n) })
@@ -863,6 +879,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                             }
                       }
                     />
+                  )}
+                  {!recipient && !currentModel?.audio && draft.files?.some((f) => f.kind === 'audio') && (
+                    <div role="status" className="media-notice">
+                      请选择支持音频的模型后再发送语音
+                    </div>
                   )}
                   {(mediaErrors[id] || reading[id]) && (
                     <div role="status" className="media-notice">
@@ -918,6 +939,15 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         share={s.connected ? () => void run({ type: 'sharePhone', id }) : undefined}
                       />
                     )}
+                    {!target && currentModel?.audio && (
+                      <Voice
+                        key={id}
+                        disabled={sending[id] || reading[id] || s.codex !== 'ready'}
+                        busy={(value) => record((old) => (value ? id : old === id ? undefined : old))}
+                        add={addRecording}
+                        error={(message) => mediaError((v) => ({ ...v, [id]: message }))}
+                      />
+                    )}
                     <Popup
                       className="peer-picker"
                       title="联系其他会话"
@@ -963,7 +993,13 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     <button
                       className={target ? 'primary round peer-send' : 'primary round'}
                       title={canStop ? '停止' : '发送'}
-                      disabled={s.codex !== 'ready' || sending[id] || reading[id] || (!canSend && !canStop)}
+                      disabled={
+                        isRecording ||
+                        s.codex !== 'ready' ||
+                        sending[id] ||
+                        reading[id] ||
+                        (!canSend && !canStop)
+                      }
                       onClick={() => (canStop ? run({ type: 'stop', id }) : send())}
                     >
                       {canStop ? <span className="stop" /> : <ArrowUpIcon />}

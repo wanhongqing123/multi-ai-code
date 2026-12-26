@@ -18,6 +18,11 @@ const swift = join(root, 'phone')
 const codec = (args, input = '') => execFileSync(swift, args, { input, encoding: 'utf8' })
 const auth = localStudio()
 const c2c = process.argv.includes('--tencent') ? require('./studio-c2c-fixture.cjs') : undefined
+// Optional audio probe uses a generated silent AAC file and a virtual
+// microphone. No system microphone, remote account or live model is needed.
+const voice = process.argv.includes('--voice')
+let clips = [],
+  heard = []
 const text = '来自手机的中文消息\n第二行 👋'
 const answer = '已收到两行消息。\n处理完成 ✅'
 let app,
@@ -31,7 +36,15 @@ const model = createServer(async (req, res) => {
   const input = JSON.parse(body)
     .input.filter((x) => x.role === 'user')
     .at(-1)
-  assert(input.content.some((x) => x.text?.includes(text)))
+  if (voice && clips.length > heard.length) {
+    const clip = input.content.find((x) => x.type === 'input_audio')
+    heard.push(clip?.audio_url)
+    console.log(
+      'Model input',
+      input.content.map((x) => x.type),
+      clip?.audio_url?.slice(0, 20)
+    )
+  } else assert(input.content.some((x) => x.text?.includes(text)))
   if (calls === 1) assert(input.content.some((x) => x.type === 'input_image'))
   if (calls === 2) assert(input.content.some((x) => x.text?.includes('笔记.md')))
   calls++
@@ -128,8 +141,11 @@ async function test() {
     .digest('hex')
   const home = join(root, 'profiles', profile, 'codex')
   mkdirSync(home, { recursive: true })
+  const modelId = voice ? 'gpt-6.3-astra' : 'gpt-5.4'
   const config =
-    'model="gpt-5.4"\nmodel_provider="loop"\n[features]\nplugins=false\n' +
+    'model="' +
+    modelId +
+    '"\nmodel_provider="loop"\n[features]\nplugins=false\n' +
     '[model_providers.loop]\nname="local"\nwire_api="responses"\nbase_url="' +
     provider +
     '/v1"\n'
@@ -295,15 +311,34 @@ async function test() {
   await app.evaluate(({ dialog }, image) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [image] })
   }, image)
+  const sound = join(project, 'studio-voice-1s.m4a')
+  if (voice)
+    execFileSync('ffmpeg', [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'anullsrc=r=16000:cl=mono',
+      '-t',
+      '1',
+      '-c:a',
+      'aac',
+      sound
+    ])
+  const recording = voice ? readFileSync(sound) : undefined
   for (const [kind, name, size] of [
     ['image', '图片.png', sample.length],
-    ['file', '笔记.md', 6]
+    ['file', '笔记.md', 6],
+    ...(voice ? [['file', 'studio-voice-1s.m4a', recording.length]] : [])
   ]) {
     const { studio: packet, attachment } = JSON.parse(
       codec(['file', device, target, kind, name, String(size)], text)
     )
+    const data = kind === 'image' ? sample : name.endsWith('.m4a') ? recording : Buffer.from('备注')
+    if (data === recording) clips.push('data:audio/mp4;base64,' + data.toString('base64'))
     if (legacy) {
-      await legacy.file(sample, packet, attachment)
+      await legacy.file(data, packet, attachment)
       await until('result', packet.id)
       continue
     }
@@ -313,7 +348,7 @@ async function test() {
       method: 'PUT',
       headers: ticket.upload_headers,
       redirect: 'error',
-      body: kind === 'image' ? sample : Buffer.from('备注')
+      body: data
     })
     assert(put.ok)
     const sent = await api('maiim/send', { frame: packet, attachment, file_id: ticket.file_id })
@@ -334,9 +369,51 @@ async function test() {
     console.log('Received attachment result', kind)
   }
   if (!legacy) assert(missedAck)
-  assert.equal(calls, 3)
+  assert.equal(calls, voice ? 4 : 3)
+  if (voice) {
+    assert(heard.length === 1 && heard[0] === clips[0], 'phone audio did not reach Responses intact')
+    await page.getByText('加载语音', { exact: false }).first().click()
+    const history = page.locator('article audio').first()
+    await history.waitFor()
+    await page.waitForFunction(() => document.querySelector('article audio')?.readyState >= 1, null, {
+      timeout: 5000
+    })
+    assert((await history.getAttribute('src')) === clips[0])
+    // Only the stream source is simulated. Exercise Chromium MediaRecorder,
+    // stop/cancel, the draft, SQLite retrieval and the real app-server.
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const ctx = new AudioContext()
+        const destination = ctx.createMediaStreamDestination()
+        const source = ctx.createConstantSource()
+        source.offset.value = 0
+        source.connect(destination)
+        source.start()
+        await ctx.resume()
+        return destination.stream
+      }
+    })
+    await page.getByTitle('录制语音').click()
+    await page.getByTitle('取消录音').click()
+    assert.equal(await page.locator('footer audio').count(), 0)
+    await page.getByTitle('录制语音').click()
+    await page.getByTitle('停止录音并试听').waitFor()
+    await page.waitForTimeout(1100)
+    await page.getByTitle('停止录音并试听').click()
+    const preview = page.locator('footer audio')
+    await preview.waitFor()
+    clips.push(await preview.getAttribute('src'))
+    await page.getByTitle('发送', { exact: true }).click()
+    await page.waitForFunction(() => document.querySelectorAll('article .prose').length >= 5, null, {
+      timeout: 60000
+    })
+    assert(heard.length === 2 && heard[1] === clips[1], 'desktop recording did not reach Responses intact')
+    assert.equal(calls, 5)
+    await page.screenshot({ path: join(process.cwd(), '.cache/voice', legacy ? 'tencent.png' : 'maiim.png') })
+    console.log('AAC and desktop WebM original bytes verified at Responses')
+  }
   await page.locator('article .sent-media img').waitFor()
-  const cached = await page.locator('article .sent-media .media-file').getAttribute('title')
+  const cached = await page.locator('article .sent-media .media-file[title]').getAttribute('title')
   assert.equal(readFileSync(cached, 'utf8'), '备注')
   await page.getByTitle('添加', { exact: true }).click()
   await page.getByText('发送文件或图片到手机', { exact: true }).click()
@@ -400,7 +477,7 @@ async function test() {
     await composer.fill(text)
     await composer.press('Enter')
     await page.locator('article .peer').filter({ hasText: '处理完成' }).first().waitFor({ timeout: 45000 })
-    assert.equal(calls, 4)
+    assert.equal(calls, voice ? 6 : 4)
     assert.equal(await other.locator('article .bubble').count(), 1)
     // A fresh grant for one installation must leave the other app online.
     await other.evaluate(() => window.studio.invoke({ type: 'logout' }))
@@ -410,7 +487,7 @@ async function test() {
     await other.locator('.projects .session').filter({ hasText: '第二台电脑' }).waitFor()
     assert.equal((await devices()).devices.length, 2)
     assert.equal(await page.locator('.account-avatar i.online').count(), 1)
-    assert.equal(calls, 4)
+    assert.equal(calls, voice ? 6 : 4)
     console.log('MaiIM same owner, concurrent installations, live discovery and peer result passed')
   }
   console.log('Swift ↔ Electron image, document, session isolation and byte-preserving share passed')

@@ -1,4 +1,5 @@
 import type { WorkstationSubscription } from './workstation'
+import { InvalidAudio } from './audio'
 import { outgoingFile, type IncomingFile } from './phoneFiles'
 import type { Picked } from './types'
 import { randomUUID } from 'node:crypto'
@@ -198,7 +199,16 @@ export class Mailbox {
             return this.route(p)
           // Download and disk failures are not terminal job results. Reject
           // this delivery without writing a receipt, so redelivery can load it.
-          const picked = await file.load()
+          let picked: Picked
+          try {
+            picked = await file.load()
+          } catch (e) {
+            // Malformed audio will not improve on redelivery. Temporary
+            // download errors still reject so the channel can defer them.
+            if (!(e instanceof InvalidAudio)) throw e
+            if (!this.closed && parse(wire,sender,this.self)) this.finish(p,e.message,true)
+            return
+          }
           if (!this.closed && parse(wire, sender, this.self)) this.route(p, picked)
         })
         .finally(() => {

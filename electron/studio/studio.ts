@@ -11,7 +11,7 @@ import { checkText, contactAddress, phone, same, tools, type Packet } from './pr
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
-type Write = { sessionId: string; png?: string; images?: string[] }
+type Write = { sessionId: string; png?: string; images?: string[]; audio?: string[] }
 export type Writes = ReadonlyMap<Item, Write>
 type Job = {
   scheduleId?: string
@@ -108,7 +108,9 @@ export class Studio {
       if (data.active[t.id]) this.finish(t, 'interrupted', '上次连接中断，请先核对结果')
     }
   }
-  attach(server: Server) {
+  private catalogReady?: Promise<void>
+  attach(server: Server, catalogReady?: Promise<void>) {
+    this.catalogReady = catalogReady
     this.server = server
     clearInterval(this.alarm)
     this.alarm = setInterval(() => this.tick(), 15000)
@@ -147,6 +149,8 @@ export class Studio {
     const images = additions?.parts.filter((x) => x.type === 'image').map((x) => x.url)
     this.track(t, item, additions?.sketch ? images?.shift() : undefined)
     if (images?.length) this.writes.get(item)!.images = images
+    const audio = additions?.parts.filter((x) => x.type === 'audio').map((x) => x.url)
+    if (audio?.length) this.writes.get(item)!.audio = audio
   }
   private commit() {
     this.save(this.data, this.writes)
@@ -241,6 +245,13 @@ export class Studio {
     this.persist()
     return task
   }
+  // Do not let Codex silently replace a recording with an omission marker.
+  // Check again after resume because a queued job may outlive a model change.
+  private checkAudio(t: Thread, additions: Job['additions']) {
+    if (!additions?.parts.some((p) => p.type === 'audio')) return
+    const model = this.models.find((m) => (t.model ? m.id === t.model : m.isDefault))
+    if (!model?.audio) throw Error('当前会话模型未声明支持语音，请在 MaiStudio 选择支持音频的模型后重发')
+  }
   private enqueue(t: Thread, job: Job) {
     this.data.queues[t.id].push(job)
     const from = job.origin?.from
@@ -294,10 +305,11 @@ export class Studio {
   async input(t: Thread, text: string, extras?: Extras) {
     if (this.closed || !this.server) throw Error('请先连接 Codex')
     const additions = extras ? prepareExtras(extras, this.catalogs.get(t.id)) : undefined
+    this.checkAudio(t, additions)
     if (!checkText(text) && !(text === '' && (extras?.sketch || additions?.attachments?.length)))
       throw Error('请发送 1 到 8000 字节的文本')
     // Retain validated media once per local message, including turn/steer.
-    // Never broadcast image bytes with every streaming workspace snapshot.
+    // Never broadcast media bytes with every streaming workspace snapshot.
     const id = randomUUID()
     const active = this.data.active[t.id]
     // Local input may steer its own turn. IM inputs each get a separate job:
@@ -429,6 +441,13 @@ export class Studio {
     try {
       await this.ensureThread(t, s)
       if (this.closed || this.server !== s || this.data.active[t.id] !== job) return
+      // A restored audio queue can start before the startup model list returns.
+      // Only audio waits for that lookup, never delay ordinary messages.
+      if (job.additions?.parts.some((p) => p.type === 'audio')) {
+        await this.catalogReady
+        if (this.closed || this.server !== s || this.data.active[t.id] !== job) return
+        this.checkAudio(t, job.additions)
+      }
       const from = job.origin?.from
       const text =
         from && !same(from, phone)

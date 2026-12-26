@@ -60,6 +60,15 @@ npm run dev
 签名在本地完成，当前脚本不会自动提交公证或发布。验收步骤见
 [Mac 签名记录](docs/diagnostics/maistudio-macos-developer-id-20261226.md)。
 
+## 给会话发语音
+
+打开支持音频输入的模型后，在 MaiStudio 输入框下点击麦克风。停止后可以试听、取消或添加配文，再点发送。
+录音过程中切换会话会丢弃正在录制的片段。已经停止的语音留在原会话草稿里。
+也可以选择或拖入 WAV、MP3、M4A、WebM 或 Ogg 音频。发送时会把音频原件交给当前会话的模型。
+
+在 MaiChat iPhone 的工作站会话中，点语音按钮，按住录音，松开发送，上滑取消。
+桌面会把回执和结果发回这个会话。模型不支持音频时，先在电脑切换模型再重发。
+
 ## 添加图片、文件和文件夹
 
 点击输入框的加号或按 ⌘U / Ctrl+U 多选附件，也可以拖入文件、粘贴截图。在“来源”里点击文件名可回到对应消息。图片直接发给模型，文档和文件夹使用本地路径引用。
@@ -100,6 +109,9 @@ NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-deskt
 NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs
 NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs --tencent
 ```
+
+安装 FFmpeg 后可在这两条命令末尾追加 `--voice`，用合成静音和虚拟麦克风验证手机原件和桌面录音，
+并在本地 Responses 端点比对音频字节。该测试使用随内核列出的音频模型，完全在本机运行。
 
 脚本在随机回环端口启动 MaiChat 的独立测试服务，用 Swift 读取桌面显示的二维码，
 验证拒绝、重新扫码和设备登记。iOS 的实际编解码器生成会话列表请求和中文多行输入，

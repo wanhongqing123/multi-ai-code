@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { imageMime, studioMediaLimit, validMedia, type MediaDescriptor } from '../remote-im/attachment'
-import { imageInput, readRegular } from './attachments'
+import { audioMime } from './audio'
+import { audioInput, imageInput, readRegular } from './attachments'
 import { frame, phone, type Address } from './protocol'
 import type { Picked } from './types'
 
@@ -45,6 +46,9 @@ export function incomingMedia(
       const data = await fetchData()
       if (data.length !== size) throw Error('附件长度无效')
       if (kind === 'image') return imageInput(name, data)
+      // Both workstation providers already carry original audio as a file.
+      // Decode only after the mailbox has verified the sender and target.
+      if (audioMime(name)) return audioInput(name, data)
       const folder = join(root, 'inbox')
       await mkdir(folder, { recursive: true, mode: 0o700 })
       const path = join(await mkdtemp(join(folder, 'item-')), name)

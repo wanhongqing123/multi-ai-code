@@ -89,6 +89,12 @@ export class StudioDatabase {
       db.pragma('journal_mode = WAL')
       db.pragma('synchronous = FULL')
       if (version === 0) db.transaction(() => db.exec(schema))()
+      // Audio is indexed independently of interleaved photos and sketches.
+      // Existing profiles acquire an empty table without rewriting history.
+      db.exec(`CREATE TABLE IF NOT EXISTS message_audio (
+        session_id TEXT NOT NULL, message_id TEXT NOT NULL, position INTEGER NOT NULL,
+        mime TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(session_id,message_id,position),
+        FOREIGN KEY(session_id,message_id) REFERENCES messages(session_id,id))`)
       // Keep the one-sketch table intact. Ordered images must not multiply
       // rows in the conversation view or require rewriting existing history.
       db.exec(`CREATE TABLE IF NOT EXISTS message_images (
@@ -112,6 +118,13 @@ export class StudioDatabase {
     return 'data:image/png;base64,' + data.toString('base64')
   }
 
+  audio(session: string, message: string, index: number) {
+    const row = this.sql(
+      'SELECT mime,data FROM message_audio WHERE session_id=? AND message_id=? AND position=?'
+    ).get(session, message, index) as { mime: string; data: Buffer } | undefined
+    if (!row) throw Error('语音不存在')
+    return 'data:' + row.mime + ';base64,' + row.data.toString('base64')
+  }
   picture(session: string, message: string, index: number) {
     const row = this.sql(
       'SELECT mime,data FROM message_images WHERE session_id=? AND message_id=? AND position=?'
@@ -167,8 +180,10 @@ export class StudioDatabase {
       else {
         // Prior queued jobs without the new flag can only contain one sketch.
         let sketch = job.additions?.sketch ?? true
-        let index = 0
+        let index = 0,
+          audio = 0
         for (const part of job.additions?.parts ?? []) {
+          if (part.type === 'audio') part.url = this.audio(session_id, job.id, audio++)
           if (part.type !== 'image') continue
           part.url = sketch ? this.sketch(session_id, job.id) : this.picture(session_id, job.id, index++)
           sketch = false
@@ -223,7 +238,9 @@ export class StudioDatabase {
         const running = active && JSON.stringify({ ...active, answer: undefined, additions: undefined })
         const queued = state.queues[id].map((job) =>
           JSON.stringify(job, (key, value) =>
-            key === 'url' && typeof value === 'string' && value.startsWith('data:image/') ? undefined : value
+            key === 'url' && typeof value === 'string' && /^data:(image|audio)\//.test(value)
+              ? undefined
+              : value
           )
         )
         // JSON escapes literal line breaks, so the key preserves row boundaries.
@@ -234,7 +251,7 @@ export class StudioDatabase {
           queued.forEach((job, n) => put.run(id, n, job))
         }
       }
-      for (const [item, { sessionId, png, images }] of writes) {
+      for (const [item, { sessionId, png, images, audio }] of writes) {
         const {
           id,
           timestamp,
@@ -273,6 +290,15 @@ export class StudioDatabase {
           scheduledFor ?? null,
           JSON.stringify(meta)
         )
+        audio?.forEach((url, index) => {
+          this.sql('INSERT INTO message_audio VALUES (?,?,?,?,?)').run(
+            sessionId,
+            id,
+            index,
+            url.slice(5, url.indexOf(';')),
+            Buffer.from(url.split(',')[1], 'base64')
+          )
+        })
         images?.forEach((url, index) => {
           this.sql('INSERT INTO message_images VALUES (?,?,?,?,?)').run(
             sessionId,

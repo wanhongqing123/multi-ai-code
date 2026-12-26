@@ -5,5 +5,8 @@
   <!-- V8 needs JIT in the Electron host and its renderer processes. -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
+  <!-- Microphone recording starts only from the session composer. -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
 </dict>
 </plist>

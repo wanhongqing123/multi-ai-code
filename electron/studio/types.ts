@@ -10,8 +10,8 @@ export type Status =
   | 'failed'
   | 'interrupted'
 export type CatalogEntry = { key: string; label: string; description: string }
-// Heavy image data stays in drafts and RPC input, never workspace snapshots.
-export type Attachment = { kind: 'image' | 'folder' | 'file'; name: string; path?: string; size?: number }
+// Heavy image and audio data stays in drafts and RPC input, never workspace snapshots.
+export type Attachment = { kind: 'image' | 'audio' | 'folder' | 'file'; name: string; path?: string; size?: number }
 export type Picked = Attachment & { url?: string }
 export type Extras = { files?: Picked[]; selection?: string; plan?: boolean; sketch?: string }
 export type CommandAction =
@@ -83,6 +83,7 @@ export type Prompt = {
   }
 }
 export type Model = {
+  audio?: boolean
   id: string
   label: string
   efforts: string[]
@@ -176,6 +177,7 @@ export type Action =
   | { type: 'goal'; id: string; objective: string | null }
   | { type: 'saveSkill'; id: string; name: string; description: string; steps: string }
   | { type: 'catalog'; id: string }
+  | { type: 'audio'; id: string; message: string; index: number }
   | { type: 'picture'; id: string; message: string; index: number }
   | { type: 'captureWindow'; id: string }
   | { type: 'sharePhone'; id: string }

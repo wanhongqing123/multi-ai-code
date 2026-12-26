@@ -98,3 +98,15 @@
 .media-sources button svg {
   flex: none;
 }
+/* Audio drafts and sent clips share the native playback controls. */
+.voice-clip {
+  display: block;
+  width: 260px;
+  max-width: 100%;
+  height: 42px;
+}
+.voice-record {
+  color: #b42318;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

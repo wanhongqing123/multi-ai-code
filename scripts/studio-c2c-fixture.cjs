@@ -49,7 +49,7 @@ async function install(app) {
       sent = []
     fixture.download = async (url) => {
       if (url === 'https://fixture.myqcloud.com/photo') return Buffer.from(globalThis.samplePng, 'base64')
-      if (url === 'https://fixture.myqcloud.com/file') return Buffer.from('备注')
+      if (url === 'https://fixture.myqcloud.com/file') return Buffer.from(globalThis.samplePng, 'base64')
       throw Error('unexpected download')
     }
     const chat = {

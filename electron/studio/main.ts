@@ -229,6 +229,7 @@ async function catalog(client: CodexServer, active: Studio) {
       .map((m: Json) => ({
         id: m.model,
         isDefault: m.isDefault,
+        audio: Array.isArray(m.inputModalities) && m.inputModalities.includes('audio'),
         // Keep the provider ID intact when formatting the display name.
         label: (m.displayName || m.model).replace(/^(GPT-[0-9.]+)-(?=[A-Za-z])/, '$1 '),
         fastSpeed: fastSpeed(m),
@@ -284,10 +285,9 @@ async function connect(active: Studio) {
       else quota.reset()
       if (gate.phase === 'ready' && !attached) {
         attached = true
-        active.attach(client)
+        active.attach(client, catalog(client, active))
         startIm(active)
         sizeWindow(true)
-        void catalog(client, active)
       } else if (gate.phase === 'required' && attached) {
         attached = false
         active.disconnect('Codex 登录已失效')
@@ -353,6 +353,11 @@ async function invoke(a: Action): Promise<string | undefined> {
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'audio') {
+    active.thread(a.id)
+    if (!Number.isInteger(a.index) || a.index < 0 || a.index >= 12) throw Error('语音不存在')
+    return storage!.audio(a.id, a.message, a.index)
+  }
   if (a.type === 'picture') {
     active.thread(a.id)
     return storage!.picture(a.id, a.message, a.index)

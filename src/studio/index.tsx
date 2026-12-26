@@ -37,6 +37,7 @@ import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { Voice } from './Voice'
+import { ComposerResize } from './ComposerResize'
 import { Attachments, Sources, transferred } from './Attachments'
 import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
@@ -922,6 +923,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       }
                     }}
                   />
+                  <ComposerResize editor={editor} stream={stream} stick={stick} />
                   <div className="toolbar row">
                     {/* Peer messages are text-only. Leave the local tool draft intact. */}
                     {target ? (

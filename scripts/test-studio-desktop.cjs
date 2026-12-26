@@ -317,6 +317,38 @@ const test = async () => {
   assert.equal(await page.locator('aside .brand img').count(), 0)
   assert.equal(await page.locator('aside .brand').innerText(), 'MaiStudio')
   await open('消息队列修复')
+  {
+    // Drag the left portion of the upper border (not just the center mark).
+    // Keep the draft and bottom toolbar fixed, including after a full remount.
+    const edge = page.getByRole('separator', { name: '输入框高度' })
+    const box = page.locator('footer .composer')
+    const area = box.locator(':scope > textarea')
+    await area.fill('保留草稿')
+    const bounds = await box.boundingBox()
+    const x = bounds.x + bounds.width * 0.16
+    await page.mouse.move(x, bounds.y)
+    await page.mouse.down()
+    await page.mouse.move(x, bounds.y - 160, { steps: 12 })
+    await page.mouse.up()
+    await page.waitForFunction(() => document.querySelector('footer textarea').offsetHeight === 209)
+    const larger = await box.boundingBox()
+    assert.equal(larger.height, bounds.height + 160)
+    assert.equal(larger.y + larger.height, bounds.y + bounds.height)
+    assert.equal(await area.inputValue(), '保留草稿')
+    await shot('composer-tall')
+    await page.reload()
+    await page.locator('.projects .session').filter({ hasText: '消息队列修复' }).first().click()
+    await page.waitForFunction(() => document.querySelector('footer textarea')?.offsetHeight === 209)
+    await edge.press('ArrowDown')
+    assert.equal(await area.evaluate((node) => node.offsetHeight), 185)
+    await edge.press('End')
+    assert((await page.locator('.stream').boundingBox()).height >= 100)
+    await edge.press('Home')
+    assert.equal(await area.evaluate((node) => node.offsetHeight), 32)
+    await edge.dblclick()
+    await page.waitForFunction(() => document.querySelector('footer textarea').offsetHeight === 49)
+    console.log('Composer drag, bottom anchor, draft, reload, keyboard and reset passed')
+  }
   // Even with no peers the picker stays in the composer, without a modal.
   const mention = page.getByTitle('联系其他会话')
   await mention.click()

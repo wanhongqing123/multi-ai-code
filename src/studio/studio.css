@@ -627,6 +627,8 @@ summary::-webkit-details-marker {
   font-size: 13px;
 }
 footer {
+  /* Keep the toolbar anchored. ComposerResize limits only the editor. */
+  flex: none;
   min-height: 0;
   padding-top: 12px;
 }
@@ -846,6 +848,30 @@ header {
   color: #566173;
   font-size: 13px;
   padding: 6px;
+}
+/* Capture the full straight edge and keep the rounded corners and draft clickable. */
+.composer-resize {
+  position: absolute;
+  top: -7px;
+  left: 14px;
+  right: 14px;
+  height: 13px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+.composer-resize::after {
+  content: '';
+  display: block;
+  width: 36px;
+  height: 3px;
+  margin: 5px auto;
+  border-radius: 3px;
+  background: #cbd4e4;
+}
+.composer-resize:is(:hover, :active, :focus-visible)::after {
+  background: var(--blue);
 }
 .composer textarea {
   padding: 3px var(--editor-padding);

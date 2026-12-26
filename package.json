@@ -1,6 +1,6 @@
 {
   "name": "maistudio",
-  "version": "3.0.0-alpha.2",
+  "version": "3.0.0-alpha.3",
   "description": "MaiStudio — AI 开发工作室",
   "main": "out/main/main.js",
   "type": "module",
@@ -124,6 +124,7 @@
       "target": "AppImage"
     },
     "extraResources": [
+      { "from": "build/NOTICE.codex.txt", "to": "NOTICE.codex.txt" },
       {
         "from": ".cache/maistudio/maiim-sdk/${platform}-${arch}",
         "to": "maiim",

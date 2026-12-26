@@ -52,6 +52,13 @@ npm run dev
 - `MAISTUDIO_AUTH_ORIGIN` 指向实现了[设备授权和会话协议](docs/design/maistudio.md)的服务源。支持 HTTPS 根地址或带 /api 的网关地址，末尾不带斜杠。打包版默认使用 MaiChat 的 https://ichat.life/api，服务端需单独启用 Studio 路由。不要把旧 desktop 登录接口配置为替代服务。
 - 构建正式内核使用 `npm run build:aicli`。正式包检查内核版本、平台文件和摘要，拒绝开发内核。当前分支未正式发布。
 
+## Mac 发行签名
+
+在 macOS 上准备好 release 内核和有效的 Developer ID Application 签名身份后，执行
+`npm run dist:mac`。打包流程依次签署内置程序、应用和 DMG，并校验签名及安全时间戳。
+签名在本地完成，当前脚本不会自动提交公证或发布。验收步骤见
+[Mac 签名记录](docs/diagnostics/maistudio-macos-developer-id-20261226.md)。
+
 ## 添加图片、文件和文件夹
 
 点击输入框的加号或按 ⌘U / Ctrl+U 多选附件，也可以拖入文件、粘贴截图。在“来源”里点击文件名可回到对应消息。图片直接发给模型，文档和文件夹使用本地路径引用。

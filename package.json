@@ -69,6 +69,7 @@
       "package.json"
     ],
     "beforePack": "scripts/studio-before-pack.cjs",
+    "artifactBuildCompleted": "./scripts/studio-sign-mac.cjs",
     "mac": {
       "icon": "build/icon.icns",
       "target": [
@@ -80,11 +81,15 @@
         }
       ],
       "category": "public.app-category.developer-tools",
-      "identity": null,
-      "hardenedRuntime": false,
+      "type": "distribution",
+      "sign": "./scripts/studio-sign-mac.cjs",
+      "forceCodeSigning": true,
+      "hardenedRuntime": true,
+      "notarize": false,
       "gatekeeperAssess": false
     },
     "dmg": {
+      "sign": true,
       "title": "MaiStudio ${version}",
       "icon": "build/icon.icns",
       "artifactName": "MaiStudio-${version}-${arch}.${ext}"

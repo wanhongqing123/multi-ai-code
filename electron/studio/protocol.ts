@@ -1,3 +1,5 @@
+import { messageEvent, remoteEvent, type RemoteEvent } from '../conversation/remote'
+import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
 import { randomUUID } from 'node:crypto'
 import { validId } from './auth'
 import type { WorkstationIdentity as Identity } from './workstation'
@@ -16,6 +18,7 @@ export type Packet = {
   kind: 'list' | 'session' | 'input' | 'receipt' | 'result' | 'error' | 'end' | 'changed' | 'progress'
   text: string
   replyTo?: string
+  conversation?: RemoteEvent
 }
 // A definitive refusal must not block unrelated messages behind the failed
 // frame. Network errors stay retryable with the exact same frame ID.
@@ -39,8 +42,29 @@ export function contactAddress(c: Contact) {
 export function checkText(t: unknown): t is string {
   return typeof t === 'string' && !!t.trim() && Buffer.byteLength(t) <= 8000
 }
+// The application header is independent of the IM address. A text body,
+// file reference or ordered parts is serialized only once in its carrier.
+export function conversationFor(p: Packet): RemoteEvent | undefined {
+  const origin = p.kind === 'input' || same(p.from,phone) ? p.to : p.from
+  const turn = p.replyTo ?? p.id
+  if (p.kind === 'progress') {
+    const step = JSON.parse(p.text)
+    if (step.messageVersion === 1) {
+      const event = messageEvent(step as ConversationSnapshot)
+      if (event.sessionId !== origin.session || event.turnId !== turn) throw Error('会话步骤归属不一致')
+      if (step.fragment) event.fragment = step.fragment
+      return event
+    }
+    const type = step.state === 'approval' || step.state === 'question' ? step.state : 'activity'
+    return remoteEvent(type, origin.session, turn, p.id, step.state)
+  }
+  if (p.kind === 'input' || p.kind === 'receipt' || p.kind === 'result' || p.kind === 'error')
+    return remoteEvent(p.kind,origin.session,turn,p.id,
+      p.kind === 'result' ? 'completed' : p.kind === 'error' ? 'error' : undefined)
+}
+
 export function encode(p: Packet) {
-  const data = JSON.stringify(p)
+  const data = JSON.stringify({ ...p, conversation:conversationFor(p) })
   if (Buffer.byteLength(data) > 10000 || !checkText(p.text)) throw Error('协作消息过长或为空')
   return data
 }
@@ -94,6 +118,13 @@ export function parse(wire: string, sender: string, self: Identity): Packet | nu
     (p.to.session === 'catalog')
   )
     return null
+  // Application identity cannot change the authenticated transport route.
+  if (p.conversation) {
+    const expected = conversationFor(p)
+    if (!expected || p.conversation.ns !== expected.ns || p.conversation.v !== expected.v ||
+        p.conversation.kind !== expected.kind || p.conversation.id !== expected.id ||
+        p.conversation.turnId !== expected.turnId || p.conversation.sessionId !== expected.sessionId) return null
+  }
   if (p.kind === 'changed') return p.to.session === 'catalog' && p.from.session === 'catalog' ? p : null
   if (p.kind === 'list' && sender !== self.im.human && p.from.session !== 'catalog') return null
   if (

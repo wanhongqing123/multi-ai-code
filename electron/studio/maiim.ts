@@ -5,7 +5,7 @@ import { validId, validPeers, type MaiGrant } from './auth'
 import type { Json } from './codex'
 import { openMaiIM, type Request, type SessionRoute } from './maiimNative'
 import { incomingMedia, type OutgoingFile } from './phoneFiles'
-import { DeliveryRejected } from './protocol'
+import { conversationFor, DeliveryRejected, type Packet } from './protocol'
 import type { WorkstationEvents as Hooks, WorkstationSubscription } from './workstation'
 import type { OwnerProfile } from './types'
 
@@ -73,6 +73,9 @@ export class MaiIMClient {
   }): MaiMessage {
     const { ID, sessionRoute, payload } = options
     const message = this.sdk.createText(sessionRoute, ID, payload.text)
+    // The native transport has already selected the room. Only attach the
+    // application header to that bound frame; never replace its addresses.
+    message.frame.conversation = conversationFor(message.frame as Packet)
     return {
       ID,
       from: this.im.self,

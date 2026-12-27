@@ -1,5 +1,6 @@
 import type { WorkstationSubscription } from './workstation'
-import { commentaryFrames, publicItemId, toolFrame } from './commentary'
+import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
+import { commentaryFrames, publicItemId } from './commentary'
 import { InvalidAudio } from './audio'
 import { outgoingFile, type IncomingFile } from './phoneFiles'
 import type { Picked } from './types'
@@ -118,19 +119,25 @@ export class Mailbox {
     const p = frame(input.to, phone, 'progress', JSON.stringify(event), input.id)
     void this.transport!.send(this.self.im!.human, encode(p)).catch(() => {})
   }
-  // Only a phone-originated input may receive its own public assistant
-  // text. Unlike replaceable status hints, completed text survives offline.
-  commentary(input: Packet, nativeId: string, seq: number, text: string) {
-    if (this.closed || input.kind !== 'input' || !same(input.from, phone)) return
-    const packets = commentaryFrames(input, publicItemId(input, nativeId), seq, text)
+  // The outbox consumes public protocol values only. Native callbacks,
+  // commands, arguments and output stay with their local execution owner.
+  publish(input: Packet, step: ConversationSnapshot) {
+    if (this.closed || input.kind !== 'input' || !same(input.from, phone) ||
+        step.sessionId !== input.to.session || step.turnId !== input.id ||
+        !step.seq || step.seq > 1000000 || step.active || step.role !== 'assistant' ||
+        step.parts.length !== 1 || step.parts[0].id !== step.id) return
+    const part = step.parts[0]
+    if (part.kind === 'tool') {
+      if (part.state === 'pending' || part.state === 'running') return
+      const packet = frame(input.to, phone, 'progress', JSON.stringify(step), input.id)
+      encode(packet) // Validate both transport budgets before committing.
+      return this.enqueueRemote([packet])
+    }
+    if (part.kind !== 'text') return
+    const packets = commentaryFrames(input, step.id, step.seq, part.text)
     if (packets.length) return this.enqueueRemote(packets)
     this.commentaryFailed(input.to.session, '中间回复过长，未发送到手机')
     this.persist()
-  }
-  tool(input: Packet, nativeId: string, seq: number, item: Record<string, unknown>) {
-    if (this.closed || input.kind !== 'input' || !same(input.from, phone)) return
-    const packet = toolFrame(input, nativeId, seq, item)
-    if (packet) this.enqueueRemote([packet])
   }
   private commentaryFailed(session: string, text: string) {
     const thread = this.threads.find((t) => t.id === session)

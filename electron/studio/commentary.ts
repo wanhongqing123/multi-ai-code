@@ -1,4 +1,4 @@
-import { snapshot, textPart, toolPart } from '../conversation/steps'
+import { snapshot, textPart } from '../conversation/steps'
 import { createHash } from 'node:crypto'
 import { encode, frame, phone, type Packet } from './protocol'
 
@@ -50,15 +50,4 @@ export function commentaryFrames(input: Packet, itemId: string, seq: number, tex
     chunks.push(text.slice(start))
     return chunks.map((chunk, i) => packet(chunk, i + 1, chunks.length))
   }
-}
-
-// Completed tool summaries share the same order and durable queue as text.
-// Only native types are exported. Names, arguments and command lines stay local.
-export function toolFrame(input: Packet, nativeId: string, seq: number, item: Record<string, unknown>) {
-  const type = String(item.type)
-  if (!['commandExecution','fileChange','dynamicToolCall','mcpToolCall','webSearch'].includes(type)) return
-  const part = toolPart(publicItemId(input, nativeId), type, item)
-  if (part.kind !== 'tool' || part.state === 'pending' || part.state === 'running') return
-  const body = snapshot(input.to.session, input.id, part, seq)
-  return frame(input.to, phone, 'progress', JSON.stringify(body), input.id)
 }

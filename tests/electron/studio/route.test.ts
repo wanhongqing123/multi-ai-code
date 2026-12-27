@@ -358,6 +358,9 @@ it('sends completed commentary separately and leaves only the final answer in th
   const address = { from: input.to, to: phone, replyTo: input.id }
   expect(updates).toMatchObject([address, address])
   const steps = updates.map(m => JSON.parse(m.text))
+  expect(updates[0].conversation).toEqual({
+    ns:'mai.conversation',v:1,kind:'message',id:steps[0].id,sessionId:id,turnId:input.id,seq:1
+  })
   expect(steps[0].id).not.toBe(steps[1].id)
   for (const [index, text] of ['checking', 'verified'].entries()) {
     const step = steps[index]

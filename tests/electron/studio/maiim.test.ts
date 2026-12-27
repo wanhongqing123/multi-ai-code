@@ -66,7 +66,10 @@ it('waits for local acceptance before ack and uses the QR origin for all authent
   expect(calls.at(-1)?.body).toEqual({ ids: ['delivery'] })
   const result = frame(here, phone, 'result', 'ok', event.frame.id)
   await transport.send('phone', encode(result))
-  expect(calls.at(-1)?.body).toEqual({ frame: result })
+  expect(calls.at(-1)?.body).toEqual({ frame: { ...result, conversation:{
+    ns:'mai.conversation',v:1,kind:'result',state:'completed',sessionId:here.session,
+    turnId:event.frame.id,id:result.id
+  } } })
   for (const { op, url, init } of calls) {
     expect(url).toBe(origin + '/v1/auth/studio/maiim/' + op)
     expect(init).toMatchObject({
@@ -220,7 +223,10 @@ it('shares create/send/listener semantics and separates relay success from a bus
   expect(deliveries).toHaveLength(0)
   const message = create(encode(response))
   expect(await client.sendMessage(message)).toEqual({ code: 0, data: { message, id: 'relay-only' } })
-  expect(deliveries).toEqual([{ frame: response }])
+  expect(deliveries).toEqual([{ frame: { ...response, conversation:{
+    ns:'mai.conversation',v:1,kind:'result',state:'completed',sessionId:here.session,
+    turnId:event.frame.id,id:response.id
+  } } }])
   client.destroy()
   client.destroy()
   await expect(client.sendMessage(message)).rejects.toThrow()
@@ -352,6 +358,7 @@ it('uses the SDK sessionRoute to bind peer text to an installation and grant', a
             v: 1,
             id: 'stable-id',
             kind: 'input',
+            conversation: {ns:'mai.conversation', v:1, kind:'input', id:'stable-id', turnId:'stable-id', sessionId:'42'},
             text: 'hello',
             from: { device: 'pc', session: 'source' },
             to: { device: 'win', session: '42' }

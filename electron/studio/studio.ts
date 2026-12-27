@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { toolState } from '../conversation/steps'
+import { snapshot, textPart, toolPart } from '../conversation/steps'
+import { publicItemId } from './commentary'
 import { basename } from 'node:path'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Json, Respond, Server } from './codex'
@@ -837,6 +838,14 @@ export class Studio {
     // Replayed starts and late deltas cannot revive an immutable completion.
     if (prior?.status && !['inProgress', 'running', 'pending'].includes(prior.status)) return
     const origin = job.origin && same(job.origin.from, phone) ? job.origin : undefined
+    // Project the native completion once. The local timeline keeps additional
+    // details. Only the public part is passed to the remote consumer.
+    const partId = origin ? publicItemId(origin,id) : id
+    const completed = method === 'item/completed'
+    const part = !completed ? undefined : raw.type === 'agentMessage'
+      ? textPart(partId,raw.text)
+      : ['commandExecution','fileChange','dynamicToolCall','mcpToolCall','webSearch'].includes(raw.type)
+        ? toolPart(partId,raw.type,raw) : undefined
     const reserve = () => {
       const positions = job.stepPositions ??= {}
       if (!Object.hasOwn(positions, uid)) {
@@ -850,7 +859,7 @@ export class Studio {
       next = { id: uid, kind: 'command', title: prior?.title, text: limit((prior?.text ?? '') + p.delta) }
     } else if (method === 'item/started' || method === 'item/completed') {
       const done = method === 'item/completed'
-      const failedTool = done && raw.type !== 'agentMessage' && toolState(raw) === 'error'
+      const failedTool = part?.kind === 'tool' && part.state === 'error'
       const status = done ? (failedTool ? 'failed' : raw.status ?? 'completed') : 'inProgress'
       if (raw.type === 'agentMessage') {
         if (origin && !done && (raw.phase === 'commentary' || raw.phase === 'partial_answer')) reserve()
@@ -860,7 +869,8 @@ export class Studio {
         // (or an older provider's unphased answer) supplies the IM result.
         if (raw.phase == null || raw.phase === 'final_answer') job.answer = raw.text
         // Chat history keeps the whole message. Only tool previews are capped.
-        next = { id: uid, kind: 'assistant', text: raw.text, phase: raw.phase ?? undefined, status }
+        if (part?.kind !== 'text') return
+        next = { id: uid, kind: 'assistant', text: part.text, phase: raw.phase ?? undefined, status }
       } else if (raw.type === 'commandExecution') {
         next = {
           id: uid,
@@ -914,10 +924,7 @@ export class Studio {
       if (prior) this.track(t, Object.assign(prior, next))
       else this.append(t, next)
       // Publish one immutable step per completed native item, never a delta.
-      if (origin && seq && method === 'item/completed') {
-        if (publicText && next.kind === 'assistant') this.box.commentary(origin, id, seq, next.text)
-        if (publicTool) this.box.tool(origin, id, seq, raw)
-      }
+      if (origin && seq && part) this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))
       // A completed message is durable even if the process stops before turn/completed.
       if (method === 'item/completed') this.persist()
       else this.changed()

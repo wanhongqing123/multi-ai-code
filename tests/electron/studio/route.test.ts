@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Studio, initial, type State } from '../../../electron/studio/studio'
-import { encode, frame, phone, type Packet } from '../../../electron/studio/protocol'
+import { DeliveryRejected, encode, frame, phone, type Packet } from '../../../electron/studio/protocol'
 import type { Identity } from '../../../electron/studio/auth'
 import type { Json } from '../../../electron/studio/codex'
 
@@ -327,7 +327,7 @@ it('publishes completed messages while streaming command output and preserving c
 
 // A replacement answer may have a different item ID. Text similarity cannot
 // distinguish a superseded draft from two intentional completed messages.
-it('publishes each completed item once and returns just the final answer to IM', async () => {
+it('sends completed commentary separately and leaves only the final answer in the terminal result', async () => {
   const h = start()
   observe(h)
   const id = h.create('/repo', 'retry')
@@ -342,6 +342,13 @@ it('publishes each completed item once and returns just the final answer to IM',
   expect(JSON.stringify(h.data)).not.toContain('abandoned')
   const comment = { type: 'agentMessage', id: 'note', phase: 'commentary', text: 'checking' }
   h.receive('item/completed', { ...ids, item: comment })
+  h.receive('item/completed', { ...ids, item: comment })
+  await tick()
+  const updates = messages.filter(m => m.kind === 'progress' && JSON.parse(m.text).state === 'commentary')
+  expect(updates).toMatchObject([{ from: input.to, to: phone, replyTo: input.id }])
+  expect(JSON.parse(updates[0].text)).toEqual({
+    state: 'commentary', seq: 1, itemId: expect.stringMatching(/^[a-zA-Z0-9_:@.-]{1,96}$/), text: 'checking'
+  })
   const final = { type: 'agentMessage', id: 'final', phase: 'final_answer', text: 'result' }
   h.receive('item/agentMessage/delta', { ...ids, itemId: 'final', delta: 'res' })
   expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking'])
@@ -621,4 +628,85 @@ it.each([['maiim','tencent'],['tencent','maiim']])('does not replay %s items ove
   expect(host.data.mail.pending).toEqual([])
   expect(host.data.mail.outgoing).toEqual({})
   host.close()
+})
+
+it('retries the exact commentary frame and keeps private items out of the phone message', async () => {
+  const h = start()
+  const id = h.create('/project', 'retry')
+  const input = frame(phone, h.box.addr(id), 'input', 'check')
+  const attempts: Packet[] = []
+  h.box.attach({
+    close() {},
+    async send(_, wire) {
+      const p = JSON.parse(wire)
+      if (p.kind === 'progress' && JSON.parse(p.text).state === 'commentary') {
+        attempts.push(p)
+        if (attempts.length === 1) throw Error('temporary')
+      }
+    }
+  })
+  h.box.onlineChanged(true)
+  h.box.receive('A', encode(input))
+  await tick()
+  const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+  for (const item of [
+    { type: 'reasoning', id: 'r', text: 'private', phase: 'commentary' },
+    { type: 'agentMessage', id: 'failed', text: 'private', phase: 'commentary', status: 'failed' },
+    { type: 'agentMessage', id: 'visible', text: 'hello', phase: 'commentary' }
+  ]) h.receive('item/completed', { ...ids, item })
+  await tick()
+  expect(attempts).toHaveLength(1)
+  expect(h.data.mail.pending).toMatchObject([{ id: attempts[0].id, via: 'maiim' }])
+  expect(JSON.parse(attempts[0].text).text).toBe('hello')
+  h.box.onlineChanged(true)
+  await tick()
+  expect(attempts).toEqual([attempts[0], attempts[0]])
+  expect(h.data.mail.pending).toEqual([])
+  h.close()
+})
+
+it('never forwards commentary or split results from another workstation to the phone', async () => {
+  const h = start()
+  observe(h)
+  const id = h.create('/project', 'peer')
+  const input = frame({ device: 'C', session: 'other' }, h.box.addr(id), 'input', 'test')
+  h.box.receive('im-C', encode(input))
+  await tick()
+  h.receive('item/completed', {
+    threadId: h.thread(id).threadId, turnId: h.data.active[id].turn,
+    item: { type: 'agentMessage', id: 'peer', phase: 'commentary', text: 'private' }
+  })
+  done(h, id, '长'.repeat(4000))
+  await tick()
+  expect(messages.filter(p => p.replyTo === input.id).map(p => p.kind)).toEqual(['receipt', 'error'])
+  expect(messages.some(p => p.text.includes('private'))).toBe(false)
+  h.close()
+})
+
+it('reports permanent multipart refusals, never queues a false completion or blocks the next reply', async () => {
+  const h = start()
+  const id = h.create('/project', 'refusal')
+  const input = frame(phone, h.box.addr(id), 'input', 'long')
+  const next = frame(phone, h.box.addr(id), 'input', 'next')
+  h.box.finish(input, '长'.repeat(7000))
+  h.box.finish(next, 'ok')
+  h.box.attach({
+    close() {},
+    async send(_, wire) {
+      const p = JSON.parse(wire)
+      messages.push(p)
+      if (p.kind === 'progress') throw new DeliveryRejected('rejected')
+    }
+  })
+  h.box.onlineChanged(true)
+  await tick()
+  h.box.receive('A', encode(input))
+  await tick()
+  const received = messages.filter(p => p.replyTo === input.id)
+  expect(received.map(p => p.kind)).toEqual(['progress', 'error', 'error'])
+  expect(received[1]).toEqual(received[2])
+  expect(messages.find(p => p.replyTo === next.id)?.text).toBe('ok')
+  expect(h.thread(id).items.filter(i => i.kind === 'error')).toHaveLength(1)
+  expect(h.data.mail.pending).toEqual([])
+  h.close()
 })

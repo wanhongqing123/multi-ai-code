@@ -1,4 +1,5 @@
 import type { WorkstationSubscription } from './workstation'
+import { commentaryFrames, publicItemId } from './commentary'
 import { InvalidAudio } from './audio'
 import { outgoingFile, type IncomingFile } from './phoneFiles'
 import type { Picked } from './types'
@@ -116,6 +117,22 @@ export class Mailbox {
     // Never forward raw command output, approval secrets or arbitrary tool JSON.
     const p = frame(input.to, phone, 'progress', JSON.stringify(event), input.id)
     void this.transport!.send(this.self.im!.human, encode(p)).catch(() => {})
+  }
+  // Only a phone-originated input may receive its own public assistant
+  // text. Unlike replaceable status hints, completed text survives offline.
+  commentary(input: Packet, nativeId: string, seq: number, text: string) {
+    if (this.closed || input.kind !== 'input' || !same(input.from, phone)) return
+    const packets = commentaryFrames(input, publicItemId(input, nativeId), seq, text)
+    if (packets.length) return this.enqueueRemote(packets)
+    this.commentaryFailed(input.to.session, '中间回复过长，未发送到手机')
+    this.persist()
+  }
+  private commentaryFailed(session: string, text: string) {
+    const thread = this.threads.find((t) => t.id === session)
+    if (!thread) return
+    const item: Item = { id: randomUUID(), kind: 'error', source: 'system', timestamp: Date.now(), text }
+    thread.items.push(item)
+    this.track(thread, item)
   }
   close() {
     this.closed = true
@@ -293,12 +310,25 @@ export class Mailbox {
       this.persist()
     }
   }
-  finish(p: Packet, text: string, error = false) {
+  finish(p: Packet, text: string, error = false, seq = 1) {
     if (this.closed) return
     let reply = frame(p.to, p.from, error ? 'error' : 'result', text || '任务已完成', p.id)
     try {
       encode(reply)
     } catch {
+      // Only the phone understands multipart text. Persist the parts and
+      // terminal marker atomically. Replayed inputs get only the marker.
+      if (!error && p.kind === 'input' && same(p.from, phone)) {
+        const itemId = publicItemId(p)
+        const parts = commentaryFrames(p, itemId, seq, text)
+        if (parts.length) {
+          reply = frame(p.to, phone, 'result', '已完成（长答复见分段消息）', p.id)
+          reply.id = 'end-' + itemId
+          this.state.seen[key(p)] = reply
+          this.enqueueRemote([...parts, reply])
+          return
+        }
+      }
       reply = frame(p.to, p.from, 'error', '结果过长，请在原会话查看', p.id)
     }
     this.state.seen[key(p)] = reply
@@ -311,17 +341,41 @@ export class Mailbox {
       this.persist()
       return
     }
-    // Store only the public grant IDs. Queued work must keep the original
-    // destination even if a same-name installation is authorized again.
+    this.enqueueRemote([p])
+  }
+  private enqueueRemote(packets: Packet[]) {
+    // Persist the entire batch alongside the local history before the
+    // first send. Capture only public grant IDs, never bearer credentials.
     const im = this.self.im
-    this.state.pending.push({
-      ...p,
-      via: im?.transport,
-      sourceGrant: im?.grant_id,
-      targetGrant: im?.grants?.[p.to.device]
-    })
+    for (const p of packets) {
+      this.state.pending.push({
+        ...p,
+        via: im?.transport,
+        sourceGrant: im?.grant_id,
+        targetGrant: im?.grants?.[p.to.device]
+      })
+    }
     this.persist()
     void this.flush()
+  }
+  private rejectCommentary(p: Packet) {
+    // Only completed text uses durable progress. A permanent refusal
+    // drops unsent siblings, and must never leave the phone waiting for
+    // an impossible assembly. The next flush save includes the local error.
+    const { itemId } = JSON.parse(p.text)
+    this.state.pending = this.state.pending.filter((entry, i) =>
+      i === 0 || entry.kind !== 'progress' || entry.replyTo !== p.replyTo ||
+      !same(entry.from, p.from) || JSON.parse(entry.text).itemId !== itemId
+    )
+    if (itemId.startsWith('final-')) {
+      const failure = frame(p.from, phone, 'error', '长答复未完整送达，请在原会话查看', p.replyTo)
+      const k = JSON.stringify([phone.device, phone.session, p.replyTo])
+      this.state.seen[k] = failure
+      this.state.pending = this.state.pending.map(entry =>
+        entry.id === 'end-' + itemId ? { ...entry, ...failure } : entry
+      )
+    }
+    this.commentaryFailed(p.from.session, '回复未能完整送达手机，请在本机查看')
   }
   private async flush() {
     if (this.sending || !this.connected) return
@@ -346,6 +400,7 @@ export class Mailbox {
           else await this.transport!.send(user, encode(p))
         } catch (error) {
           if (this.closed || !(error instanceof DeliveryRejected)) throw error
+          if (p.kind === 'progress') this.rejectCommentary(p)
           if (p.kind === 'input' && Object.hasOwn(this.state.outgoing, p.id)) {
             const source = this.threads.find((t) => t.id === p.from.session)
             const item = source?.items.find((i) => i.id === p.id)

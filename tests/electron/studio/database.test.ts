@@ -281,3 +281,55 @@ it('rolls back the inbox reservation when SQLite rejects one delivery and runs i
   expect(h.thread(second).items).toHaveLength(1)
   expect(calls.filter(c=>c.method==='turn/start')).toHaveLength(2)
 })
+
+// Long replies are one logical item per sequence. Reopening SQLite must
+// preserve both the ordered parts and the one terminal marker, with no resend
+// of the original task when the phone retries its input.
+it('restores public commentary and a long final reply in order across an offline restart', async () => {
+  const path = folder()
+  const { h } = start(path)
+  const id = h.create('/repo', 'offline')
+  const input = frame(phone, h.box.addr(id), 'input', 'check')
+  h.box.receive('phone', encode(input))
+  await flush()
+  const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+  const body = '中文🙂"\\\n'.repeat(1400)
+  for (const [key, text] of [['first', 'hello'], ['long/item', body]]) {
+    const item = { type: 'agentMessage', id: key, phase: 'commentary', text }
+    h.receive('item/completed', { ...ids, item })
+    h.receive('item/completed', { ...ids, item })
+  }
+  finish(h, id, body + 'end')
+  const pending = h.data.mail.pending
+  const terminal = pending.at(-1)!
+  expect(terminal).toMatchObject({ kind: 'result', replyTo: input.id, text: '已完成（长答复见分段消息）' })
+  expect(terminal.id).toMatch(/^end-final-[0-9a-f]{64}$/)
+  dbs.pop()!.close()
+  const { h: restored, calls } = start(path)
+  expect(restored.data.mail.pending).toEqual(pending)
+  const sent: Json[] = []
+  restored.box.attach({ close() {}, async send(_, wire) {
+    expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(10000)
+    sent.push(JSON.parse(wire))
+  } })
+  restored.box.onlineChanged(true)
+  await flush()
+  const frames = sent.filter(p => p.replyTo === input.id)
+  expect(frames.map(p => p.id)).toEqual(pending.map(p => p.id))
+  expect(frames[0].kind).toBe('receipt')
+  const events = frames.slice(1, -1).map(p => JSON.parse(p.text))
+  expect(events.map(e => e.seq)).toEqual(events.map(e => e.seq).sort())
+  expect(events[0]).toMatchObject({ state: 'commentary', seq: 1, text: 'hello' })
+  expect(events[0].part).toBeUndefined()
+  for (const seq of [2, 3]) {
+    const parts = events.filter(e => e.seq === seq)
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.map(p => p.text).join('')).toBe(seq === 2 ? body : body + 'end')
+    const itemId = seq === 2 ? parts[0].itemId : terminal.id.slice(4)
+    parts.forEach((p, i) => expect(p).toMatchObject({ itemId, part: i + 1, parts: parts.length }))
+  }
+  restored.box.receive('phone', encode(input))
+  await flush()
+  expect(sent.at(-1)).toEqual(frames.at(-1))
+  expect(calls).toEqual([])
+})

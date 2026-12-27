@@ -1,3 +1,4 @@
+import { snapshot, textPart, toolPart } from '../conversation/steps'
 import { createHash } from 'node:crypto'
 import { encode, frame, phone, type Packet } from './protocol'
 
@@ -12,9 +13,12 @@ export function publicItemId(input: Packet, nativeId?: string) {
 // Generate a complete batch or nothing. The v1 phone assembler accepts
 // at most 256 parts and treats missing part counters as a single message.
 export function commentaryFrames(input: Packet, itemId: string, seq: number, text: string): Packet[] {
-  const event = { state: 'commentary', itemId, seq }
-  const packet = (body: string, part?: number, parts?: number) =>
-    frame(input.to, phone, 'progress', JSON.stringify({ ...event, text: body, part, parts }), input.id)
+  if (text.includes('\0') || !text.trim()) return []
+  const packet = (body: string, index?: number, count?: number) => {
+    const step = snapshot(input.to.session, input.id, textPart(itemId, body), seq)
+    const fragment = index ? {index, count} : undefined
+    return frame(input.to, phone, 'progress', JSON.stringify({...step, fragment}), input.id)
+  }
   const max = 256
   if (Buffer.byteLength(text) > max * 8000) return []
   const single = packet(text)
@@ -46,4 +50,15 @@ export function commentaryFrames(input: Packet, itemId: string, seq: number, tex
     chunks.push(text.slice(start))
     return chunks.map((chunk, i) => packet(chunk, i + 1, chunks.length))
   }
+}
+
+// Completed tool summaries share the same order and durable queue as text.
+// Only native types are exported. Names, arguments and command lines stay local.
+export function toolFrame(input: Packet, nativeId: string, seq: number, item: Record<string, unknown>) {
+  const type = String(item.type)
+  if (!['commandExecution','fileChange','dynamicToolCall','mcpToolCall','webSearch'].includes(type)) return
+  const part = toolPart(publicItemId(input, nativeId), type, item)
+  if (part.kind !== 'tool' || part.state === 'pending' || part.state === 'running') return
+  const body = snapshot(input.to.session, input.id, part, seq)
+  return frame(input.to, phone, 'progress', JSON.stringify(body), input.id)
 }

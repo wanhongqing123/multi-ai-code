@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { toolState } from '../conversation/steps'
 import { basename } from 'node:path'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Json, Respond, Server } from './codex'
@@ -23,6 +24,8 @@ type Job = {
   turn?: string
   answer?: string
   commentarySeq?: number
+  // A tool can finish after later commentary. Reserve its position on start.
+  stepPositions?: Record<string, number>
 }
 export type State = {
   threads: Thread[]
@@ -831,15 +834,28 @@ export class Studio {
     if (!id) return
     const uid = job.id + '/' + id
     const prior = t.items.find((x) => x.id === uid)
+    // Replayed starts and late deltas cannot revive an immutable completion.
+    if (prior?.status && !['inProgress', 'running', 'pending'].includes(prior.status)) return
+    const origin = job.origin && same(job.origin.from, phone) ? job.origin : undefined
+    const reserve = () => {
+      const positions = job.stepPositions ??= {}
+      if (!Object.hasOwn(positions, uid)) {
+        job.commentarySeq = (job.commentarySeq ?? 0) + 1
+        positions[uid] = job.commentarySeq
+      }
+      return positions[uid]
+    }
     let next: Item | undefined
     if (method === 'item/commandExecution/outputDelta') {
-      if (prior?.status === 'completed') return
       next = { id: uid, kind: 'command', title: prior?.title, text: limit((prior?.text ?? '') + p.delta) }
     } else if (method === 'item/started' || method === 'item/completed') {
       const done = method === 'item/completed'
-      const status = done ? (raw.status ?? 'completed') : 'inProgress'
+      const failedTool = done && raw.type !== 'agentMessage' && toolState(raw) === 'error'
+      const status = done ? (failedTool ? 'failed' : raw.status ?? 'completed') : 'inProgress'
       if (raw.type === 'agentMessage') {
-        if (!done || prior?.status === 'completed' || !raw.text?.trim()) return
+        if (origin && !done && (raw.phase === 'commentary' || raw.phase === 'partial_answer')) reserve()
+        if (!done || status !== 'completed' || !raw.text?.trim() ||
+            (raw.moderation?.display && raw.moderation.display.mode !== 'show')) return
         // Public intermediate text is queued below. Only a terminal answer
         // (or an older provider's unphased answer) supplies the IM result.
         if (raw.phase == null || raw.phase === 'final_answer') job.answer = raw.text
@@ -887,33 +903,20 @@ export class Studio {
       }
       // Preserve the first event time as deltas and the final snapshot replace one another.
       next.timestamp = prior?.timestamp ?? p.startedAtMs ?? Date.now()
-      if (method === 'item/completed' && ['command', 'diff', 'tool', 'plan'].includes(next.kind)) {
-        this.box.progress(job.origin, {
-          state: 'item',
-          turnId,
-          itemId: id,
-          kind: next.kind,
-          status: next.status
-        })
-      }
+      const publicTool = next.kind === 'command' || next.kind === 'diff' || next.kind === 'tool'
+      const publicText = next.kind === 'assistant' && next.status === 'completed' &&
+        (next.phase === 'commentary' || next.phase === 'partial_answer')
+      const seq = origin && (publicTool || publicText) ? reserve() : undefined
       next.source = 'codex'
       next.jobId = job.id
       next.turnId = job.turn
       next.scheduleId = job.scheduleId
       if (prior) this.track(t, Object.assign(prior, next))
       else this.append(t, next)
-      // Both phases carry stable public text before the terminal answer.
-      // Keep the original phase locally and use the same ordered phone stream.
-      // Never forward deltas, reasoning, commands, approvals or unknown phases.
-      if (
-        next.kind === 'assistant' &&
-        next.status === 'completed' &&
-        (next.phase === 'commentary' || next.phase === 'partial_answer') &&
-        job.origin && same(job.origin.from, phone)
-      ) {
-        job.commentarySeq = (job.commentarySeq ?? 0) + 1
-        this.box.commentary(job.origin, id, job.commentarySeq, next.text)
-        return
+      // Publish one immutable step per completed native item, never a delta.
+      if (origin && seq && method === 'item/completed') {
+        if (publicText && next.kind === 'assistant') this.box.commentary(origin, id, seq, next.text)
+        if (publicTool) this.box.tool(origin, id, seq, raw)
       }
       // A completed message is durable even if the process stops before turn/completed.
       if (method === 'item/completed') this.persist()

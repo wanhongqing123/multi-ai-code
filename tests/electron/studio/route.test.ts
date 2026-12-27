@@ -354,16 +354,18 @@ it('sends completed commentary separately and leaves only the final answer in th
   h.receive('item/completed', { ...ids, item: partial })
   await tick()
   expect(h.data.active[id].answer).toBeUndefined()
-  const updates = messages.filter(m => m.kind === 'progress' && JSON.parse(m.text).state === 'commentary')
+  const updates = messages.filter(m => m.kind === 'progress' && JSON.parse(m.text).messageVersion === 1)
   const address = { from: input.to, to: phone, replyTo: input.id }
   expect(updates).toMatchObject([address, address])
-  expect(JSON.parse(updates[1].text)).toEqual({
-    state: 'commentary', seq: 2, itemId: expect.any(String), text: 'verified'
-  })
-  expect(JSON.parse(updates[0].text).itemId).not.toBe(JSON.parse(updates[1].text).itemId)
-  expect(JSON.parse(updates[0].text)).toEqual({
-    state: 'commentary', seq: 1, itemId: expect.stringMatching(/^[a-zA-Z0-9_:@.-]{1,96}$/), text: 'checking'
-  })
+  const steps = updates.map(m => JSON.parse(m.text))
+  expect(steps[0].id).not.toBe(steps[1].id)
+  for (const [index, text] of ['checking', 'verified'].entries()) {
+    const step = steps[index]
+    expect(step.id).toMatch(/^[a-z0-9]{64}$/)
+    expect(step).toEqual({messageVersion:1, id:step.id, sessionId:id, turnId:input.id,
+      seq:index+1, role:'assistant', active:false, created:0, completed:0,
+      parts:[{id:step.id, created:0, kind:'text', text}]})
+  }
   const final = { type: 'agentMessage', id: 'final', phase: 'final_answer', text: 'result' }
   h.receive('item/agentMessage/delta', { ...ids, itemId: 'final', delta: 'res' })
   expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking', 'verified'])
@@ -654,7 +656,7 @@ it('retries the exact commentary frame and keeps private items out of the phone 
     close() {},
     async send(_, wire) {
       const p = JSON.parse(wire)
-      if (p.kind === 'progress' && JSON.parse(p.text).state === 'commentary') {
+      if (p.kind === 'progress' && JSON.parse(p.text).messageVersion === 1) {
         attempts.push(p)
         if (attempts.length === 1) throw Error('temporary')
       }
@@ -672,7 +674,7 @@ it('retries the exact commentary frame and keeps private items out of the phone 
   await tick()
   expect(attempts).toHaveLength(1)
   expect(h.data.mail.pending).toMatchObject([{ id: attempts[0].id, via: 'maiim' }])
-  expect(JSON.parse(attempts[0].text).text).toBe('hello')
+  expect(JSON.parse(attempts[0].text).parts[0].text).toBe('hello')
   h.box.onlineChanged(true)
   await tick()
   expect(attempts).toEqual([attempts[0], attempts[0]])
@@ -724,4 +726,28 @@ it('reports permanent multipart refusals, never queues a false completion or blo
   expect(h.thread(id).items.filter(i => i.kind === 'error')).toHaveLength(1)
   expect(h.data.mail.pending).toEqual([])
   h.close()
+})
+
+it('preserves step positions when a declined tool finishes after the next public reply', async () => {
+  const h = start()
+  observe(h)
+  const room = h.create('/repo', 'order')
+  const input = frame(phone, h.box.addr(room), 'input', 'question')
+  h.box.receive('A', encode(input))
+  await tick()
+  const ids = { threadId: h.thread(room).threadId, turnId: h.data.active[room].turn }
+  const shell = {type:'commandExecution', id:'private-native-id', command:'private-command', aggregatedOutput:'private-output'}
+  h.receive('item/started', {...ids, item:shell})
+  h.receive('item/completed', {...ids,item:{type:'agentMessage',id:'reply',phase:'partial_answer',text:'checking'}})
+  for (let i=0; i<2; ++i) h.receive('item/completed', {...ids,item:{...shell,status:'declined'}})
+  h.receive('item/commandExecution/outputDelta', {...ids,itemId:shell.id,delta:'late'})
+  h.receive('item/completed', {...ids,item:{...shell,id:'other',status:'completed',exitCode:7}})
+  expect(h.thread(room).items.filter(item => item.kind === 'command').map(item => item.status))
+    .toEqual(['declined', 'failed'])
+  await tick()
+  const steps = messages.filter(p => p.kind==='progress' && p.replyTo===input.id)
+    .map(p=>JSON.parse(p.text)).filter(p=>p.messageVersion===1).sort((a,b)=>a.seq-b.seq)
+  expect(steps.map(p=>p.seq)).toEqual([1,2,3])
+  expect(steps.map(p=>p.parts[0].state ?? p.parts[0].text)).toEqual(['declined','checking','error'])
+  expect(JSON.stringify(steps)).not.toContain('private-')
 })

@@ -1,5 +1,5 @@
 import type { WorkstationSubscription } from './workstation'
-import { commentaryFrames, publicItemId } from './commentary'
+import { commentaryFrames, publicItemId, toolFrame } from './commentary'
 import { InvalidAudio } from './audio'
 import { outgoingFile, type IncomingFile } from './phoneFiles'
 import type { Picked } from './types'
@@ -126,6 +126,11 @@ export class Mailbox {
     if (packets.length) return this.enqueueRemote(packets)
     this.commentaryFailed(input.to.session, '中间回复过长，未发送到手机')
     this.persist()
+  }
+  tool(input: Packet, nativeId: string, seq: number, item: Record<string, unknown>) {
+    if (this.closed || input.kind !== 'input' || !same(input.from, phone)) return
+    const packet = toolFrame(input, nativeId, seq, item)
+    if (packet) this.enqueueRemote([packet])
   }
   private commentaryFailed(session: string, text: string) {
     const thread = this.threads.find((t) => t.id === session)
@@ -359,15 +364,15 @@ export class Mailbox {
     void this.flush()
   }
   private rejectCommentary(p: Packet) {
-    // Only completed text uses durable progress. A permanent refusal
+    // Public text and tool steps use durable progress. A permanent refusal
     // drops unsent siblings, and must never leave the phone waiting for
     // an impossible assembly. The next flush save includes the local error.
-    const { itemId } = JSON.parse(p.text)
+    const { id: itemId } = JSON.parse(p.text)
     this.state.pending = this.state.pending.filter((entry, i) =>
       i === 0 || entry.kind !== 'progress' || entry.replyTo !== p.replyTo ||
-      !same(entry.from, p.from) || JSON.parse(entry.text).itemId !== itemId
+      !same(entry.from, p.from) || JSON.parse(entry.text).id !== itemId
     )
-    if (itemId.startsWith('final-')) {
+    if (itemId?.startsWith('final-')) {
       const failure = frame(p.from, phone, 'error', '长答复未完整送达，请在原会话查看', p.replyTo)
       const k = JSON.stringify([phone.device, phone.session, p.replyTo])
       this.state.seen[k] = failure

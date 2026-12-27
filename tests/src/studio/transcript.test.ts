@@ -85,3 +85,10 @@ it('summarizes parsed actions without counting failed or pending commands as suc
     '已调用 1 个工具 · 已读取 1 个文件 · 已搜索 1 次 · 已列出文件 1 次 · 已运行 1 条命令 · 1 项进行中 · 1 项失败 · 1 项已拒绝'
   )
 })
+
+it('does not count interrupted activity as successful or running', () => {
+  const command: Item = { kind: 'command', id: 'a/1', text: '', status: 'failed' }
+  expect(activitySummary([command, { ...command, id: 'a/2', status: 'interrupted' }])).toBe(
+    '1 项结果未确认 · 1 项失败'
+  )
+})

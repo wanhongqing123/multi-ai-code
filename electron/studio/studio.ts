@@ -104,10 +104,15 @@ export class Studio {
     )
     // Crash recovery is deliberately at-most-once for a submitted turn. Never
     // replay shell side effects when the final receipt could have been lost.
+    let repaired = false
     for (const t of data.threads) {
       t.prompts = []
-      if (data.active[t.id]) this.finish(t, 'interrupted', '上次连接中断，请先核对结果')
+      // Old versions could already have removed the job while its last
+      // command still showed a spinner, even after a newer turn completed.
+      if (this.retireActivities(t)) repaired = true
+      if (data.active[t.id]) this.finish(t, 'interrupted', '上次任务中断，未自动重试，请核对执行结果')
     }
+    if (repaired) this.commit()
   }
   private catalogReady?: Promise<void>
   attach(server: Server, catalogReady?: Promise<void>) {
@@ -512,10 +517,30 @@ export class Studio {
     }
     this.box.progress(job.origin, { state: 'running', turnId })
   }
+  // On startup nothing from the old connection is still being observed.
+  // During normal operation only retire the ending job. Missing a final
+  // event proves neither success nor failure, so preserve any partial output.
+  private retireActivities(t: Thread, jobId?: string) {
+    let changed = false
+    for (const item of t.items) {
+      if (item.status !== 'inProgress' || (jobId && item.jobId !== jobId)) continue
+      if (!['command', 'tool', 'diff', 'plan'].includes(item.kind)) continue
+      item.status = 'interrupted'
+      this.track(t, item)
+      changed = true
+    }
+    for (const step of t.plan ?? []) {
+      if (step.status !== 'inProgress') continue
+      step.status = 'interrupted'
+      changed = true
+    }
+    return changed
+  }
   private finish(t: Thread, status: Status, reason?: string) {
     const job = this.data.active[t.id]
     if (!job) return
     this.retrying.delete(t.id)
+    this.retireActivities(t, job.id)
     delete this.data.active[t.id]
     for (const p of t.prompts) this.callbacks.delete(p.id)
     t.prompts = []

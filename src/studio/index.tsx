@@ -251,6 +251,8 @@ function Transcript({ item, compact = false, thread }: { item: Item; compact?: b
           <span className="cut">{item.title}</span>
           {item.status === 'inProgress' ? (
             <i className="spinner" />
+          ) : item.status === 'interrupted' ? (
+            '结果未确认'
           ) : item.status === 'failed' ? (
             '失败'
           ) : (
@@ -1034,6 +1036,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                           <CheckIcon />
                         ) : step.status === 'inProgress' ? (
                           <i className="spinner" />
+                        ) : step.status === 'interrupted' ? (
+                          <small>已中断</small>
                         ) : null}
                         {step.step}
                       </p>

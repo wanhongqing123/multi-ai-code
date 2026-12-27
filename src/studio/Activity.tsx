@@ -21,8 +21,11 @@ function ActivityRow({ item }: { item: Item }) {
   const actions = item.commandActions
   const action = actions?.length === 1 ? actions[0] : undefined
   const tool = item.kind === 'tool'
-  const failed = item.status === 'failed'
-  const declined = item.status === 'declined'
+  // An interrupted connection leaves the outcome unknown, including
+  // commands that may already have produced output or changed files.
+  const outcome = item.status === 'failed' ? '失败'
+    : item.status === 'declined' ? '已拒绝'
+    : item.status === 'interrupted' ? '结果未确认' : undefined
   const running = item.status === 'inProgress'
   const Icon = tool
     ? ToolsIcon
@@ -34,7 +37,7 @@ function ActivityRow({ item }: { item: Item }) {
           ? FileDirectoryIcon
           : TerminalIcon
   let text: ReactNode = preview(item)
-  if (!failed && !declined) {
+  if (!outcome) {
     if (tool) text = (running ? '正在调用 ' : '已调用 ') + text
     else if (action?.type === 'read')
       text = (
@@ -70,8 +73,8 @@ function ActivityRow({ item }: { item: Item }) {
         </span>
         {running ? (
           <i className="spinner" />
-        ) : failed || declined ? (
-          <span className="outcome">{failed ? '失败' : '已拒绝'}</span>
+        ) : outcome ? (
+          <span className="outcome">{outcome}</span>
         ) : (
           <ChevronRightIcon size={13} />
         )}
@@ -89,7 +92,7 @@ function ActivityGroup({ items }: { items: Item[] }) {
   if (items.length === 1 && !first.step) return <ActivityRow item={first} />
   const summary = activitySummary(items)
   const running = items.some((x) => x.status === 'inProgress')
-  const problem = items.some((x) => x.status === 'failed' || x.status === 'declined')
+  const problem = items.some((x) => ['failed', 'declined', 'interrupted'].includes(x.status ?? ''))
   return (
     <details className="activity-group">
       <summary>

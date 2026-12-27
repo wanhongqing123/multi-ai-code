@@ -66,10 +66,12 @@ export function activitySummary(items: Item[]) {
     commands = 0,
     failed = 0,
     declined = 0,
+    unconfirmed = 0,
     running = 0
   for (const item of items) {
     if (item.status === 'failed') failed++
     else if (item.status === 'declined') declined++
+    else if (item.status === 'interrupted') unconfirmed++
     else if (item.status === 'inProgress') running++
     else if (item.kind === 'tool') tools++
     else if (!item.commandActions?.length || item.commandActions.some((a) => a.type === 'unknown'))
@@ -88,6 +90,7 @@ export function activitySummary(items: Item[]) {
     lists && '已列出文件 ' + lists + ' 次',
     commands && '已运行 ' + commands + ' 条命令',
     running && running + ' 项进行中',
+    unconfirmed && unconfirmed + ' 项结果未确认',
     failed && failed + ' 项失败',
     declined && declined + ' 项已拒绝'
   ]

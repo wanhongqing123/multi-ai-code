@@ -334,3 +334,59 @@ it('restores public commentary and a long final reply in order across an offline
   expect(sent.at(-1)).toEqual(frames.at(-1))
   expect(calls).toEqual([])
 })
+
+// The interrupted turn can be followed by a successful one. A restart
+// must still retire stale activity without replaying its shell command.
+it('closes unfinished command rows on recovery and keeps the failed sibling and partial output', async () => {
+  const root = folder()
+  const { h } = start(root)
+  const id = h.create('/repo', 'restart')
+  await h.input(h.thread(id), 'inspect')
+  await flush()
+  const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+  h.receive('item/completed', {
+    ...ids, item: { id: 'one', type: 'commandExecution', status: 'failed', command: 'ps' }
+  })
+  h.receive('item/started', { ...ids, item: { id: 'two', type: 'commandExecution', command: 'ls' } })
+  h.receive('item/commandExecution/outputDelta', { ...ids, itemId: 'two', delta: 'partial' })
+  h.receive('turn/plan/updated', { ...ids, plan: [{ step: 'check', status: 'inProgress' }] })
+  dbs.pop()!.close()
+  const { h: restored, calls } = start(root)
+  await flush()
+  expect(calls).toHaveLength(0)
+  const thread = restored.thread(id)
+  expect(thread.status).toBe('interrupted')
+  expect(thread.items.filter(i => i.kind === 'command')).toMatchObject([
+    { status: 'failed' }, { status: 'interrupted', text: 'partial' }
+  ])
+  expect(thread.plan?.[0].status).not.toBe('inProgress')
+  await restored.input(thread, 'another request')
+  await flush()
+  finish(restored, id, 'ok')
+  dbs.pop()!.close()
+  const { h: reopened } = start(root)
+  expect(reopened.thread(id).status).toBe('completed')
+  expect(reopened.thread(id).items.find(i => i.title === 'ls')?.status).toBe('interrupted')
+})
+
+// Simulate the historical database after the old app recovered the turn
+// but left the tool in progress. A live disconnect should behave the same.
+it('repairs historical pending tools even after the active job has been removed', async () => {
+  const root = folder()
+  const { h } = start(root)
+  const id = h.create('/repo', 'old')
+  await h.input(h.thread(id), 'inspect')
+  await flush()
+  const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+  h.receive('item/started', { ...ids, item: { id: 't', type: 'mcpToolCall', tool: 'inspect' } })
+  h.disconnect('offline')
+  const tool = h.thread(id).items.find(i => i.kind === 'tool')!
+  expect(tool.status).toBe('interrupted')
+  dbs.pop()!.close()
+  const legacy = new Database(join(root, 'maistudio.sqlite'))
+  legacy.prepare("UPDATE messages SET status='inProgress' WHERE id=?").run(tool.id)
+  legacy.close()
+  const { h: restored } = start(root)
+  expect(restored.thread(id).items.find(i => i.id === tool.id)?.status).toBe('interrupted')
+  expect(restored.thread(id).items.filter(i => i.kind === 'error')).toHaveLength(1)
+})

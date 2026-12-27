@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AicliJsonValue, AicliToolEvent } from '../../../electron/aicli/toolEvents.js'
 import {
-  createRemoteImToolForwardingQueue, encodeRemoteImToolFrames, isRemoteImToolFrame, resolveRemoteImToolRoute,
+  completedToolStep, createRemoteImToolForwardingQueue, encodeRemoteImToolFrames, isRemoteImToolFrame, resolveRemoteImToolRoute,
   type RemoteImToolRoute, type RemoteImToolRouteContext
 } from '../../../electron/remote-im/toolForwarding.js'
 
@@ -26,6 +26,18 @@ const context: RemoteImToolRouteContext = {
 }
 
 describe('tool custom-message wire encoding', () => {
+  it('uses public tool states without forwarding details into the display model', () => {
+    for (const [status,state] of [['declined','declined'],['interrupted','canceled'],['completed','error']]) {
+      const input = { ...event, item: { ...event.item, status, exitCode: 7, command: 'private' } }
+      const step = completedToolStep(input)!
+      expect(step).toMatchObject({messageVersion:1, sessionId:'session-1', turnId:'turn-1', id:'call-1',
+        parts:[{kind:'tool', tool:'commandExecution', state, exitCode:7}]})
+      expect(JSON.stringify(step)).not.toContain('private')
+      const wire = JSON.parse(encodeRemoteImToolFrames(input, 'nonce')[0])
+      expect(JSON.parse(Buffer.from(wire.data, 'base64').toString()).item.status).toBe(state)
+    }
+  })
+
   it('preserves the original structured event across raw-byte chunks including split UTF-8 codepoints', () => {
     const original = { ...event, item: { ...event.item, aggregatedOutput: '😀中文💻\0\n'.repeat(6000) } }
     const frames = encodeRemoteImToolFrames(original, 'nonce-1')

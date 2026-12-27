@@ -1,3 +1,4 @@
+import { snapshot, toolPart } from '../conversation/steps.js'
 import type { AicliToolEvent } from '../aicli/toolEvents.js'
 import type { RemoteImConfig, RemoteImRuntimeIdentity } from './types.js'
 
@@ -61,9 +62,22 @@ export interface RemoteImOutgoingToolEvent extends RemoteImToolDeliveryIdentity 
   frames: string[]
 }
 
+/** Same public item contract as Studio. No raw Codex properties are copied. */
+export function completedToolStep(event: AicliToolEvent) {
+  if (event.kind !== 'tool_completed') return
+  return snapshot(event.sessionId, event.turnId, toolPart(event.itemId, event.toolType, event.item))
+}
+
 /** Raw UTF-8 bytes may split a codepoint; receivers concatenate bytes before UTF-8 decoding. */
 export function encodeRemoteImToolFrames(event: AicliToolEvent, nonce: string): string[] {
-  const json = JSON.stringify(event)
+  // Native deltas are detail traffic only. Keep their per-call sequence;
+  // it is not the turn's display order. The existing IM detail carrier owns
+  // arguments and output, never the public snapshot.
+  const step = completedToolStep(event)
+  const part = step?.parts[0]
+  const json = JSON.stringify(event.kind === 'tool_completed' && part?.kind === 'tool' && part.state !== 'unknown'
+    ? { ...event, item: { ...event.item, status: part.state } }
+    : event)
   if (!withinToolJsonDepthBudget(json)) {
     throw new Error('Remote IM tool event exceeds the 64-level JSON nesting budget')
   }

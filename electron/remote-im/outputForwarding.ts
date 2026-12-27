@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import { snapshot, textPart } from '../conversation/steps.js'
+import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
 import type { CreateRemoteImMessageInput } from './messageStore.js'
 import { createOutputChunks } from './outputBuffer.js'
 import {
@@ -452,12 +455,32 @@ export function resolveRemoteImStructuredFinalContent(
  * Accept a legacy completion payload, suppressing content already forwarded as
  * an ordinary item. Execution/forwarding lifetime is managed by the caller.
  */
+// Publish sanitized public steps independently of the native control stream.
+// IM owns chunking and delivery IDs. Splitting a large body must not create
+// new logical Agent steps or turn a tool, approval or delta into plain text.
+function sendConversationText(
+  step: ConversationSnapshot, state: RemoteImOutputSessionState, deps: RemoteImOutputForwardingDeps
+): number {
+  const part = step.parts[0]
+  if (step.active || step.parts.length !== 1 || part.kind !== 'text') return 0
+  const chunks = createOutputChunks(part.text, { maxChunkChars: state.config.outputMaxChunkChars })
+  const now = deps.now?.() ?? Date.now()
+  for (const content of chunks) {
+    const id = createdMessageId(deps.createMessage(createOutgoingMessage({
+      sessionId: step.sessionId, state, content, role: 'aicli', now
+    })))
+    deps.sendText(state.projectId, state.toUserId, content, id)
+  }
+  return chunks.length
+}
+
 export function forwardRemoteImStructuredFinalOutput(
   sessionId: string,
   state: RemoteImOutputSessionState,
   deps: RemoteImOutputForwardingDeps,
   text: string,
-  messageId?: string
+  messageId?: string,
+  turnId?: string
 ): number {
   clearOutputTimer(state, deps)
   state.buffer = ''
@@ -488,24 +511,9 @@ export function forwardRemoteImStructuredFinalOutput(
     return 0
   }
 
-  const chunks = createOutputChunks(buffer, {
-    maxChunkChars: state.config.outputMaxChunkChars
-  })
-  const now = deps.now?.() ?? Date.now()
-  for (const chunk of chunks) {
-    const outgoingMessageId = createdMessageId(deps.createMessage(
-      createOutgoingMessage({
-        sessionId,
-        state,
-        content: chunk,
-        role: 'aicli',
-        now
-      })
-    ))
-    deps.sendText(state.projectId, state.toUserId, chunk, outgoingMessageId)
-  }
-
-  if (chunks.length > 0) {
+  const step = snapshot(sessionId, turnId ?? state.taskId ?? '', textPart(messageId ?? randomUUID(), buffer))
+  const sent = sendConversationText(step, state, deps)
+  if (sent > 0) {
     deps.messagesChanged(state.projectId)
     if (messageId) {
       const forwardedIds =
@@ -514,7 +522,7 @@ export function forwardRemoteImStructuredFinalOutput(
       rememberStructuredEventId(forwardedIds, messageId)
     }
   }
-  return chunks.length
+  return sent
 }
 
 /**
@@ -527,7 +535,8 @@ export function forwardRemoteImStructuredAssistantOutput(
   deps: RemoteImOutputForwardingDeps,
   text: string,
   messageId?: string,
-  partId?: string
+  partId?: string,
+  turnId?: string
 ): number {
   const eventId = messageId ? `${messageId}\u0000${partId ?? ''}` : undefined
   if (eventId && state.forwardedStructuredAssistantEventIds?.has(eventId)) return 0
@@ -552,24 +561,9 @@ export function forwardRemoteImStructuredAssistantOutput(
     return 0
   }
 
-  const chunks = createOutputChunks(candidate, {
-    maxChunkChars: state.config.outputMaxChunkChars
-  })
-  const now = deps.now?.() ?? Date.now()
-  for (const chunk of chunks) {
-    const outgoingMessageId = createdMessageId(deps.createMessage(
-      createOutgoingMessage({
-        sessionId,
-        state,
-        content: chunk,
-        role: 'aicli',
-        now
-      })
-    ))
-    deps.sendText(state.projectId, state.toUserId, chunk, outgoingMessageId)
-  }
-
-  if (chunks.length > 0) {
+  const step = snapshot(sessionId, turnId ?? state.taskId ?? '', textPart(partId ?? messageId ?? randomUUID(), candidate))
+  const sent = sendConversationText(step, state, deps)
+  if (sent > 0) {
     if (eventId) {
       const forwardedIds =
         state.forwardedStructuredAssistantEventIds ??
@@ -583,7 +577,7 @@ export function forwardRemoteImStructuredAssistantOutput(
     if (forwardedTexts.length > 64) forwardedTexts.splice(0, forwardedTexts.length - 64)
     deps.messagesChanged(state.projectId)
   }
-  return chunks.length
+  return sent
 }
 
 function rememberStructuredEventId(ids: Set<string> | undefined, id: string | undefined): void {

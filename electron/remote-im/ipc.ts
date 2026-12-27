@@ -2689,7 +2689,8 @@ function ensureSessionListeners(): void {
         state,
         outputForwardingDeps(state.securityGeneration),
         text,
-        messageId
+        messageId,
+        turnId
       )
       const finalEvent =
         state.autoReplyToIm === false
@@ -2742,7 +2743,8 @@ function ensureSessionListeners(): void {
       outputForwardingDeps(state.securityGeneration),
       text,
       messageId,
-      partId
+      partId,
+      turnId
     )
     writeStructuredOutputRuntimeLog(
       forwardedChunks > 0 ? 'aicli:assistant-forwarded' : 'aicli:assistant-skipped',

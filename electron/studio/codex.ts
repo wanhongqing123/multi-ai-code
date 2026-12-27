@@ -113,9 +113,10 @@ export class CodexServer implements Server {
   private send(value: Json) {
     if (!this.closed) this.child.stdin.write(JSON.stringify(value) + '\n')
   }
-  async initialize() {
+  // Report the running application version, including packaged release builds.
+  async initialize(version: string) {
     await this.call('initialize', {
-      clientInfo: { name: 'maistudio', title: 'MaiStudio', version: '3.0.0' },
+      clientInfo: { name: 'maistudio', title: 'MaiStudio', version },
       capabilities: { experimentalApi: true, requiredHumanApproval: true }
     })
     this.send({ method: 'initialized' })

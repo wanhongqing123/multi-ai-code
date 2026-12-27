@@ -300,7 +300,7 @@ async function connect(active: Studio) {
   access = gate
   update()
   try {
-    await client.initialize()
+    await client.initialize(app.getVersion())
     if (server === client) await gate.start()
   } catch {
     if (server === client) {

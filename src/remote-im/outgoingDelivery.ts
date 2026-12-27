@@ -7,6 +7,7 @@ import type {
 import type { TencentImRuntime } from './tencentImClient.js'
 
 export interface RemoteImOutgoingTextEvent {
+  conversation?: import('../../electron/conversation/remote.js').RemoteEvent
   projectId: string
   toUserId: string
   text: string
@@ -129,6 +130,7 @@ export async function deliverRemoteImOutgoingText(
       input.runtime.sendText(input.event.toUserId, input.event.text, {
         messageId: input.event.messageId,
         origin: input.event.origin,
+        ...(input.event.conversation ? { conversation: input.event.conversation } : {}),
         ...(input.event.interaction ? { interaction: input.event.interaction } : {})
       }),
       input.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS

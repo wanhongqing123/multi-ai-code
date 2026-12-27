@@ -82,6 +82,7 @@ export type RemoteImActivityKind =
 
 /** Ephemeral online-only state. It is never inserted into message history. */
 export interface RemoteImActivitySignal {
+  conversation?: import('../conversation/remote.js').RemoteEvent
   activityId: string
   sequence: number
   kind: RemoteImActivityKind

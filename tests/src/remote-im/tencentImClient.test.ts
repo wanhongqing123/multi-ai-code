@@ -137,6 +137,19 @@ describe('tencent IM client helpers', () => {
     expect(parseRemoteImMessageOrigin(undefined)).toBeUndefined()
   })
 
+  it('carries the same conversation identity for native text and transient activity', () => {
+    const event = {ns:'mai.conversation',v:1,kind:'message',sessionId:'work',turnId:'task',id:'reply'} as const
+    const metadata = JSON.parse(createRemoteImCloudCustomData('machine', undefined, undefined, undefined, event))
+    expect(metadata.conversation).toEqual(event)
+    expect(metadata.text).toBeUndefined()
+    const activity = {...event,kind:'activity',state:'running',seq:1} as const
+    const bytes = createRemoteImActivityData({
+      activityId:'step1', sequence:1,kind:'machine-working',active:true,
+      startedAtMs:1000,taskStartedAtMs:1000,ttlMs:12000,conversation:activity
+    })
+    expect(JSON.parse(bytes).conversation).toEqual(activity)
+  })
+
   it('round-trips bounded ephemeral activity signals', () => {
     const encoded = createRemoteImActivityData({
       activityId: 'turn:task-1',

@@ -1396,3 +1396,17 @@ describe('remote IM output forwarding', () => {
     expect(sentTexts).toEqual(['hello'])
   })
 })
+
+it('preserves one logical step and its turn across native IM text chunks', () => {
+  const state = createState('', { outputMaxChunkChars: 4 })
+  const sendText = vi.fn()
+  const deps = { sendText, createMessage: vi.fn(), messagesChanged: vi.fn() }
+  forwardRemoteImStructuredAssistantOutput('room', state, deps, 'abcdefgh', 'event', 'step', 'turn')
+  expect(sendText.mock.calls.map(c => c[2]).join('')).toBe('abcdefgh')
+  expect(sendText.mock.calls.map(c => c[4])).toEqual([1,2].map(index => ({
+    ns:'mai.conversation', v:1, kind:'message', sessionId:'room', turnId:'turn', id:'step',
+    fragment:{index,count:2}
+  })))
+  forwardRemoteImStructuredFinalOutput('room', state, deps, 'done', 'final', 'turn')
+  expect(sendText.mock.calls.at(-1)?.[4]).toMatchObject({kind:'result', id:'final', turnId:'turn',state:'completed'})
+})

@@ -1,3 +1,4 @@
+import { remoteEvent } from '../conversation/remote.js'
 import { snapshot, toolPart } from '../conversation/steps.js'
 import type { AicliToolEvent } from '../aicli/toolEvents.js'
 import type { RemoteImConfig, RemoteImRuntimeIdentity } from './types.js'
@@ -75,9 +76,12 @@ export function encodeRemoteImToolFrames(event: AicliToolEvent, nonce: string): 
   // arguments and output, never the public snapshot.
   const step = completedToolStep(event)
   const part = step?.parts[0]
-  const json = JSON.stringify(event.kind === 'tool_completed' && part?.kind === 'tool' && part.state !== 'unknown'
-    ? { ...event, item: { ...event.item, status: part.state } }
-    : event)
+  const state = part?.kind === 'tool' ? part.state : 'running'
+  // Every transfer keeps the original detail stream. A native chunk's
+  // sequence is scoped to that one call, not the whole conversation.
+  const conversation = remoteEvent(event.kind === 'tool_output_delta' ? 'tool.delta' : 'tool',
+    event.sessionId,event.turnId,event.itemId,state)
+  const json = JSON.stringify({ ...event, conversation })
   if (!withinToolJsonDepthBudget(json)) {
     throw new Error('Remote IM tool event exceeds the 64-level JSON nesting budget')
   }

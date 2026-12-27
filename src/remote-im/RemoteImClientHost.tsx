@@ -580,6 +580,7 @@ export default function RemoteImClientHost(props: RemoteImClientHostProps): null
             const { event } = next
             try {
               await ownedRuntime.sendActivity?.(event.toUserId, {
+                ...(event.conversation ? {conversation:event.conversation} : {}),
                 activityId: event.activityId, sequence: event.sequence,
                 kind: event.kind, active: event.active,
                 startedAtMs: event.startedAtMs,

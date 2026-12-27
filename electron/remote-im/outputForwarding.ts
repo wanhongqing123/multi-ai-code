@@ -1,3 +1,4 @@
+import { messageEvent, remoteEvent, type RemoteEvent } from '../conversation/remote.js'
 import { randomUUID } from 'node:crypto'
 import { snapshot, textPart } from '../conversation/steps.js'
 import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
@@ -92,6 +93,7 @@ export interface RemoteImOutputSessionState {
   transcriptCompletionPolls?: number
   structuredOutput?: boolean
   taskId?: string
+  currentTurn?: string
   sourceStarted?: boolean
   lastActivityAt?: number
   forwardedStructuredAssistantEventIds?: Set<string>
@@ -132,7 +134,7 @@ export function revokeRemoteImOutputSessions(
 
 export interface RemoteImOutputForwardingDeps {
   createMessage(input: CreateRemoteImMessageInput): unknown
-  sendText(projectId: string, toUserId: string, text: string, messageId?: number): void
+  sendText(projectId: string, toUserId: string, text: string, messageId?: number, conversation?: RemoteEvent): void
   messagesChanged(projectId: string | null): void
   readTranscriptReply?: (source: RemoteImTranscriptSource) => RemoteImTranscriptReply | null
   now?: () => number
@@ -459,17 +461,21 @@ export function resolveRemoteImStructuredFinalContent(
 // IM owns chunking and delivery IDs. Splitting a large body must not create
 // new logical Agent steps or turn a tool, approval or delta into plain text.
 function sendConversationText(
-  step: ConversationSnapshot, state: RemoteImOutputSessionState, deps: RemoteImOutputForwardingDeps
+  step: ConversationSnapshot, state: RemoteImOutputSessionState, deps: RemoteImOutputForwardingDeps,
+  final = false
 ): number {
   const part = step.parts[0]
   if (step.active || step.parts.length !== 1 || part.kind !== 'text') return 0
   const chunks = createOutputChunks(part.text, { maxChunkChars: state.config.outputMaxChunkChars })
   const now = deps.now?.() ?? Date.now()
-  for (const content of chunks) {
+  const event = messageEvent(step, final ? 'result' : 'message')
+  if (final) event.state = 'completed'
+  for (const [index,content] of chunks.entries()) {
     const id = createdMessageId(deps.createMessage(createOutgoingMessage({
       sessionId: step.sessionId, state, content, role: 'aicli', now
     })))
-    deps.sendText(state.projectId, state.toUserId, content, id)
+    deps.sendText(state.projectId, state.toUserId, content, id, chunks.length === 1 ? event :
+      {...event, fragment:{index:index+1,count:chunks.length}})
   }
   return chunks.length
 }
@@ -511,8 +517,8 @@ export function forwardRemoteImStructuredFinalOutput(
     return 0
   }
 
-  const step = snapshot(sessionId, turnId ?? state.taskId ?? '', textPart(messageId ?? randomUUID(), buffer))
-  const sent = sendConversationText(step, state, deps)
+  const step = snapshot(sessionId, turnId ?? state.currentTurn ?? state.taskId ?? '', textPart(messageId ?? randomUUID(), buffer))
+  const sent = sendConversationText(step, state, deps, true)
   if (sent > 0) {
     deps.messagesChanged(state.projectId)
     if (messageId) {
@@ -561,7 +567,7 @@ export function forwardRemoteImStructuredAssistantOutput(
     return 0
   }
 
-  const step = snapshot(sessionId, turnId ?? state.taskId ?? '', textPart(partId ?? messageId ?? randomUUID(), candidate))
+  const step = snapshot(sessionId, turnId ?? state.currentTurn ?? state.taskId ?? '', textPart(partId ?? messageId ?? randomUUID(), candidate))
   const sent = sendConversationText(step, state, deps)
   if (sent > 0) {
     if (eventId) {
@@ -657,6 +663,9 @@ export function failRemoteImOutputSession(
       now
     })
   ))
-  deps.sendText(state.projectId, state.toUserId, text, messageId)
+  const event = state.structuredOutput
+    ? remoteEvent('error',sessionId,state.currentTurn ?? state.taskId ?? '',randomUUID(),'error')
+    : undefined
+  deps.sendText(state.projectId, state.toUserId, text, messageId, event)
   deps.messagesChanged(state.projectId)
 }

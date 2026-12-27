@@ -642,6 +642,7 @@ const api = {
         text: string
         origin: RemoteImMessageOrigin
         interaction?: RemoteImTextInteraction
+        conversation?: import('./conversation/remote.js').RemoteEvent
         runtimeIdentity: RemoteImRuntimeIdentity
         messageId?: number | null
       }) => void
@@ -654,6 +655,7 @@ const api = {
           text: string
           origin: RemoteImMessageOrigin
           interaction?: RemoteImTextInteraction
+          conversation?: import('./conversation/remote.js').RemoteEvent
           runtimeIdentity: RemoteImRuntimeIdentity
           messageId?: number | null
         }

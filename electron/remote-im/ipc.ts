@@ -1,3 +1,4 @@
+import { remoteEvent, type RemoteEvent } from '../conversation/remote.js'
 import { cacheRemoteImAudio } from './audioCache.js'
 import { app, BrowserWindow, ipcMain, net } from 'electron'
 import { createHash, randomUUID } from 'crypto'
@@ -191,6 +192,8 @@ type RemoteImStructuredTaskState = RemoteImAccountBoundOutputSessionState & {
   executionIdle?: boolean
   taskId: string
   activityEventIds?: Set<string>
+  // A single routed task can span several native turns.
+  currentTurn?: string
 }
 const structuredOutputTasks = new RemoteImStructuredTaskRegistry<RemoteImStructuredTaskState>()
 const MACHINE_ACTIVITY_TTL_MS = 12_000
@@ -546,7 +549,8 @@ function broadcastOutgoingText(
   text: string,
   messageId?: number,
   origin: RemoteImMessageOrigin = 'machine',
-  interaction?: RemoteImTextInteraction
+  interaction?: RemoteImTextInteraction,
+  conversation?: RemoteEvent
 ): boolean {
   const runtimeIdentity = getRegisteredRemoteImRuntimeIdentity(projectId)
   if (!runtimeIdentity) return false
@@ -556,6 +560,7 @@ function broadcastOutgoingText(
     text,
     origin,
     ...(interaction ? { interaction } : {}),
+    ...(conversation ? {conversation} : {}),
     runtimeIdentity,
     messageId
   })
@@ -563,13 +568,16 @@ function broadcastOutgoingText(
 }
 
 function broadcastOutgoingActivity(
-  state: RemoteImStructuredTaskState,
+  sessionId: string, state: RemoteImStructuredTaskState,
   signal: RemoteImActivitySignal
 ): boolean {
   const runtimeIdentity = getRegisteredRemoteImRuntimeIdentity(state.projectId)
   if (!runtimeIdentity || state.securityGeneration !== remoteImAccountSecurityGeneration) return false
   if (signal.active && state.autoReplyToIm === false) return false
   broadcast('remote-im:outgoing-activity', {
+    conversation: remoteEvent('activity', sessionId, state.currentTurn ?? state.taskId, signal.activityId,
+      !signal.active ? 'idle' : signal.kind === 'machine-working' ? 'running' :
+        signal.kind.replace(/^machine-/, ''), signal.sequence),
     projectId: state.projectId,
     toUserId: state.toUserId,
     runtimeIdentity,
@@ -621,7 +629,7 @@ function sendMachineActivity(
       stopMachineActivity(sessionId, state)
       return
     }
-    broadcastOutgoingActivity(state, {
+    broadcastOutgoingActivity(sessionId, state, {
       activityId: lease.activityId, sequence: ++lease.sequence, kind: lease.kind, active: true,
       startedAtMs: lease.startedAtMs,
       taskStartedAtMs: lease.taskStartedAtMs,
@@ -641,7 +649,7 @@ function stopMachineActivity(
   if (!current) return
   clearInterval(current.timer)
   machineActivityLeases.delete(key)
-  broadcastOutgoingActivity(state, {
+  broadcastOutgoingActivity(sessionId, state, {
     activityId: current.activityId,
     sequence: ++current.sequence,
     kind: current.kind,
@@ -2057,7 +2065,8 @@ function outputForwardingDeps(expectedSecurityGeneration: number) {
     toUserId: string,
     text: string,
     messageId: number | undefined,
-    delivery: PendingRemoteImOutputDelivery | null
+    delivery: PendingRemoteImOutputDelivery | null,
+    conversation?: RemoteEvent
   ): Promise<void> => {
     for (;;) {
       if (expectedSecurityGeneration !== remoteImAccountSecurityGeneration) {
@@ -2082,7 +2091,7 @@ function outputForwardingDeps(expectedSecurityGeneration: number) {
         if (resolvePeerUserId(config, toUserId) !== toUserId) {
           return { ok: false as const, error: 'Remote IM contact authority was revoked' }
         }
-        if (!broadcastOutgoingText(projectId, toUserId, text, messageId)) {
+        if (!broadcastOutgoingText(projectId, toUserId, text, messageId, 'machine', undefined, conversation)) {
           return { ok: false as const, error: 'Remote IM runtime is not connected' }
         }
         if (messageId) scheduleOutgoingDeliveryAckTimeout(projectId, messageId)
@@ -2113,7 +2122,8 @@ function outputForwardingDeps(expectedSecurityGeneration: number) {
       projectId: string,
       toUserId: string,
       text: string,
-      messageId?: number
+      messageId?: number,
+      conversation?: RemoteEvent
     ) => {
       if (expectedSecurityGeneration !== remoteImAccountSecurityGeneration) return
       const pendingDelivery = messageId
@@ -2132,7 +2142,8 @@ function outputForwardingDeps(expectedSecurityGeneration: number) {
           toUserId,
           text,
           messageId,
-          pendingDelivery
+          pendingDelivery,
+          conversation
         )
       )
       remoteImOutputDeliveryQueue = delivery.catch(() => undefined)
@@ -2627,11 +2638,13 @@ function ensureSessionListeners(): void {
         state.activityEventIds.add(messageId)
       }
       if (!state.sourceStarted) state.forwardedStructuredAssistantTexts = []
+      state.currentTurn = turnId
       markStructuredTaskActive(state)
       sendMachineActivity(sessionId, state, 'machine-working', true)
       return
     }
     if (kind === 'task_activity') {
+      if (turnId) state.currentTurn = turnId
       if (messageId && state.activityEventIds?.has(messageId)) return
       if (messageId) {
         state.activityEventIds ??= new Set()

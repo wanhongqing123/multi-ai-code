@@ -34,7 +34,10 @@ describe('tool custom-message wire encoding', () => {
         parts:[{kind:'tool', tool:'commandExecution', state, exitCode:7}]})
       expect(JSON.stringify(step)).not.toContain('private')
       const wire = JSON.parse(encodeRemoteImToolFrames(input, 'nonce')[0])
-      expect(JSON.parse(Buffer.from(wire.data, 'base64').toString()).item.status).toBe(state)
+      const packet = JSON.parse(Buffer.from(wire.data, 'base64').toString())
+      expect(packet.item.status).toBe(status)
+      expect(packet.conversation).toEqual({ns:'mai.conversation',v:1,kind:'tool',
+        sessionId:'session-1',turnId:'turn-1',id:'call-1',state})
     }
   })
 
@@ -50,7 +53,9 @@ describe('tool custom-message wire encoding', () => {
     expect(frames.every(frame => Buffer.byteLength(frame) <= 8192 && isRemoteImToolFrame(frame))).toBe(true)
     const parts = parsed.map(frame => Buffer.from(frame.data, 'base64'))
     expect(parts.every(part => part.length <= 5120)).toBe(true)
-    expect(JSON.parse(Buffer.concat(parts).toString('utf8'))).toEqual(original)
+    const {conversation,...native} = JSON.parse(Buffer.concat(parts).toString('utf8'))
+    expect(native).toEqual(original)
+    expect(conversation).toMatchObject({ns:'mai.conversation',v:1,kind:'tool',id:original.itemId})
     expect(JSON.parse(encodeRemoteImToolFrames(original, 'nonce-2')[0]).transferId)
       .not.toEqual(parsed[0].transferId)
   })
@@ -111,7 +116,9 @@ describe('tool custom-message wire encoding', () => {
     const original = { ...event, item: { ...event.item, aggregatedOutput: text } }
     const frames = encodeRemoteImToolFrames(original, 'literal-brackets')
     const bytes = Buffer.concat(frames.map(frame => Buffer.from(JSON.parse(frame).data, 'base64')))
-    expect(JSON.parse(bytes.toString('utf8'))).toEqual(original)
+    const {conversation,...restored} = JSON.parse(bytes.toString('utf8'))
+    expect(restored).toEqual(original)
+    expect(conversation.kind).toBe('tool')
   })
 })
 

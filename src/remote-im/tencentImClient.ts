@@ -1,3 +1,4 @@
+import type { RemoteEvent } from '../../electron/conversation/remote.js'
 import { hasStudioRoute, imageMime, validMedia, type MediaDescriptor } from '../../electron/remote-im/attachment.js'
 import type {
   RemoteImConfig,
@@ -33,6 +34,7 @@ export function createRemoteImActivityData(signal: RemoteImActivitySignal): stri
   return JSON.stringify({
     namespace: REMOTE_IM_ACTIVITY_NAMESPACE,
     version: REMOTE_IM_ACTIVITY_VERSION,
+    ...(signal.conversation ? {conversation:signal.conversation} : {}),
     activityId: signal.activityId,
     sequence: signal.sequence,
     kind: signal.kind,
@@ -89,6 +91,7 @@ export function parseRemoteImActivityData(value: unknown): RemoteImActivitySigna
 }
 
 interface RemoteImCloudMetadata {
+  conversation?: RemoteEvent
   attachment?: MediaDescriptor
   namespace: typeof REMOTE_IM_CLOUD_METADATA_NAMESPACE
   /** The sender's protocol version. May be newer than ours; see the gate in the parser. */
@@ -139,9 +142,11 @@ export function createRemoteImCloudCustomData(
   origin: RemoteImMessageOrigin,
   interaction?: RemoteImTextInteraction,
   artifact?: RemoteImGitDiffArtifact,
-  attachment?: MediaDescriptor
+  attachment?: MediaDescriptor,
+  conversation?: RemoteEvent
 ): string {
   const data = JSON.stringify({
+    ...(conversation ? {conversation} : {}),
     namespace: REMOTE_IM_CLOUD_METADATA_NAMESPACE,
     version: REMOTE_IM_CLOUD_METADATA_VERSION,
     origin,
@@ -1280,6 +1285,7 @@ async function loginTencentImClient(
 }
 
 export interface TencentImSendTextOptions {
+  conversation?: RemoteEvent
   messageId?: number | null
   /** Defaults to machine so an unclassified programmatic sender cannot create an auto-reply loop. */
   origin?: RemoteImMessageOrigin
@@ -2036,7 +2042,7 @@ export async function connectTencentImClient(input: {
               payload: { text },
               cloudCustomData: createRemoteImCloudCustomData(
                 options.origin ?? 'machine',
-                options.interaction
+                options.interaction, undefined, undefined, options.conversation
               )
             })
         })

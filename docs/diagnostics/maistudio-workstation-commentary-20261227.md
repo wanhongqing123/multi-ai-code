@@ -32,3 +32,23 @@
 - 可复跑 `node scripts/test-studio-suite.cjs tests/electron/studio/route.test.ts tests/electron/studio/database.test.ts`。
   33 项通过。全套 1,294 项通过、4 项跳过，类型和行宽检查通过。
   未用生产账号、真实手机或在线模型联调。收件端需支持新正文事件，旧客户端不会拼接这些分片。
+
+## 7.0.3 补充验证三种助手消息
+
+2026-12-27 北京时间 14:24–14:30，macOS arm64，Electron 33.4.11。
+复现包为 7.0.2（`8dee58898`），修复为 `14e390780`，7.0.3 打包提交为 `f7845d978`。
+
+- MaiStudio 包内上游 Codex `def35dcf1e` 和 Multi-AI Code 引用的 `c3b49532a` 均定义了
+  `MessagePhase::PartialAnswer`。该消息是已完成的阶段性答复，后面仍可跟工具调用。
+  7.0.2 在 `Studio.receive` 只让 `commentary` 进入中间正文队列，阶段性答复只留在本机。
+- 向同一轮本地 Responses 流依次写入 `commentary`、`partial_answer`、`final_answer`，
+  各用不同正文，每段长度都需要两个分片。重复向同一工作站投递原 input。
+  7.0.2 实包仅收到两组，第二组已是最终答案，第一处差异为缺少阶段性答复。
+  路由测试也复现了缺少第二条中间正文。
+- 7.0.3 仅把已完成的 `partial_answer` 加入和 `commentary` 相同的手机发送路径。
+  本机保留原消息类型，未修改 Codex。旧模型无 phase 的终态处理不变。
+  真实 MaiIM 桥接本地服务与腾讯模拟会话均按 1、2、3 收到三组、共六片，
+  拼接结果逐字节相同，模型仅调用一次，结束标记指向第三段。
+- 对照日志位于 `.cache/maistudio/studio702-20261227/logs/partial-before`，
+  新包日志位于 `.cache/maistudio/studio703-20261227/logs/comment-{maiim,tencent}`。
+  1,294 项通过、4 项跳过。使用隔离账号及模拟模型，未验证真实手机到线上模型的端到端链路。

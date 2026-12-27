@@ -344,18 +344,33 @@ it('sends completed commentary separately and leaves only the final answer in th
   h.receive('item/completed', { ...ids, item: comment })
   h.receive('item/completed', { ...ids, item: comment })
   await tick()
+  // A stable partial answer may precede tools or a separate terminal
+  // message. A repeated completion must not advance the sequence twice.
+  const partial = { type: 'agentMessage', id: 'part', phase: 'partial_answer', text: 'verified' }
+  h.receive('item/started', { ...ids, item: partial })
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'part', delta: 'draft' })
+  expect(h.data.active[id].answer).toBeUndefined()
+  h.receive('item/completed', { ...ids, item: partial })
+  h.receive('item/completed', { ...ids, item: partial })
+  await tick()
+  expect(h.data.active[id].answer).toBeUndefined()
   const updates = messages.filter(m => m.kind === 'progress' && JSON.parse(m.text).state === 'commentary')
-  expect(updates).toMatchObject([{ from: input.to, to: phone, replyTo: input.id }])
+  const address = { from: input.to, to: phone, replyTo: input.id }
+  expect(updates).toMatchObject([address, address])
+  expect(JSON.parse(updates[1].text)).toEqual({
+    state: 'commentary', seq: 2, itemId: expect.any(String), text: 'verified'
+  })
+  expect(JSON.parse(updates[0].text).itemId).not.toBe(JSON.parse(updates[1].text).itemId)
   expect(JSON.parse(updates[0].text)).toEqual({
     state: 'commentary', seq: 1, itemId: expect.stringMatching(/^[a-zA-Z0-9_:@.-]{1,96}$/), text: 'checking'
   })
   const final = { type: 'agentMessage', id: 'final', phase: 'final_answer', text: 'result' }
   h.receive('item/agentMessage/delta', { ...ids, itemId: 'final', delta: 'res' })
-  expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking'])
+  expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking', 'verified'])
   h.receive('item/completed', { ...ids, item: final })
   h.receive('item/completed', { ...ids, item: final })
   h.receive('item/agentMessage/delta', { ...ids, itemId: 'draft', delta: 'late' })
-  expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking', 'result'])
+  expect(thread.items.slice(1).map((x) => x.text)).toEqual(['checking', 'verified', 'result'])
   expect(messages.filter((m) => m.kind === 'result')).toHaveLength(0)
   h.receive('turn/completed', { threadId: ids.threadId, turn: { id: ids.turnId, status: 'completed' } })
   await tick()

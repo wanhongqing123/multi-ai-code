@@ -815,7 +815,7 @@ export class Studio {
       const status = done ? (raw.status ?? 'completed') : 'inProgress'
       if (raw.type === 'agentMessage') {
         if (!done || prior?.status === 'completed' || !raw.text?.trim()) return
-        // Public commentary is queued separately below. Only a terminal answer
+        // Public intermediate text is queued below. Only a terminal answer
         // (or an older provider's unphased answer) supplies the IM result.
         if (raw.phase == null || raw.phase === 'final_answer') job.answer = raw.text
         // Chat history keeps the whole message. Only tool previews are capped.
@@ -877,10 +877,13 @@ export class Studio {
       next.scheduleId = job.scheduleId
       if (prior) this.track(t, Object.assign(prior, next))
       else this.append(t, next)
-      // Queue only an authoritative public message, never an agent delta,
-      // reasoning item, command, tool payload, approval or the final answer.
+      // Both phases carry stable public text before the terminal answer.
+      // Keep the original phase locally and use the same ordered phone stream.
+      // Never forward deltas, reasoning, commands, approvals or unknown phases.
       if (
-        next.kind === 'assistant' && next.phase === 'commentary' && next.status === 'completed' &&
+        next.kind === 'assistant' &&
+        next.status === 'completed' &&
+        (next.phase === 'commentary' || next.phase === 'partial_answer') &&
         job.origin && same(job.origin.from, phone)
       ) {
         job.commentarySeq = (job.commentarySeq ?? 0) + 1

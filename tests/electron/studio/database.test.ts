@@ -295,7 +295,8 @@ it('restores public commentary and a long final reply in order across an offline
   const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
   const body = '中文🙂"\\\n'.repeat(1400)
   for (const [key, text] of [['first', 'hello'], ['long/item', body]]) {
-    const item = { type: 'agentMessage', id: key, phase: 'commentary', text }
+    const phase = key === 'first' ? 'commentary' : 'partial_answer'
+    const item = { type: 'agentMessage', id: key, phase, text }
     h.receive('item/completed', { ...ids, item })
     h.receive('item/completed', { ...ids, item })
   }

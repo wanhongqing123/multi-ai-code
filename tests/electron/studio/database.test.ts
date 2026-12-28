@@ -485,6 +485,47 @@ it('persists only new public desktop answers and replays their IDs after restart
   expect(start(path).h.data.mail.pending).toEqual([])
 })
 
+// One Codex turn can emit another final after a local steer. The history
+// service accepts one terminal result per desktop reply group, even offline.
+it.each(['second', '长回复'.repeat(1000)])('keeps consecutive desktop finals distinct through replay %#', async text => {
+  const path = folder()
+  const { h, calls } = start(path)
+  const t = h.thread(h.create('/repo', 'desktop'))
+  await h.input(t, 'PRIVATE start')
+  await flush()
+  const ids = { threadId: t.threadId, turnId: h.data.active[t.id].turn }
+  const emit = (id: string, phase: string, text: string) =>
+    h.receive('item/completed', { ...ids, item: { id, type: 'agentMessage', phase, text } })
+  emit('intro', 'commentary', 'one')
+  emit('first', 'final_answer', 'first')
+  await h.input(t, 'PRIVATE correction')
+  emit('first', 'final_answer', 'first')
+  emit('follow', 'commentary', 'two')
+  finish(h, t.id, text)
+  expect(calls.filter(c => c.method === 'turn/start')).toHaveLength(1)
+  expect(calls.filter(c => c.method === 'turn/steer')).toHaveLength(1)
+  const queued = structuredClone(h.data.mail.pending)
+  const results = queued.filter(p => p.kind === 'result')
+  expect(results).toHaveLength(2)
+  expect(results[0].replyTo).not.toBe(results[1].replyTo)
+  expect(queued.slice(0, 2).every(p => p.replyTo === results[0].replyTo)).toBe(true)
+  expect(queued.slice(2).every(p => p.replyTo === results[1].replyTo)).toBe(true)
+  expect(JSON.stringify(queued)).not.toContain('PRIVATE')
+  dbs.pop()!.close()
+
+  // Only the relay responds. There is no phone client or read receipt.
+  const restored = start(path)
+  const sent: Json[] = []
+  restored.h.box.attach({ close() {}, async send(_, wire) { sent.push(JSON.parse(wire)) } })
+  restored.h.box.onlineChanged(true)
+  await flush()
+  const keys = (p: Json) => [p.id, p.replyTo]
+  expect(sent.filter(p => p.replyTo).map(keys)).toEqual(queued.map(keys))
+  expect(restored.h.data.mail.pending).toEqual([])
+  expect(restored.h.thread(t.id).items.filter(i => i.kind === 'error')).toEqual([])
+  expect(restored.calls).toEqual([])
+})
+
 // Crash recovery must close every phone request without replaying any
 // accepted steer, even if the turn began on the desktop.
 it('restores a mixed turn as interrupted and deduplicates every phone correction', async () => {

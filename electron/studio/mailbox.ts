@@ -149,12 +149,12 @@ export class Mailbox {
     this.commentaryFailed(input.to.session, '中间回复过长，未发送到手机')
     this.persist()
   }
-  // Owner-only copies use the same durable outbox as phone replies. They
-  // have no inbound request, receipt or replay entry in the input ledger.
-  desktopText(session: string, job: string, seq: number, text: string, intermediateId?: string) {
+  // The relay's acceptance completes an owner-only history write. There is
+  // no inbound request or phone ACK. Each group ends with a single result.
+  desktopText(session: string, replyId: string, seq: number, text: string, intermediateId?: string) {
     const im = this.self.im
     if (this.closed || !im || im.expires <= Date.now()) return
-    const context = { to: this.addr(session), id: 'desktop-' + job }
+    const context = { to: this.addr(session), id: 'desktop-' + replyId }
     if (!desktopId.test(context.id)) return
     let packets: Packet[]
     if (intermediateId) {

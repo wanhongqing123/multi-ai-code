@@ -34,6 +34,9 @@ type Job = {
   joined?: Packet[]
   turn?: string
   answer?: string
+  // A steered native turn may have several completed desktop replies.
+  // Only the history correlation changes, never the job or native turn ID.
+  desktopReplyId?: string
   commentarySeq?: number
   // A tool can finish after later commentary. Reserve its position on start.
   stepPositions?: Record<string, number>
@@ -1207,7 +1210,12 @@ export class Studio {
       if ((!job.origin || job.origin.from.device === this.self.device) &&
           next.kind === 'assistant' && completed && this.self.im &&
           (publicText || next.phase == null || next.phase === 'final_answer')) {
-        this.box.desktopText(t.id, job.id, reserve(), next.text, publicText ? id : undefined)
+        // The relay reserves one terminal slot per desktop reply. Keep all
+        // parts together, then start a new group for any subsequent output.
+        // Retries use the original packets already saved in the outbox.
+        const replyId = job.desktopReplyId ?? job.id
+        if (!publicText) job.desktopReplyId = randomUUID()
+        this.box.desktopText(t.id, replyId, reserve(), next.text, publicText ? id : undefined)
       }
       // A completed message is durable even if the process stops before turn/completed.
       if (method === 'item/completed') this.persist()

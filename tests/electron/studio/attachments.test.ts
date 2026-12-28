@@ -35,7 +35,7 @@ it('uses native image inputs, preserves local paths and rejects forged file URLs
   expect(() => prepareExtras({ files: Array(13).fill(files[0]) })).toThrow()
 })
 
-it('accepts only verified file metadata and never downloads duplicate inputs or files for other sessions', async () => {
+it.each(['查看文件', ''])('downloads a verified document only once with caption %j', async (caption) => {
   const root = await folder(),
     download = vi.fn(async () => Buffer.from('abc'))
   const self = {
@@ -57,7 +57,7 @@ it('accepts only verified file metadata and never downloads duplicate inputs or 
     () => {}
   )
   const id = h.create(root, 'target')
-  const p = frame(phone, h.box.addr(id), 'input', '查看文件')
+  const p = frame(phone, h.box.addr(id), 'input', caption)
   const attachment = { name: '笔记.md', size: 3, kind: 'file' as const }
   const wire = JSON.stringify(p)
   expect(() => incomingMedia(wire, { ...attachment, name: '../file' }, root, download)).toThrow()
@@ -71,6 +71,7 @@ it('accepts only verified file metadata and never downloads duplicate inputs or 
   expect(download).toHaveBeenCalledTimes(1)
   const items = h.thread(id).items
   expect(items).toHaveLength(1)
+  expect(items[0].text).toBe(caption)
   expect(await readFile(items[0].attachments![0].path!, 'utf8')).toBe('abc')
   h.close()
 })
@@ -110,7 +111,7 @@ it('keeps a temporary media failure out of seen and accepts its later redelivery
     () => {}
   )
   const target = h.create(await folder(), 'files')
-  const wire = JSON.stringify(frame(phone, h.box.addr(target), 'input', 'document'))
+  const wire = JSON.stringify(frame(phone, h.box.addr(target), 'input', ''))
   const load = vi
     .fn()
     .mockRejectedValueOnce(Error('download 503'))
@@ -130,4 +131,39 @@ it('keeps a temporary media failure out of seen and accepts its later redelivery
   expect(load).toHaveBeenCalledTimes(2)
   expect(h.thread(target).items).toHaveLength(1)
   h.close()
+})
+
+// The v1 exception belongs to the validated transport envelope, not the
+// JSON frame. Bad inputs must not consume the ID or fetch any bytes.
+it('requires an exact empty string and a matching phone attachment', async () => {
+  const dir = await folder()
+  const im = { transport: 'test', self: 'pc', human: 'phone', peers: { peer: 'other' }, expires: Date.now() + 60000 }
+  const h = new Studio({ owner: 'owner', device: 'pc', im }, initial(), () => {}, () => {})
+  const target = h.create(dir, 'inbox')
+  const input = frame(phone, h.box.addr(target), 'input', '')
+  const attachment = { kind: 'image' as const, name: 'image.png', size: png.length }
+  const load = vi.fn(async () => png)
+  const wire = JSON.stringify(input)
+  try {
+    await h.box.receive('phone', wire)
+    await h.box.receive('phone', JSON.stringify({ ...input, attachment }))
+    await h.box.receive('phone', wire, incomingMedia(wire + ' ', attachment, dir, load))
+    for (const text of [undefined, null, 0, false, ' \n', '字'.repeat(2667)]) {
+      const invalid = JSON.stringify({ ...input, text })
+      await h.box.receive('phone', invalid, incomingMedia(invalid, attachment, dir, load))
+    }
+    const peer = JSON.stringify({ ...input, from: { device: 'peer', session: 'a' } })
+    await h.box.receive('other', peer, incomingMedia(peer, attachment, dir, load))
+    const list = JSON.stringify(frame(phone, h.box.addr('catalog'), 'list', ''))
+    await h.box.receive('phone', list, incomingMedia(list, attachment, dir, load))
+    expect(load).not.toHaveBeenCalled()
+    expect(h.data.mail.seen).toEqual({})
+    expect(h.data.mail.pending).toHaveLength(0)
+    expect(h.thread(target).items).toHaveLength(0)
+    await h.box.receive('phone', wire, incomingMedia(wire, attachment, dir, load))
+    expect(load).toHaveBeenCalledOnce()
+    expect(h.thread(target).items[0]).toMatchObject({ source: 'im', text: '', attachments: [attachment] })
+  } finally {
+    h.close()
+  }
 })

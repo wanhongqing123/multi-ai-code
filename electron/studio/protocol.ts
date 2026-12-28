@@ -2,6 +2,7 @@ import { messageEvent, remoteEvent, type RemoteEvent } from '../conversation/rem
 import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
 import { randomUUID } from 'node:crypto'
 import { validId } from './auth'
+import type { IncomingFile } from './phoneFiles'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Contact } from './types'
 
@@ -74,7 +75,7 @@ function address(a: unknown): a is Address {
     !!x && typeof x === 'object' && Object.keys(x).length === 2 && validId(x.device) && validId(x.session)
   )
 }
-export function parse(wire: string, sender: string, self: Identity): Packet | null {
+export function parse(wire: string, sender: string, self: Identity, file?: IncomingFile): Packet | null {
   if (
     typeof wire !== 'string' ||
     Buffer.byteLength(wire) > 10000 ||
@@ -88,11 +89,14 @@ export function parse(wire: string, sender: string, self: Identity): Packet | nu
   } catch {
     return null
   }
+  // The transport binds validated metadata to this exact wire. An attachment
+  // field inside a text packet cannot confer permission to omit the caption.
+  if (file && (file.wire !== wire || sender !== self.im.human || p?.kind !== 'input')) return null
   if (
     p?.ns !== namespace ||
     p.v !== 1 ||
     !validId(p.id) ||
-    !checkText(p.text) ||
+    (!checkText(p.text) && !(file && p.text === '')) ||
     !address(p.from) ||
     !address(p.to) ||
     p.to.device !== self.device ||

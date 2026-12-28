@@ -246,8 +246,11 @@ export class Mailbox {
   // overtake the file it refers to. Catalog queries stay independent.
   private loading = new Map<string, Promise<void>>()
   receive(sender: string, wire: string, file?: IncomingFile) {
-    const p = parse(wire, sender, this.self)
-    if (!p || this.closed || (file && (p.kind !== 'input' || !same(p.from, phone)))) return
+    // Recheck the same envelope after queueing and downloading. The roster
+    // or login can change during either wait, even for captionless inputs.
+    const authorized = () => !this.closed && parse(wire, sender, this.self, file)
+    const p = authorized()
+    if (!p) return
     if (p.kind === 'input' && (file || this.loading.has(p.to.session))) {
       const prior = this.loading.get(p.to.session) ?? Promise.resolve()
       const task = prior
@@ -255,7 +258,7 @@ export class Mailbox {
         // later independent inputs eligible after that attempt has settled.
         .catch(() => {})
         .then(async () => {
-          if (this.closed || !parse(wire, sender, this.self)) return
+          if (!authorized()) return
           if (!file || this.state.seen[key(p)] || !this.threads.some((t) => t.id === p.to.session))
             return this.route(p)
           // Download and disk failures are not terminal job results. Reject
@@ -267,10 +270,10 @@ export class Mailbox {
             // Malformed audio will not improve on redelivery. Temporary
             // download errors still reject so the channel can defer them.
             if (!(e instanceof InvalidAudio)) throw e
-            if (!this.closed && parse(wire,sender,this.self)) this.finish(p,e.message,true)
+            if (authorized()) this.finish(p, e.message, true)
             return
           }
-          if (!this.closed && parse(wire, sender, this.self)) this.route(p, picked)
+          if (authorized()) this.route(p, picked)
         })
         .finally(() => {
           if (this.loading.get(p.to.session) === task) this.loading.delete(p.to.session)

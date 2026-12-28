@@ -106,6 +106,27 @@ it('reconnects after an interrupted poll, refreshes unknown senders and stops on
   await expect(transport.send('phone', encode(frame(here, phone, 'changed', 'x')))).rejects.toThrow()
 })
 
+// Exercise the actual SDK poll path, including its file envelope validation.
+it('passes a captionless phone file to the mailbox without rewriting the input', async () => {
+  const file = {
+    ...event,
+    frame: frame(phone, here, 'input', ''),
+    attachment: { kind: 'file', name: 'note.txt', size: 3 },
+    file_id: 'file-id'
+  }
+  const { hooks, transport } = setup((op) => (op === 'poll' ? { messages: [file], more: false } : {}))
+  try {
+    await vi.advanceTimersByTimeAsync(10)
+    expect(hooks.receive).toHaveBeenCalledOnce()
+    const [sender, wire, incoming] = hooks.receive.mock.calls[0]
+    expect(sender).toBe('phone')
+    expect(JSON.parse(wire)).toEqual(file.frame)
+    expect(incoming.wire).toBe(wire)
+  } finally {
+    transport.close()
+  }
+})
+
 it('never treats a file with missing metadata as a command, rejects stale routes and terminal sends', async () => {
   const { transport, calls, hooks } = setup((op) =>
     op === 'poll'

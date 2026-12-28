@@ -61,7 +61,7 @@ it('sends verified inline audio for picker and mobile files, rejecting mismatche
   }
 })
 
-it('refuses unsupported models, reports invalid media once, and does not submit placeholder text', async () => {
+it.each(['listen', ''])('reports unsupported or malformed audio once without a fallback for %j', async (text) => {
   const host = new Studio(
     {
       device: 'PC',
@@ -85,8 +85,9 @@ it('refuses unsupported models, reports invalid media once, and does not submit 
     host.models = [{ ...model, audio: false }]
     await expect(host.input(host.thread(id), '', { files: [voice] })).rejects.toThrow('语音')
     for (const valid of [true, false]) {
-      const p = frame(phone, host.box.addr(id), 'input', 'listen')
-      const wire = encode(p)
+      const p = frame(phone, host.box.addr(id), 'input', text)
+      // encode() is the text-only carrier. An empty caption requires the separate file envelope.
+      const wire = text ? encode(p) : JSON.stringify(p)
       let loads = 0
       const file = incomingMedia(
         wire,
@@ -158,6 +159,59 @@ it('keeps recordings scoped to message and session through queue recovery and tu
     ])
   } finally {
     h.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A queued phone recording must retain the original bytes across restart.
+// Only a real transcription or caption may add a text part to the turn.
+it.each(['', '转写的原文，不要改写。'])('restores phone audio and caption %j exactly once', async (text) => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-phone-audio-'))
+  const im = { transport: 'test', human: 'mobile', self: 'pc', peers: {}, expires: Date.now() + 60000 }
+  const self = { device: 'pc', owner: 'a', im }
+  const calls: Json[] = []
+  const open = (db: StudioDatabase) =>
+    new Studio(self, db.load(), (state, writes) => db.save(state, writes), () => {})
+  let db = new StudioDatabase(dir)
+  let host = open(db)
+  try {
+    const id = host.create(dir, 'phone')
+    const packet = frame(phone, host.box.addr(id), 'input', text)
+    const wire = JSON.stringify(packet)
+    let loads = 0
+    const file = incomingMedia(wire, { kind: 'file', name: voice.name, size: voice.size! }, dir, async () => {
+      loads++
+      return silentWav()
+    })
+    await host.box.receive('mobile', wire, file)
+    host.close()
+    db.close()
+    db = new StudioDatabase(dir)
+    host = open(db)
+    await host.box.receive('mobile', wire, file)
+    expect(loads).toBe(1)
+    const items = host.thread(id).items
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ source: 'im', text, link: { packetId: packet.id } })
+    expect(db.audio(id, items[0].id, 0)).toBe(voice.url)
+    host.models = [model]
+    host.attach({
+      close() {},
+      async call(method, params) {
+        if (method.startsWith('thread/')) return { thread: { id: 'native' }, model: model.id }
+        if (method === 'turn/start') calls.push(params)
+        return { turn: { id: 'active' } }
+      }
+    })
+    await tick()
+    expect(calls).toHaveLength(1)
+    expect(calls[0].input).toEqual([
+      ...(text ? [{ type: 'text', text }] : []),
+      { type: 'audio', url: voice.url }
+    ])
+  } finally {
+    host.close()
     db.close()
     rmSync(dir, { recursive: true, force: true })
   }

@@ -21,6 +21,8 @@ const c2c = process.argv.includes('--tencent') ? require('./studio-c2c-fixture.c
 // Optional audio probe uses a generated silent AAC file and a virtual
 // microphone. No system microphone, remote account or live model is needed.
 const voice = process.argv.includes('--voice')
+// Exercise the actual Swift envelope, not a synthetic caption injected by the test.
+const bare = process.argv.includes('--captionless')
 let clips = [],
   heard = []
 const text = '来自手机的中文消息\n第二行 👋'
@@ -44,7 +46,18 @@ const model = createServer(async (req, res) => {
       input.content.map((x) => x.type),
       clip?.audio_url?.slice(0, 20)
     )
-  } else assert(input.content.some((x) => x.text?.includes(text)))
+  } else if (!bare || (calls !== 1 && calls !== 2)) {
+    assert(input.content.some((x) => x.text?.includes(text)))
+  }
+  if (bare && (calls === 1 || calls === 2 || (voice && calls === 3))) {
+    // A file is supplied as a local reference. Images and audio need no instruction.
+    const lines = input.content.filter((x) => x.type === 'input_text').map((x) => x.text)
+    if (calls === 2) {
+      assert.equal(lines.length, 1)
+      assert(lines[0].startsWith('@'))
+      assert.equal(readFileSync(JSON.parse(lines[0].slice(1)), 'utf8'), '备注')
+    } else assert.deepEqual(lines, [])
+  }
   if (calls === 1) assert(input.content.some((x) => x.type === 'input_image'))
   if (calls === 2) assert(input.content.some((x) => x.text?.includes('笔记.md')))
   calls++
@@ -335,8 +348,9 @@ async function test() {
     ...(voice ? [['file', 'studio-voice-1s.m4a', recording.length]] : [])
   ]) {
     const { studio: packet, attachment } = JSON.parse(
-      codec(['file', device, target, kind, name, String(size)], text)
+      codec(['file', device, target, kind, name, String(size)], bare ? '' : text)
     )
+    assert.equal(packet.text, bare ? '' : text)
     const data = kind === 'image' ? sample : name.endsWith('.m4a') ? recording : Buffer.from('备注')
     if (data === recording) clips.push('data:audio/mp4;base64,' + data.toString('base64'))
     if (legacy) {

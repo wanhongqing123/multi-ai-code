@@ -122,7 +122,7 @@ function update() {
     ownerProfile: ready ? ownerProfile : undefined,
     device: studio?.self.device,
     connected: studio?.box.connected,
-    retrying: ready ? [...ready.retrying] : undefined,
+    retrying: ready ? Object.fromEntries(ready.retrying) : undefined,
     models: ready?.models,
     weekly: ready ? quota.value : undefined,
     modelChanges: ready && Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.modelChange(id)])),

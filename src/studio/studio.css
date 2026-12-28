@@ -474,6 +474,31 @@ main,
 header {
   border-bottom: 1px solid var(--line);
   gap: 5px;
+  container-type: inline-size;
+}
+/* Use available header space, including changes from dragging the sidebar. */
+header .push:has(.retry-hint) {
+  flex-shrink: 0;
+}
+.retry-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+.retry-clock {
+  font-size: 12px;
+  color: var(--muted);
+}
+.retry-short {
+  display: none;
+}
+@container (max-width: 590px) {
+  .retry-detail { display: none; }
+  .retry-short { display: inline; }
+}
+@container (max-width: 360px) {
+  .retry-clock { display: none; }
 }
 header button {
   color: #667285;

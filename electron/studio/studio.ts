@@ -12,7 +12,8 @@ import type { Schedule, ScheduleRequest } from './types'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
 import type { StudioPreferences } from './preferences'
-import type { ModelChange } from './types'
+import type { ModelChange, RetryStatus } from './types'
+import { retryStatus } from './retry'
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, ApprovalSelection, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
@@ -173,7 +174,7 @@ export class Studio {
     }
   }
   // Transient network state belongs to this connection, never SQLite or IM.
-  readonly retrying = new Set<string>()
+  readonly retrying = new Map<string, RetryStatus>()
   readonly box: Mailbox
   private readonly commandDetails = new CommandDetails()
   readCommand(target: CommandTarget) {
@@ -913,17 +914,24 @@ export class Studio {
       return
     }
     const turnId = p.turnId ?? p.turn?.id
+    const retry = this.retrying.get(t.id)
+    // Codex 0.179 sends the transport change as a thread warning without
+    // a turn ID. It can refine an ongoing reconnect, never start one.
+    if (method === 'warning' && retry?.phase === 'stream' && job.turn &&
+        (turnId == null || turnId === job.turn) &&
+        typeof p.message === 'string' && p.message.startsWith('Falling back from WebSockets to HTTPS transport.')) {
+      this.retrying.set(t.id, { phase: 'https', since: retry.since })
+      this.notify()
+      return
+    }
     if (!job.turn || job.turn !== turnId) {
       reply?.(null, true)
       return
     }
-    // A retry is still the same Codex turn. Do not resubmit the prompt or
-    // surface raw transport errors. Only matching progress clears the hint.
+    // Codex owns the retry. Only update the display, never resend the input.
     if (method === 'error' && p.willRetry === true) {
-      if (!this.retrying.has(t.id)) {
-        this.retrying.add(t.id)
-        this.notify()
-      }
+      this.retrying.set(t.id, retryStatus(p.error, retry))
+      this.notify()
       return
     }
     if (method.startsWith('item/') && this.retrying.delete(t.id)) this.notify()

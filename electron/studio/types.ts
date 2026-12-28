@@ -148,6 +148,12 @@ export type Login = {
 export type CodexPhase = 'checking' | 'required' | 'authorizing' | 'ready' | 'disconnected'
 // Display-only MaiChat owner data, never the device account or the Codex identity.
 export type OwnerProfile = { nickname?: string; avatar?: string }
+// Local presentation state, scoped to one uninterrupted retry episode.
+export type RetryStatus = { since: number } & (
+  | { phase: 'stream' | 'busy'; attempt: number; limit: number }
+  | { phase: 'network'; waits: number }
+  | { phase: 'https' | 'unknown' }
+)
 export type Snapshot = {
   fullScreen: boolean
   codexHome?: string
@@ -161,7 +167,7 @@ export type Snapshot = {
   device?: string
   models?: Model[]
   connected?: boolean
-  retrying?: string[]
+  retrying?: Record<string, RetryStatus>
   codex: CodexPhase
   problem?: string
   threads: Thread[]

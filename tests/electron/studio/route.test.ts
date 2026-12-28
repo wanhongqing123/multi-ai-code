@@ -537,6 +537,47 @@ it('keeps approval fields intact and reports the original plan step and kernel t
   h.close()
 })
 
+it('tracks reported retry phases in one turn without inventing a limit or forwarding diagnostics', async () => {
+  const h = start()
+  try {
+    const id = h.create('/work', 'retry')
+    await h.input(h.thread(id), 'hello')
+    await tick()
+    const threadId = h.thread(id).threadId
+    const turnId = h.data.active[id].turn
+    const retry = (message: string) => h.receive('error', {
+      threadId, turnId, willRetry: true, error: { message, additionalDetails: 'private detail' }
+    })
+    const fallback = { threadId, message: 'Falling back from WebSockets to HTTPS transport. private detail' }
+    h.receive('warning', fallback)
+    expect(h.retrying.has(id)).toBe(false)
+    retry('Reconnecting... 2/5')
+    const since = h.retrying.get(id)!.since
+    expect(h.retrying.get(id)).toEqual({ phase: 'stream', since, attempt: 2, limit: 5 })
+    retry('Reconnecting... 5/5')
+    h.receive('warning', { ...fallback, turnId: 'stale' })
+    expect(h.retrying.get(id)).toMatchObject({ phase: 'stream', attempt: 5 })
+    h.receive('warning', fallback)
+    expect(h.retrying.get(id)).toEqual({ phase: 'https', since })
+    retry('Reconnecting... waiting for network')
+    retry('Reconnecting... waiting for network')
+    expect(h.retrying.get(id)).toEqual({ phase: 'network', since, waits: 2 })
+    h.receive('error', {
+      threadId, turnId, willRetry: true, error: { message: 'Reconnecting... 3/5', codexErrorInfo: 'serverOverloaded' }
+    })
+    expect(h.retrying.get(id)).toEqual({ phase: 'busy', since, attempt: 3, limit: 5 })
+    for (const message of ['Reconnecting... 0/0', 'Reconnecting... 6/5', 'private detail']) {
+      retry(message)
+      expect(h.retrying.get(id)).toEqual({ phase: 'unknown', since })
+    }
+    expect(h.thread(id).items.map(x => x.text)).toEqual(['hello'])
+    done(h, id, 'done')
+    expect(h.retrying.has(id)).toBe(false)
+  } finally {
+    h.close()
+  }
+})
+
 it('surfaces only the active turn retry and clears it on resumed output or completion', async () => {
   const h = start()
   try {

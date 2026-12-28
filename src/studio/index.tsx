@@ -28,6 +28,7 @@ import type {
   Item,
   Picked,
   Prompt,
+  RetryStatus,
   Snapshot,
   Status,
   StudioApi,
@@ -46,6 +47,7 @@ import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard } from './Schedules'
 import { Timeline } from './Activity'
 import { LoginPage, CodexLogin } from './Login'
+import { RetryHint, retryLabel, retryTitle } from './RetryHint'
 
 declare global {
   interface Window {
@@ -144,11 +146,12 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
 type Run = (a: Action) => Promise<string | undefined>
 // Show task status in the header and board. The composer stays clear
 // of duplicate status rows, even for sessions with saved timing data.
-function StatusView({ t, retrying }: { t: Thread; retrying?: boolean }) {
+function StatusView({ t, retry, compact }: { t: Thread; retry?: RetryStatus; compact?: boolean }) {
+  const activeRetry = t.status === 'running' && retry
   return (
-    <span className={'status ' + t.status}>
+    <span className={'status ' + t.status} title={activeRetry && compact ? retryTitle(activeRetry) : undefined}>
       <i />
-      {retrying && t.status === 'running' ? '重试中' : labels[t.status]}
+      {!activeRetry ? labels[t.status] : compact ? retryLabel(activeRetry, true) : <RetryHint retry={activeRetry} />}
     </span>
   )
 }
@@ -534,7 +537,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       {x.id !== id && (
         <span
           className={'push status ' + x.status}
-          title={s.retrying?.includes(x.id) ? '重试中' : labels[x.status]}
+          title={x.status === 'running' && s.retrying?.[x.id] ? retryTitle(s.retrying[x.id]) : labels[x.status]}
         >
           <i />
         </span>
@@ -740,7 +743,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           )}
           {t && (
             <div className="push row">
-              <StatusView t={t} retrying={s.retrying?.includes(t.id)} />
+              <StatusView t={t} retry={s.retrying?.[t.id]} />
               <i className="separator" />
               <button className="pane-toggle" onClick={peers} title="协作会话">
                 <PeopleIcon />
@@ -797,7 +800,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         <span className="cut">{x.task || '—'}</span>
                       </button>
                       <button onClick={() => open(x.id)}>
-                        <StatusView t={x} retrying={s.retrying?.includes(x.id)} />
+                        <StatusView t={x} retry={s.retrying?.[x.id]} compact />
                       </button>
                       <time>{relative(x.updated)}</time>
                     </div>

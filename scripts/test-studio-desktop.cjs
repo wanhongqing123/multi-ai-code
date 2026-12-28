@@ -456,7 +456,7 @@ const test = async () => {
   await details.waitFor({ state: 'hidden' })
   const approval = page.getByTitle('审批方式')
   // The prompt lives in a distinct sandbox without a bridge to the workspace.
-  async function prompt(accept) {
+  async function prompt(accept, actionLabel = '确定') {
     await approval.click()
     await page.locator('button.option.full').click()
     const id = await app.evaluate(async ({ webContents }) => {
@@ -468,6 +468,11 @@ const test = async () => {
       }
       throw Error('missing confirmation view')
     })
+    const buttons = await app.evaluate(({ webContents }, id) =>
+      webContents.fromId(id).executeJavaScript(
+        "Array.from(document.querySelectorAll('footer button'), button => button.innerText.trim())"
+      ), id)
+    assert.deepEqual(buttons, ['取消', actionLabel])
     const png = await app.evaluate(async ({ webContents }, id) => {
       const view = webContents.fromId(id)
       await view.executeJavaScript("document.getElementById('allow').click()")
@@ -517,6 +522,9 @@ const test = async () => {
   // active-menu assertions below require a held inference, not just a bubble.
   await Promise.race([began, page.waitForTimeout(90000)])
   if (!releaseA) throw Error('A not started')
+  // Cancel in the active dialog. The held turn must never be interrupted.
+  await prompt(false, '中断生效')
+  await page.locator('header .status.running').waitFor()
   // The first response is still held. Both controls must remain operable,
   // including the actual menu, without cancelling the in-flight request.
   const runningModel = page.getByTitle('模型和推理强度')

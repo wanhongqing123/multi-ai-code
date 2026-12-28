@@ -409,8 +409,8 @@ async function invoke(a: Action): Promise<string | undefined> {
     const target = active.thread(a.id)
     const name = target.name
     const current = access
-    const resume = active.fullAccessContinuation(target)
-    const decision = await confirmFullAccess(win, name, !!resume)
+    const change = active.fullAccessChange(target)
+    const decision = await confirmFullAccess(win, name, change.effect)
     if (
       !decision ||
       studio !== active ||
@@ -420,10 +420,8 @@ async function invoke(a: Action): Promise<string | undefined> {
       active.thread(a.id) !== target
     )
       return
-    if (decision === 'resume' && resume) {
-      await resume()
-      return
-    }
+    await change.confirm()
+    return
   }
   if (a.type === 'openCodexHome') {
     const error = await shell.openPath(join(home(active.self), 'codex'))

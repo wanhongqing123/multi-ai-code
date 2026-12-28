@@ -85,30 +85,36 @@ export class Studio {
   private live = new WeakMap<Job, LiveSettings>()
   // Never persist a request to continue. Losing the connection or restarting
   // Studio must not replay an interrupted task.
-  private continueAfterStop = new WeakSet<Job>()
-  fullAccessContinuation(t: Thread) {
+  private accessStops = new WeakMap<Job, 'resume' | 'interrupt'>()
+  fullAccessChange(t: Thread) {
     const job = this.data.active[t.id]
     const s = this.server
-    const turnId = job?.turn
-    // Remote requests, schedules and goals have their own completion
-    // owners. Never replace those jobs with a synthetic local request.
-    const available = () => !this.closed && this.server === s && this.data.active[t.id] === job &&
-      !this.continueAfterStop.has(job) && !this.data.queues[t.id].length &&
-      !job.origin && !job.scheduleId && t.goal?.status !== 'active' && this.live.get(job)?.mode !== 'full'
-    if (!s || !turnId || !available()) return
-    return async () => {
-      if (!available()) throw Error('当前任务已变化，请重新选择权限')
-      // Only the host dialog can invoke this closure, bound to one turn.
+    // Only local, unqueued work can safely receive a continuation. Other
+    // jobs have their own completion owner or an existing next request.
+    const effectFor = () => {
+      if (!job?.turn || this.live.get(job)?.mode === 'full') return 'confirm' as const
+      if (job.origin || job.scheduleId || t.goal?.status === 'active' || this.data.queues[t.id].length)
+        return 'interrupt' as const
+      return 'resume' as const
+    }
+    const effect = effectFor()
+    const current = () => !this.closed && this.server === s && this.data.active[t.id] === job &&
+      !this.accessStops.has(job) && effectFor() === effect
+    // Bind the affirmative button to the exact action described by the
+    // host dialog. Never interrupt a new turn that arrived while it was open.
+    const confirm = async () => {
+      if (!s || !current()) throw Error('当前任务已变化，请重新选择权限')
       await this.handle({ type: 'approvalMode', id: t.id, mode: 'full' })
-      if (!available()) return
-      this.continueAfterStop.add(job)
+      if (effect === 'confirm' || !current()) return
+      this.accessStops.set(job, effect)
       try {
-        await s.call('turn/interrupt', { threadId: t.threadId, turnId })
+        await s.call('turn/interrupt', { threadId: t.threadId, turnId: job.turn })
       } catch (error) {
-        this.continueAfterStop.delete(job)
+        this.accessStops.delete(job)
         throw error
       }
     }
+    return { effect, confirm }
   }
   modelChange(id: string) {
     return this.live.get(this.data.active[id])?.change
@@ -704,7 +710,9 @@ export class Studio {
         status !== 'completed',
         (job.commentarySeq ?? 0) + 1
       )
-    if (this.continueAfterStop.delete(job) && status === 'interrupted' && this.server && !this.closed &&
+    const resume = this.accessStops.get(job) === 'resume'
+    this.accessStops.delete(job)
+    if (resume && status === 'interrupted' && this.server && !this.closed &&
         this.approvals.get(t.id) === 'full' && !this.data.queues[t.id].length && t.goal?.status !== 'active') {
       // Only the matching native terminal event permits one follow-up.
       // Keep the thread without resending its original input or commands.
@@ -777,7 +785,7 @@ export class Studio {
       case 'stop': {
         const job = this.data.active[t.id]
         if (!this.server || !job?.turn) throw Error('当前没有可中断的任务')
-        this.continueAfterStop.delete(job)
+        this.accessStops.delete(job)
         await this.server.call('turn/interrupt', { threadId: t.threadId, turnId: job.turn })
         break
       }

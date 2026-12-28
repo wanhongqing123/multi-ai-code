@@ -9,8 +9,13 @@ export function dismissFullAccess() {
   pending?.()
 }
 
-export async function confirmFullAccess(win: BrowserWindow, name: string, offerResume: boolean) {
+export async function confirmFullAccess(win: BrowserWindow, name: string, effect: 'confirm' | 'resume' | 'interrupt') {
   if (pending || win.isDestroyed()) return false
+  // Bind the single affirmative button to the action selected by the host.
+  // The dialog must describe whether a follow-up will be sent.
+  const hint = effect === 'confirm' ? '' : effect === 'resume'
+    ? '将中断当前任务，再以完全访问发送一次“继续，先核对执行结果”。已完成的操作不会撤销。'
+    : '将中断当前任务并启用完全访问。当前任务不会自动重试，已完成的操作不会撤销。'
   const view = new WebContentsView({
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false }
   })
@@ -53,12 +58,12 @@ export async function confirmFullAccess(win: BrowserWindow, name: string, offerR
       }
       get('cancel').onclick=()=>resolve(false)
       get('allow').onclick=e=>{if(e.isTrusted) resolve(true)}
-      // Only a trusted click inside this host dialog can request a stop.
-      if (${offerResume}) {
-        get('allowLabel').textContent='下轮生效'
-        get('resumeHint').hidden=false
-        get('resume').hidden=false
-        get('resume').onclick=e=>{if(e.isTrusted) resolve('resume')}
+      const hint = ${JSON.stringify(hint)}
+      if (hint) {
+        get('allowLabel').textContent='中断生效'
+        get('interruptHint').textContent=hint
+        get('interruptHint').hidden=false
+        dialog.setAttribute('aria-describedby','scope risk interruptHint')
       }
       dialog.oncancel=()=>resolve(false)
       dialog.onclick=e=>{
@@ -72,7 +77,6 @@ export async function confirmFullAccess(win: BrowserWindow, name: string, offerR
   try {
     const result = await Promise.race([cancelled, decide()])
     if (win.isDestroyed() || page.isDestroyed()) return false
-    if (offerResume && result === 'resume') return 'resume' as const
     return result === true
   } catch {
     return false

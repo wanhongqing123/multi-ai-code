@@ -257,7 +257,7 @@ export function ApprovalPicker({
               ? '当前会话权限'
               : next
                 ? '本轮使用' + label(mode) + (switching ? '，正在切换' : '，下轮使用' + label(next))
-                : '开启或关闭完全访问将在下轮生效，已有审批保持不变'}
+                : '切换到完全访问会中断当前任务，关闭完全访问在下轮生效'}
           </div>
           {(Object.keys(modes) as ApprovalMode[]).map((key) => (
             <button

@@ -108,12 +108,9 @@
         color: #14559c;
         height: auto;
       }
-      #allow, #resume {
+      #allow {
         background: #f9dbdc;
         color: #86191e;
-      }
-      #resume[hidden] {
-        display: none;
       }
       #allow svg {
         width: 15px;
@@ -143,7 +140,7 @@
       </h1>
       <p id="scope">
         开启后，Codex 在「<bdi id="name"></bdi
-        >」中无需再次询问，即可执行以下操作。适用于本机、手机、同机和跨设备委托以及定时任务。从下一轮任务开始生效，重启后保留。
+        >」中无需再次询问，即可执行以下操作。适用于本机、手机、同机和跨设备委托以及定时任务，重启后保留。
       </p>
       <ul>
         <li>
@@ -182,15 +179,12 @@
       <p id="help" hidden>
         文件和网页可能包含误导模型的指令。请只在可信项目中开启。任务结束后，可在输入框的权限菜单中切回「请求批准」。
       </p>
-      <p id="resumeHint" hidden>
-        「停止并继续」会打断当前任务，等停止后以完全访问发送一次“继续，先核对执行结果”。已完成的操作不会撤销。
-      </p>
+      <p id="interruptHint" hidden></p>
       <footer>
         <button id="cancel" autofocus>取消</button>
         <button id="allow">
-          <svg><use href="#warning" /></svg><span id="allowLabel">确认</span>
+          <svg><use href="#warning" /></svg><span id="allowLabel">确定</span>
         </button>
-        <button id="resume" hidden>停止并继续</button>
       </footer>
     </dialog>
   </body>

@@ -1,5 +1,7 @@
 # Multi-AI Code
 
+本产品在 `multiaicode/main` 维护。MaiStudio 在 `maistudio/main` 维护。详见[产品主分支与 Codex 版本管理](docs/development/aicli-submodule-branch-policy.md)。
+
 > 本地优先的 AI CLI 工作台，支持从 IM 远程操控本机 AICLI。桌面端围绕本地仓库驱动 `codex` / `claude` 开发；离开电脑时，用手机或另一端 IM 直接给这台机器的 AICLI 发任务、切模型、看 diff、收结果。
 
 **核心是 IM + AICLI**：它不内置大模型，而是驱动 AI CLI 干活；每台机器登录一个 IM 身份，你把它当聊天联系人，发消息即可驱动它的当前 AICLI，结果清成 Markdown 回传。多台机器就是多个联系人，各自独立驱动。

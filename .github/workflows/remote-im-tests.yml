@@ -3,7 +3,7 @@ name: Remote IM Tests
 on:
   push:
     branches:
-      - main
+      - multiaicode/main
     paths:
       - 'electron/remote-im/**'
       - 'src/remote-im/**'
@@ -15,7 +15,7 @@ on:
       - '.github/workflows/remote-im-tests.yml'
   pull_request:
     branches:
-      - main
+      - multiaicode/main
     paths:
       - 'electron/remote-im/**'
       - 'src/remote-im/**'

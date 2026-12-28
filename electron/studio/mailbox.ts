@@ -359,6 +359,19 @@ export class Mailbox {
   }
   finish(p: Packet, text: string, error = false, seq = 1) {
     if (this.closed) return
+    const packets = this.terminal(p, text, error, seq)
+    if (packets.length === 1) this.deliver(packets[0])
+    else this.enqueueRemote(packets)
+  }
+  // Store all phone terminal markers and clear the shared active job in
+  // one SQLite commit. A crash between individual replies would strand
+  // later packet IDs at their original "received" receipt.
+  finishPhone(replies: { packet: Packet; text: string; error: boolean; seq?: number }[]) {
+    if (this.closed || !replies.length) return
+    this.enqueueRemote(replies.flatMap(({ packet, text, error, seq }) =>
+      this.terminal(packet, text, error, seq ?? 1)))
+  }
+  private terminal(p: Packet, text: string, error: boolean, seq: number): Packet[] {
     let reply = frame(p.to, p.from, error ? 'error' : 'result', text || '任务已完成', p.id)
     try {
       encode(reply)
@@ -369,14 +382,13 @@ export class Mailbox {
         const parts = longAnswerFrames(p, seq, text)
         if (parts.length) {
           this.state.seen[key(p)] = parts[parts.length - 1]
-          this.enqueueRemote(parts)
-          return
+          return parts
         }
       }
       reply = frame(p.to, p.from, 'error', '结果过长，请在原会话查看', p.id)
     }
     this.state.seen[key(p)] = reply
-    this.deliver(reply)
+    return [reply]
   }
   private deliver(p: Packet) {
     if (this.closed) return

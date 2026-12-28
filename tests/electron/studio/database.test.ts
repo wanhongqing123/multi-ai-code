@@ -115,6 +115,11 @@ it('restores queued work, interrupts submitted work, and retains receipt dedupli
   h.box.receive('phone', encode(request))
   await flush()
   const sketch = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
+  // Phone-origin turns now accept owner steers. A pending approval
+  // keeps this request separate so restart still exercises queue recovery.
+  h.receive('item/commandExecution/requestApproval', {
+    threadId: h.thread(id).threadId, turnId: h.data.active[id].turn, command: 'pwd'
+  }, () => {}, 1)
   await h.input(h.thread(id), 'queued', { sketch })
   dbs.pop()!.close()
   const restored = start(path)
@@ -210,6 +215,11 @@ it('keeps ordered pictures distinct from a sketch when restoring a queued turn',
   const urls = [sketch + 'AAAA', sketch + 'AAAB']
   h.box.receive('phone', encode(frame(phone, h.box.addr(id), 'input', 'busy')))
   await flush()
+  // Phone-origin turns now accept owner steers. A pending approval
+  // keeps this request separate so restart still exercises queue recovery.
+  h.receive('item/commandExecution/requestApproval', {
+    threadId: h.thread(id).threadId, turnId: h.data.active[id].turn, command: 'pwd'
+  }, () => {}, 1)
   await h.input(h.thread(id), '', {
     sketch,
     files: urls.map((url, i) => ({ url, kind: 'image', name: i + '.png' }))
@@ -473,4 +483,24 @@ it('persists only new public desktop answers and replays their IDs after restart
   expect(restored.data.mail.pending).toEqual([])
   dbs.pop()!.close()
   expect(start(path).h.data.mail.pending).toEqual([])
+})
+
+// Crash recovery must close every phone request without replaying any
+// accepted steer, even if the turn began on the desktop.
+it('restores a mixed turn as interrupted and deduplicates every phone correction', async () => {
+  const path = folder()
+  const { h, calls } = start(path)
+  const t = h.thread(h.create('/repo', 'mixed'))
+  await h.input(t, 'start')
+  await flush()
+  const wires = ['correct', 'again'].map(text => encode(frame(phone, h.box.addr(t.id), 'input', text)))
+  for (const wire of wires) h.box.receive('phone', wire)
+  await flush()
+  expect(calls.filter(c => c.method === 'turn/steer')).toHaveLength(2)
+  dbs.pop()!.close()
+  const restored = start(path)
+  for (const wire of wires) restored.h.box.receive('phone', wire)
+  await flush()
+  expect(restored.calls).toEqual([])
+  expect(Object.values(restored.h.data.mail.seen).map(p => p.kind)).toEqual(['error', 'error'])
 })

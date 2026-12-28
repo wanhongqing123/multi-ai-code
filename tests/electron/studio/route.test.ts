@@ -96,28 +96,49 @@ describe('MaiStudio device and session routing', () => {
     expect(updates.map((m) => JSON.parse(m.text))).toEqual([{ state: 'running', turnId }])
     h.close()
   })
-  it('serializes nine IM inputs, and a late completion never clears the next job', async () => {
+  // Only the first phone message owns the public stream. Replayed packets
+  // retain their own terminal receipts without duplicating the model answer.
+  it('steers a burst during startup and deduplicates each phone input', async () => {
     const h = start()
     observe(h)
     const id = h.create('/work', 'nine')
     const inputs = Array.from({ length: 9 }, (_, i) => frame(phone, h.box.addr(id), 'input', String(i)))
     for (const p of [...inputs, ...inputs]) h.box.receive('A', encode(p))
-    for (let i = 0; i < 9; i++) {
-      await tick()
-      expect(h.data.active[id].text).toBe(String(i))
-      const turn = h.data.active[id].turn
-      done(h, id, 'ok' + i)
-      await tick()
-      h.receive('turn/completed', {
-        threadId: h.thread(id).threadId,
-        turn: { id: turn, status: 'completed' }
-      })
-    }
-    expect(messages.filter((p) => p.kind === 'result').map((p) => p.replyTo)).toEqual(
-      inputs.map((p) => p.id)
-    )
-    expect(calls.filter((c) => c.method === 'turn/start')).toHaveLength(9)
+    await tick()
+    expect(calls.filter(c => c.method === 'turn/start')).toHaveLength(1)
+    const extra = calls.filter(c => c.method === 'turn/steer')
+    expect(extra.map(c => c.p.input[0].text)).toEqual(inputs.slice(1).map(p => p.text))
+    expect(extra.every(c => c.p.expectedTurnId === h.data.active[id].turn)).toBe(true)
+    done(h, id, 'single answer')
+    await tick()
+    const results = messages.filter(p => p.kind === 'result')
+    expect(results.map(p => p.replyTo).sort()).toEqual(inputs.map(p => p.id).sort())
+    expect(results.filter(p => p.text === 'single answer')).toHaveLength(1)
     expect(h.data.queues[id]).toEqual([])
+    h.close()
+  })
+  it.each(['local-local', 'local-phone', 'phone-local', 'phone-phone'])('steers %s on one turn', async pair => {
+    const h = start()
+    observe(h)
+    const t = h.thread(h.create('/work', 'same owner'))
+    const send = async (source: string, text: string) => {
+      if (source === 'local') await h.input(t, text)
+      else h.box.receive('A', encode(frame(phone, h.box.addr(t.id), 'input', text)))
+      await tick()
+    }
+    const [first, second] = pair.split('-')
+    await send(first, 'initial')
+    const expectedTurnId = h.data.active[t.id].turn
+    await send(second, 'correction')
+    expect(calls.at(-1)).toMatchObject({ method: 'turn/steer', p: {
+      expectedTurnId, threadId: t.threadId, input: [{ type: 'text', text: 'correction' }]
+    } })
+    expect(t.items.map(i => i.turnId)).toEqual([expectedTurnId, expectedTurnId])
+    done(h, t.id, 'updated answer')
+    await tick()
+    expect(messages.filter(p => p.kind === 'result' && p.text === 'updated answer')).toHaveLength(1)
+    expect(h.data.active[t.id]).toBeUndefined()
+    h.close()
   })
   it('rejects old frames, wrong targets, self-claimed owner, malformed and expired packets', async () => {
     const h = start()
@@ -421,11 +442,13 @@ it('uses each receiving session’s own mode for local and phone turns', async (
     sandboxPolicy: { type: 'dangerFullAccess' }
   })
   await h.handle({ type: 'approvalMode', id: a, mode: 'ask' })
-  // This turn retains full access. Before dispatch the queued follow-up
-  // must see the new selection, with no permission request auto-answered.
+  // The running turn keeps its permissions even across a local steer.
+  // Only the next turn can adopt the newly selected sandbox.
   await h.input(h.thread(a), 'local follow-up')
   expect(h.approvalFor(a)).toEqual({ mode: 'full', source: 'im', next: 'ask' })
+  expect(calls.at(-1)?.method).toBe('turn/steer')
   done(h, a, 'ok')
+  await h.input(h.thread(a), 'next turn')
   await tick()
   expect(h.approvalFor(a)).toEqual({ mode: 'ask' })
   expect(calls.at(-1)?.p).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite' } })

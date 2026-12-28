@@ -9,7 +9,10 @@ const { createHash, randomUUID } = require('crypto')
 const { join } = require('path')
 const assert = require('assert/strict')
 const reportUrl = 'https://example.invalid/#/crash?category=%E5%85%A8%E9%83%A8&hash=a%2Bb%3D&range=1,2'
+// Different text lengths used to give each Markdown table its own right edge.
 const replyLinks = [
+  '| 场景 | 处理方式 |\n| --- | --- |\n| 主动关闭连接 | 关闭 stdin，2 秒后仍未退出则终止进程 |',
+  '| 文件 | 职责 |\n| --- | --- |\n| `electron/studio/studio.ts` | **会话管理、任务执行、事件分发、审批** |',
   '**[崩溃报告](' + reportUrl + ')**',
   'https://example.invalid/help',
   '[本地文件](file:///tmp/a) [脚本](javascript:alert) ![外部图片](https://example.invalid/pixel)'
@@ -276,9 +279,22 @@ const checkTextAlignment = async () => {
     stream.style.scrollbarGutter = 'stable'
     const reserved = range.getBoundingClientRect().left
     stream.style.removeProperty('scrollbar-gutter')
-    return { before, reserved, caret, width: chat.width, left: composer.left - chat.left,
+    const tables = Array.from(document.querySelectorAll('article .prose table'), table => {
+      const { left, right } = table.getBoundingClientRect()
+      const prose = table.closest('.prose').getBoundingClientRect()
+      const divider = table.rows[0].cells[1].getBoundingClientRect().left
+      const fits = [...table.querySelectorAll('td')].every(cell => cell.scrollWidth <= cell.clientWidth + 1)
+      return { left, right, start: prose.left, end: prose.right, divider, fits }
+    })
+    return { tables, before, reserved, caret, width: chat.width, left: composer.left - chat.left,
       right: chat.right - composer.right }
   })
+  assert.equal(metrics.tables.length, 2)
+  for (const { left, right, start, end, divider, fits } of metrics.tables) {
+    assert(fits, JSON.stringify(metrics))
+    assert(Math.abs(left - start) < 1 && Math.abs(right - end) < 1, JSON.stringify(metrics))
+    assert(Math.abs(divider - metrics.tables[0].divider) < 1, JSON.stringify(metrics))
+  }
   // Opening the inspector changes the available pane width. Closing it
   // should give the space back to the conversation, not the margins.
   assert(Math.abs(metrics.left - metrics.right) < 0.5, JSON.stringify(metrics))

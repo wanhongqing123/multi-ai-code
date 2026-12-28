@@ -603,6 +603,10 @@ article {
   font-size: 17px;
 }
 .prose table {
+  /* Match the reply edges and align equal-count columns across tables.
+     Long paths wrap using the article's inherited overflow-wrap rule. */
+  width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
 }
 .prose td,

@@ -358,7 +358,9 @@ it('uses the SDK sessionRoute to bind peer text to an installation and grant', a
             v: 1,
             id: 'stable-id',
             kind: 'input',
-            conversation: {ns:'mai.conversation', v:1, kind:'input', id:'stable-id', turnId:'stable-id', sessionId:'42'},
+            conversation: {
+              ns:'mai.conversation', v:1, kind:'input', id:'stable-id', turnId:'stable-id', sessionId:'42'
+            },
             text: 'hello',
             from: { device: 'pc', session: 'source' },
             to: { device: 'win', session: '42' }

@@ -739,7 +739,9 @@ it('preserves step positions when a declined tool finishes after the next public
   h.box.receive('A', encode(input))
   await tick()
   const ids = { threadId: h.thread(room).threadId, turnId: h.data.active[room].turn }
-  const shell = {type:'commandExecution', id:'private-native-id', command:'private-command', aggregatedOutput:'private-output'}
+  const shell = {
+    type:'commandExecution', id:'private-native-id', command:'private-command', aggregatedOutput:'private-output'
+  }
   h.receive('item/started', {...ids, item:shell})
   h.receive('item/completed', {...ids,item:{type:'agentMessage',id:'reply',phase:'partial_answer',text:'checking'}})
   for (let i=0; i<2; ++i) h.receive('item/completed', {...ids,item:{...shell,status:'declined'}})

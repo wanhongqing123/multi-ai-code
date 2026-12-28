@@ -478,10 +478,16 @@ const test = async () => {
   assert.equal(await page.locator('article .prose').count(), 0)
   // Both turns are still in flight. Only the background row needs a spinner.
   await page.locator('header .status.running').waitFor()
+  // Task status belongs in the header. The footer can still host approvals.
+  const footerProgress = page.locator('footer .task-progress, footer [aria-label="任务进度"]')
+  assert.equal(await footerProgress.count(), 0)
   assert.equal(await page.locator('.projects .selected .status').count(), 0)
   assert.equal(await page.locator('.projects .session:not(.selected) .status.running').count(), 1)
   finishMessage()
   await ok('B')
+  await page.locator('header .status.completed').waitFor()
+  assert.equal(await footerProgress.count(), 0)
+  assert(!(await page.locator('footer').innerText()).includes('任务总耗时'))
   assert.deepEqual(await page.locator('article .prose').allTextContents(), ['OK_B'])
   assert(!(await page.getByText('OK_A').count()))
   releaseA()

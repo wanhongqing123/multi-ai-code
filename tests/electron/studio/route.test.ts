@@ -828,3 +828,22 @@ it('does not resume a goal or accept a late background reply after reconnect', a
   expect(call).toHaveBeenCalledTimes(2)
   h.close()
 })
+
+it('reports phone tool activity until the last concurrent tool finishes without sending private details', async () => {
+  const h = start()
+  observe(h)
+  const room = h.create('/repo', 'progress')
+  const input = frame(phone, h.box.addr(room), 'input', 'question')
+  h.box.receive('A', encode(input))
+  await tick()
+  const ids = { threadId: h.thread(room).threadId, turnId: h.data.active[room].turn }
+  const item = (id: string) => ({ id, type: 'commandExecution', command: 'private-command' })
+  for (const id of ['first', 'first', 'second']) h.receive('item/started', { ...ids, item: item(id) })
+  h.receive('item/completed', { ...ids, item: { ...item('first'), status: 'completed' } })
+  const activity = () => messages.filter(p => p.kind === 'progress' && p.replyTo === input.id)
+    .map(p => JSON.parse(p.text)).filter(p => !p.messageVersion)
+  expect(activity()).toEqual([{ state: 'running', turnId: ids.turnId }, { state: 'item', kind: 'tool' }])
+  h.receive('item/completed', { ...ids, item: { ...item('second'), status: 'completed' } })
+  expect(activity().at(-1)).toEqual({ state: 'running' })
+  h.close()
+})

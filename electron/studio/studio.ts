@@ -116,7 +116,12 @@ export class Studio {
       // Old versions could already have removed the job while its last
       // command still showed a spinner, even after a newer turn completed.
       if (this.retireActivities(t)) repaired = true
-      if (data.active[t.id]) this.finish(t, 'interrupted', '上次任务中断，未自动重试，请核对执行结果')
+      if (data.active[t.id]) {
+        // We cannot measure when a previous process stopped. Never count
+        // the intervening downtime as task execution.
+        delete t.run
+        this.finish(t, 'interrupted', '上次任务中断，未自动重试，请核对执行结果')
+      }
     }
     if (repaired) this.commit()
   }
@@ -442,6 +447,13 @@ export class Studio {
       if (!this.closed && this.server === server) void this.pump(t)
     }
   }
+  // Start at dequeue (or autonomous goal start), including setup and
+  // approval time but excluding time waiting behind another request.
+  private startRun(t: Thread, job: Job) {
+    t.updated = Date.now()
+    t.plan = []
+    t.run = { jobId: job.id, startedAt: t.updated }
+  }
   private async pump(t: Thread) {
     const s = this.server
     const q = this.data.queues[t.id]
@@ -455,9 +467,8 @@ export class Studio {
       schedule.lastRun = Date.now()
       schedule.lastStatus = 'running'
     }
-    t.plan = []
     t.task = job.text.slice(0, 100) || job.additions?.attachments?.[0]?.name || '草图'
-    t.updated = Date.now()
+    this.startRun(t, job)
     this.persist()
     try {
       await this.ensureThread(t, s)
@@ -563,6 +574,7 @@ export class Studio {
     const schedule = t.schedules?.find((task) => task.id === job.scheduleId)
     if (schedule) schedule.lastStatus = status
     t.updated = Date.now()
+    if (t.run?.jobId === job.id) t.run.durationMs = Math.max(0, t.updated - t.run.startedAt)
     const item = t.items.find((x) => x.id === job.id)
     if (item) {
       item.status = ''
@@ -738,7 +750,7 @@ export class Studio {
         this.data.active[t.id] = { id: randomUUID(), text: t.goal.objective, turn: p.turn.id }
         t.status = 'running'
         t.task = t.goal.objective
-        t.updated = Date.now()
+        this.startRun(t, this.data.active[t.id])
         this.persist()
       }
     }
@@ -940,6 +952,15 @@ export class Studio {
       next.scheduleId = job.scheduleId
       if (prior) this.track(t, Object.assign(prior, next))
       else this.append(t, next)
+      // Report only transitions for the originating phone. Parallel tools
+      // share one activity clock, without command text, output or native IDs.
+      if (origin && publicTool && (method === 'item/started' || completed)) {
+        const another = t.items.some(item => item.jobId === job.id && item.id !== uid &&
+          (item.kind === 'command' || item.kind === 'diff' || item.kind === 'tool') &&
+          item.status === 'inProgress')
+        if (!another && !completed && !prior) this.box.progress(origin, { state: 'item', kind: 'tool' })
+        if (!another && completed && prior) this.box.progress(origin, { state: 'running' })
+      }
       // Publish one immutable step per completed native item, never a delta.
       if (origin && seq && part) this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))
       // A completed message is durable even if the process stops before turn/completed.

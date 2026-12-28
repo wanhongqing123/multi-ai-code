@@ -7,6 +7,7 @@ import {
   UndoIcon,
   ZapIcon
 } from '@primer/octicons-react'
+import type { ModelChange } from '../../electron/studio/types'
 import type { Action, ApprovalMode, ApprovalSelection, Model, Thread, WeeklyQuota } from '../../electron/studio/types'
 
 type Run = (a: Action) => Promise<string | undefined>
@@ -224,47 +225,58 @@ export function ApprovalPicker({
   id,
   selection,
   run,
-  disabled
+  running
 }: {
   id: string
   selection?: ApprovalSelection
   run: Run
-  disabled: boolean
+  running: boolean
 }) {
-  // Keep the local preference intact while the running task owns the label.
-  const { mode = 'ask', source } = selection ?? {}
+  // The button continues to identify the live sandbox. The checkmark follows
+  // the saved choice so choosing the current mode again cancels a pending change.
+  const { mode = 'ask', source, next, switching } = selection ?? {}
+  const selected = next ?? mode
+  const label = (key: ApprovalMode) => key === 'full' ? '完全访问' : modes[key][0]
   const origin = source && { im: '手机', peer: '协作', schedule: '定时' }[source]
   return (
     <Popup
       title="审批方式"
-      disabled={disabled}
       className={'permissions ' + mode}
       button={
         <>
           <ShieldCheckIcon size={15} />
           {origin && origin + ' · '}
-          {mode === 'full' ? '完全访问' : modes[mode][0]}
+          {label(mode)}
+          {next && (
+            <small className="setting-state">{switching ? '切换中' : '下轮' + label(next)}</small>
+          )}
         </>
       }
     >
       {(close) => (
         <>
-          <div className="picker-label">当前会话权限</div>
+          <div className="picker-label">
+            {!running
+              ? '当前会话权限'
+              : next
+                ? '本轮使用' + label(mode) + (switching ? '，正在切换' : '，下轮使用' + label(next))
+                : '开启或关闭完全访问将在下轮生效，已有审批保持不变'}
+          </div>
           {(Object.keys(modes) as ApprovalMode[]).map((key) => (
             <button
               key={key}
               className={'option ' + key}
-              aria-pressed={mode === key}
+              aria-pressed={selected === key}
               onClick={() => {
                 close()
-                if (key !== mode) void run({ type: 'approvalMode', id, mode: key })
+                if (key !== selected) void run({ type: 'approvalMode', id, mode: key })
               }}
             >
               <span>
                 <b>{modes[key][0]}</b>
                 <small>{modes[key][1]}</small>
               </span>
-              {mode === key && <CheckIcon className="push" />}
+              {selected === key && <CheckIcon className="push" />}
             </button>
           ))}
         </>
@@ -393,13 +405,15 @@ export function ModelPicker({
   models = [],
   model,
   thread,
-  disabled,
+  running,
+  change,
   run
 }: {
   models?: Model[]
   model?: Model
   thread: Thread
-  disabled: boolean
+  running: boolean
+  change?: ModelChange
   run: Run
 }) {
   const effort = thread.effort || model?.defaultEffort
@@ -413,17 +427,27 @@ export function ModelPicker({
       <Popup
         title="模型和推理强度"
         side="right"
-        disabled={!models.length || disabled}
+        disabled={!models.length}
         className="model-picker"
         button={
           <>
             {thread.fast && model?.fastSpeed && <ZapIcon size={14} />}
             <span className="cut">{model?.label || thread.model || 'Codex'}</span>
             {effort && <span className="muted">{nameOf(effort)}</span>}
+            {change && <small className="setting-state">{change === 'next' ? '下轮生效' : '切换中'}</small>}
           </>
         }
       >
-        {(close) => <ModelMenu model={model} models={models} thread={thread} run={run} close={close} />}
+        {(close) => (
+          <>
+            {running && (
+              <div className="picker-label">
+                {change === 'next' ? '本轮未确认切换，已保存为下轮设置' : '从下一次模型请求开始使用新设置'}
+              </div>
+            )}
+            <ModelMenu model={model} models={models} thread={thread} run={run} close={close} />
+          </>
+        )}
       </Popup>
     </div>
   )

@@ -16,15 +16,20 @@ export interface Server {
 // from the first WebSocket handshake. Don't replace an explicit route.
 export function serverArgs(platform: string, env: NodeJS.ProcessEnv, home: string) {
   const args = ['app-server', '--listen', 'stdio://']
-  if (platform !== 'darwin' || Object.keys(env).some((k) => /^(https?|all)_proxy$/i.test(k) && env[k]))
-    return args
+  // Opt the bundled server into step changes unless the user has already
+  // configured the feature. Proxy selection is independent of model switching.
+  let config = ''
   try {
-    const config = readFileSync(join(home, 'config.toml'), 'utf8')
-    if (/\brespect_system_proxy\b/.test(config)) return args
+    config = readFileSync(join(home, 'config.toml'), 'utf8')
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return args
   }
-  return [...args, '--enable', 'respect_system_proxy']
+  if (!/^\s*(?:features\.)?step_model_switching\s*=/m.test(config))
+    args.push('--enable', 'step_model_switching')
+  if (platform !== 'darwin' || Object.keys(env).some((k) => /^(https?|all)_proxy$/i.test(k) && env[k]))
+    return args
+  if (!/\brespect_system_proxy\b/.test(config)) args.push('--enable', 'respect_system_proxy')
+  return args
 }
 
 export class CodexServer implements Server {
@@ -123,7 +128,9 @@ export class CodexServer implements Server {
   }
   call(method: string, params: Json): Promise<Json> {
     if (this.closed) return Promise.reject(Error('请重新连接 Codex'))
-    const background = ['account/rateLimits/read', 'plugin/installed', 'skills/list'].includes(method)
+    // A settings timeout must not close the server or interrupt any task.
+    const background = ['account/rateLimits/read', 'plugin/installed', 'skills/list', 'turn/settings/update']
+      .includes(method)
     const id = ++this.seq
     return new Promise((resolve, reject) => {
       const timer = setTimeout(

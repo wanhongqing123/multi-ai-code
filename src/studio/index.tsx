@@ -985,12 +985,13 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     </Popup>
                     {!target && (
                       <>
-                        <ApprovalPicker id={id} selection={s.approvals?.[id]} run={run} disabled={active(t)} />
+                        <ApprovalPicker id={id} selection={s.approvals?.[id]} run={run} running={active(t)} />
                         <ModelPicker
                           models={s.models}
                           model={currentModel}
                           thread={t}
-                          disabled={active(t)}
+                          running={active(t)}
+                          change={s.modelChanges?.[id]}
                           run={run}
                         />
                       </>

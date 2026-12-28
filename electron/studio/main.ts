@@ -124,6 +124,7 @@ function update() {
     retrying: ready ? [...ready.retrying] : undefined,
     models: ready?.models,
     weekly: ready ? quota.value : undefined,
+    modelChanges: ready && Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.modelChange(id)])),
     approvals: ready
       ? Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.approvalFor(id)]))
       : undefined,

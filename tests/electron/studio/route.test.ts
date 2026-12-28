@@ -420,14 +420,15 @@ it('uses each receiving session’s own mode for local and phone turns', async (
     approvalsReviewer: 'user',
     sandboxPolicy: { type: 'dangerFullAccess' }
   })
-  await expect(h.handle({ type: 'approvalMode', id: a, mode: 'full' })).rejects.toThrow()
-  // Typing locally while the phone job is running must not relabel the active command.
+  await h.handle({ type: 'approvalMode', id: a, mode: 'ask' })
+  // This turn retains full access. Before dispatch the queued follow-up
+  // must see the new selection, with no permission request auto-answered.
   await h.input(h.thread(a), 'local follow-up')
-  expect(h.approvalFor(a)).toEqual({ mode: 'full', source: 'im' })
+  expect(h.approvalFor(a)).toEqual({ mode: 'full', source: 'im', next: 'ask' })
   done(h, a, 'ok')
   await tick()
-  expect(h.approvalFor(a)).toEqual({ mode: 'full' })
-  expect(calls.at(-1)?.p).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } })
+  expect(h.approvalFor(a)).toEqual({ mode: 'ask' })
+  expect(calls.at(-1)?.p).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite' } })
   done(h, a, 'ok')
   h.disconnect('disconnected')
   expect(h.approvals.size).toBe(0)
@@ -946,5 +947,101 @@ it('uses the receiving mode for both hand-off paths, phone relays and paired dev
   await send()
   await tick()
   expect(calls.at(-1)?.p.approvalPolicy).toBe('on-request')
+  h.close()
+})
+
+// Hold native replies so the tests exercise changes across both turn/start
+// and settings/update, not just the preference stored on an idle thread.
+function switchingSession() {
+  const h = start()
+  const id = h.create('/repo', 'switch')
+  const t = h.thread(id)
+  h.models = ['one', 'two'].map(model => ({
+    id: model, label: model, efforts: ['low', 'high'], defaultEffort: 'low', fastSpeed: 'fast'
+  }))
+  const choose = (model: string, effort = 'low', fast = false) =>
+    h.handle({ type: 'configure', id, model, effort, fast })
+  const mode = (mode: 'ask' | 'full' | 'review') => h.handle({ type: 'approvalMode', id, mode })
+  const replies: ((result: Json) => void)[] = []
+  const updates: Json[] = []
+  let begin!: (result: Json) => void
+  h.attach({
+    close() {},
+    async call(method, params) {
+      if (method === 'thread/start') return { thread: { id: 'native' }, model: 'one' }
+      if (method === 'turn/start') return new Promise<Json>(resolve => { begin = resolve })
+      if (method !== 'turn/settings/update') throw Error(method)
+      updates.push(params)
+      return new Promise<Json>(resolve => replies.push(resolve))
+    }
+  })
+  return { h, id, t, choose, mode, updates, replies, bind: (turn: string) => begin({ turn: { id: turn } }) }
+}
+
+it('binds early choices once and serializes slider changes without interrupting the running task', async () => {
+  const { h, id, t, choose, mode, updates, replies, bind } = switchingSession()
+  await h.input(t, 'first')
+  await tick()
+  await choose('two')
+  expect(updates).toEqual([])
+  h.receive('turn/started', { threadId: 'native', turn: { id: 'current' } })
+  bind('current')
+  await tick()
+  expect(updates).toEqual([
+    { threadId: 'native', turnId: 'current', model: 'two', effort: 'low', serviceTier: null }
+  ])
+  await choose('two', 'high')
+  await choose('one', 'high', true)
+  expect(h.modelChange(id)).toBe('switching')
+  expect(updates).toHaveLength(1)
+  replies[0]({ status: 'targetUnavailable' })
+  await tick()
+  expect(updates[1]).toMatchObject({ model: 'one', effort: 'high', serviceTier: 'priority' })
+  replies[1]({ status: 'applied' })
+  await tick()
+  expect(h.modelChange(id)).toBeUndefined()
+  expect(t.status).toBe('running')
+  await mode('review')
+  expect(updates[2]).toEqual({ threadId: 'native', turnId: 'current', approvalsReviewer: 'auto_review' })
+  replies[2]({ status: 'applied' })
+  await tick()
+  expect(h.approvalFor(id)).toEqual({ mode: 'review' })
+  const reply = vi.fn()
+  h.receive('item/commandExecution/requestApproval', {
+    threadId: 'native', turnId: 'current', command: 'pwd'
+  }, reply, 6)
+  await mode('full')
+  expect(reply).not.toHaveBeenCalled()
+  expect(t.prompts).toHaveLength(1)
+  expect(h.approvalFor(id)).toEqual({ mode: 'review', next: 'full' })
+  expect(updates).toHaveLength(3)
+  await mode('review')
+  expect(h.approvalFor(id)).toEqual({ mode: 'review' })
+  h.close()
+})
+
+it('keeps refused model choices for the next turn and ignores updates after completion', async () => {
+  const { h, id, t, choose, updates, replies, bind } = switchingSession()
+  await h.input(t, 'first')
+  await tick()
+  bind('first')
+  await tick()
+  await choose('two')
+  replies[0]({ status: 'targetUnavailable' })
+  await tick()
+  expect(h.modelChange(id)).toBe('next')
+  expect(t.model).toBe('two')
+  await choose('one')
+  await choose('two', 'high')
+  done(h, id, 'done')
+  await h.input(t, 'second')
+  await tick()
+  bind('second')
+  replies[1]({ status: 'applied' })
+  await tick()
+  expect(h.modelChange(id)).toBeUndefined()
+  expect(updates).toHaveLength(2)
+  expect(h.data.active[id].turn).toBe('second')
+  expect(t.model).toBe('two')
   h.close()
 })

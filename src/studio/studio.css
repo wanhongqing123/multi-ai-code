@@ -1179,6 +1179,15 @@ article .patch pre span {
   bottom: calc(100% + 5px);
   padding: 8px 12px 12px;
 }
+/* Reserve space for the live update hint even on short windows. */
+.model-picker .picker-label + .model-list {
+  max-height: min(290px, 40vh);
+}
+.setting-state {
+  white-space: nowrap;
+  font-size: 11px;
+  color: #56709a;
+}
 .model-list {
   max-height: min(320px, 45vh);
 }

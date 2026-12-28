@@ -12,6 +12,7 @@ import type { Schedule, ScheduleRequest } from './types'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
 import type { StudioPreferences } from './preferences'
+import type { ModelChange } from './types'
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, ApprovalSelection, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
@@ -64,6 +65,16 @@ function executionPolicy(mode: ApprovalMode) {
   }
 }
 
+// Transient state for a single submitted turn. Persist only the desired
+// defaults, never a pending RPC or an old turn's permission snapshot.
+type LiveSettings = {
+  mode: ApprovalMode
+  busy?: boolean
+  reviewer?: boolean
+  change?: ModelChange
+  model?: { model: string; effort?: string; serviceTier?: string | null }
+}
+
 // Business session IDs survive resume and are the only external addresses.
 // Every model notification is resolved by the native thread ID, never by cwd.
 export class Studio {
@@ -71,17 +82,62 @@ export class Studio {
   // Confirmations are restored only from protected host preferences,
   // never from a workspace, incoming message or model argument.
   readonly approvals = new Map<string, ApprovalMode>()
-  // The toolbar and turn/start must agree even when an incoming job takes
-  // over a local session. Never infer permissions from the latest bubble:
-  // it may already belong to the next queued job.
+  private live = new WeakMap<Job, LiveSettings>()
+  modelChange(id: string) {
+    return this.live.get(this.data.active[id])?.change
+  }
   approvalFor(id: string): ApprovalSelection {
     const job = this.data.active[id]
-    // Only the receiver's local confirmation grants full access. The
-    // authenticated sender affects attribution, never the policy.
-    const mode = this.approvals.get(id) ?? 'ask'
-    if (job?.origin) return { mode, source: same(job.origin.from, phone) ? 'im' : 'peer' }
-    if (job?.scheduleId) return { mode, source: 'schedule' }
-    return { mode }
+    const live = this.live.get(job)
+    const chosen = this.approvals.get(id) ?? 'ask'
+    const mode = live?.mode ?? chosen
+    const view: ApprovalSelection = { mode }
+    if (mode !== chosen) view.next = chosen
+    if (live?.reviewer) view.switching = true
+    if (job?.origin) view.source = same(job.origin.from, phone) ? 'im' : 'peer'
+    else if (job?.scheduleId) view.source = 'schedule'
+    return view
+  }
+
+  // The native turn API publishes changes for subsequent steps. Serialize
+  // patches and coalesce slider drags so a slow reply cannot win a race
+  // against a later choice or a different turn.
+  private async updateLive(t: Thread, job: Job) {
+    const s = this.server
+    const live = this.live.get(job)
+    if (!s || !live || live.busy || !job.turn || (!live.model && !live.reviewer)) return
+    const current = () => !this.closed && s === this.server && this.data.active[t.id] === job
+    live.busy = true
+    try {
+      while (current() && (live.model || live.reviewer)) {
+        const model = live.model
+        const desired = this.approvals.get(t.id) ?? 'ask'
+        // The API can switch reviewers, but cannot replace the active
+        // sandbox or approval policy. A change to/from full waits for a new turn.
+        const reviewer = live.reviewer && desired !== 'full' && live.mode !== 'full' && desired !== live.mode
+        if (!model && !reviewer) {
+          live.reviewer = false
+          break
+        }
+        const patch = reviewer ? { approvalsReviewer: executionPolicy(desired).approvalsReviewer } : model
+        // A rejection (including an explicit feature opt-out) or a lost
+        // response leaves the saved choice in effect for the next turn.
+        const result = await s
+          .call('turn/settings/update', { threadId: t.threadId, turnId: job.turn, ...patch })
+          .catch(() => undefined)
+        if (!current()) return
+        if (reviewer) {
+          if (result?.status === 'applied') live.mode = desired
+          live.reviewer = desired !== (this.approvals.get(t.id) ?? 'ask')
+        } else if (live.model === model) {
+          live.model = undefined
+          live.change = result?.status === 'applied' ? undefined : 'next'
+        }
+      }
+    } finally {
+      live.busy = false
+      if (current()) this.notify()
+    }
   }
   // Transient network state belongs to this connection, never SQLite or IM.
   readonly retrying = new Set<string>()
@@ -362,6 +418,8 @@ export class Studio {
     // merging senders into one turn would lose reply attribution.
     if (
       additions?.plan ||
+      // Do not steer audio into a model that has not accepted the switch.
+      (this.modelChange(t.id) && additions?.parts.some(p => p.type === 'audio')) ||
       !active?.turn ||
       active.origin ||
       active.scheduleId ||
@@ -534,6 +592,7 @@ export class Studio {
       // thread override for incoming IM messages or independent goal turns.
       const fast =
         !job.origin && !job.scheduleId && t.fast && this.models.some((m) => m.id === t.model && m.fastSpeed)
+      this.live.set(job, { mode })
       const result = await s.call('turn/start', {
         serviceTierForTurn: fast ? 'priority' : undefined,
         collaborationMode,
@@ -562,6 +621,8 @@ export class Studio {
   private bindTurn(t: Thread, job: Job, turnId: string) {
     if (job.turn) return
     job.turn = turnId
+    // A selection may have changed between submitting and binding the turn.
+    void this.updateLive(t, job)
     const input = t.items.find((item) => item.id === job.id)
     if (input) {
       input.turnId = turnId
@@ -635,9 +696,14 @@ export class Studio {
         break
       case 'approvalMode': {
         if (!['ask', 'review', 'full'].includes(action.mode)) throw Error('未知的审批模式')
-        if (this.data.active[t.id] || this.data.queues[t.id].length) throw Error('请等待会话空闲')
         this.preferences?.select(this.self.owner, t, action.mode)
         this.approvals.set(t.id, action.mode)
+        const job = this.data.active[t.id]
+        const live = this.live.get(job)
+        if (live && live.mode !== 'full' && action.mode !== 'full') {
+          live.reviewer = true
+          void this.updateLive(t, job)
+        }
         this.notify()
         break
       }
@@ -645,12 +711,21 @@ export class Studio {
         const option = this.models.find((m) => m.id === action.model)
         if (!option || (action.effort && !option.efforts.includes(action.effort)))
           throw Error('模型选项不可用')
-        if (this.data.active[t.id]) throw Error('请等待本轮任务结束')
         if (action.fast && !option.fastSpeed) throw Error('当前模型不支持快速模式')
         t.fast = action.fast === true
         t.model = option.id
         t.effort = action.effort || undefined
+        const job = this.data.active[t.id]
+        const live = this.live.get(job)
+        if (live) {
+          live.change = 'switching'
+          live.model = {
+            model: t.model, effort: t.effort,
+            serviceTier: job.origin || job.scheduleId ? undefined : t.fast ? 'priority' : null
+          }
+        }
         this.persist()
+        if (live) void this.updateLive(t, job)
         break
       }
       case 'schedule':
@@ -778,6 +853,7 @@ export class Studio {
         this.data.active[t.id] = { id: randomUUID(), text: t.goal.objective, turn: p.turn.id }
         t.status = 'running'
         t.task = t.goal.objective
+        this.live.set(this.data.active[t.id], { mode: this.approvals.get(t.id) ?? 'ask' })
         this.startRun(t, this.data.active[t.id])
         this.persist()
       }

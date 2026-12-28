@@ -94,7 +94,13 @@ export type Model = {
 export type WeeklyQuota = { remaining: number; resetsAt?: number }
 export type ApprovalMode = 'ask' | 'review' | 'full'
 // UI-only description of the local session policy and active job origin.
-export type ApprovalSelection = { mode: ApprovalMode; source?: 'im' | 'peer' | 'schedule' }
+export type ApprovalSelection = {
+  mode: ApprovalMode
+  next?: ApprovalMode
+  switching?: boolean
+  source?: 'im' | 'peer' | 'schedule'
+}
+export type ModelChange = 'switching' | 'next'
 export type Thread = {
   id: string
   name: string
@@ -147,6 +153,7 @@ export type Snapshot = {
   codexHome?: string
   weekly?: WeeklyQuota
   approvals?: Record<string, ApprovalSelection>
+  modelChanges?: Record<string, ModelChange | undefined>
   deviceName: string
   login?: Login
   account?: string

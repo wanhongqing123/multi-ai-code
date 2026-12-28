@@ -507,8 +507,24 @@ const test = async () => {
   const firstBubble = page.locator('article .bubble').first()
   await firstBubble.waitFor()
   assert.equal(await firstBubble.innerText(), 'CASE_A')
-  await Promise.race([began, page.waitForTimeout(20000)])
+  // Wait for actual model dispatch, including a cold thread/start. The
+  // active-menu assertions below require a held inference, not just a bubble.
+  await Promise.race([began, page.waitForTimeout(90000)])
   if (!releaseA) throw Error('A not started')
+  // The first response is still held. Both controls must remain operable,
+  // including the actual menu, without cancelling the in-flight request.
+  const runningModel = page.getByTitle('模型和推理强度')
+  await runningModel.click()
+  // A custom model outside the current catalog opens directly on the list.
+  const change = page.getByTitle('切换模型')
+  await page.locator('.model-picker .popover').waitFor()
+  if (await change.isVisible()) await change.click()
+  await page.locator('.model-list button').first().waitFor()
+  await page.keyboard.press('Escape')
+  await approval.click()
+  await page.locator('button.option.full').waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await approval.innerText(), '帮我批准')
   await open('扫码登录')
   assert.equal(await approval.innerText(), '请求批准')
   await input('B')

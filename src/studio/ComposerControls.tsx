@@ -232,8 +232,8 @@ export function ApprovalPicker({
   run: Run
   running: boolean
 }) {
-  // The button continues to identify the live sandbox. The checkmark follows
-  // the saved choice so choosing the current mode again cancels a pending change.
+  // Keep the button focused on the current mode. Describe any deferred
+  // change only inside the menu, next to the saved choice.
   const { mode = 'ask', source, next, switching } = selection ?? {}
   const selected = next ?? mode
   const label = (key: ApprovalMode) => key === 'full' ? '完全访问' : modes[key][0]
@@ -247,9 +247,6 @@ export function ApprovalPicker({
           <ShieldCheckIcon size={15} />
           {origin && origin + ' · '}
           {label(mode)}
-          {next && (
-            <small className="setting-state">{switching ? '切换中' : '下轮' + label(next)}</small>
-          )}
         </>
       }
     >
@@ -269,7 +266,10 @@ export function ApprovalPicker({
               aria-pressed={selected === key}
               onClick={() => {
                 close()
-                if (key !== selected) void run({ type: 'approvalMode', id, mode: key })
+                // Reopening a deferred full grant lets the owner choose
+                // to stop and continue without toggling the preference first.
+                if (key !== selected || (key === 'full' && next === 'full'))
+                  void run({ type: 'approvalMode', id, mode: key })
               }}
             >
               <span>

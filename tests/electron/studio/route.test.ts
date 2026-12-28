@@ -1045,3 +1045,65 @@ it('keeps refused model choices for the next turn and ignores updates after comp
   expect(t.model).toBe('two')
   h.close()
 })
+
+// Continuing is a second, explicit host action. It must never implicitly
+// approve an outstanding command or run once per repeated notification.
+it('starts one follow-up only after the exact interrupted turn has ended', async () => {
+  const h = start()
+  const id = h.create('/repo', 'switch')
+  const t = h.thread(id)
+  await h.input(t, 'original')
+  await tick()
+  const turnId = h.data.active[id].turn
+  const reply = vi.fn()
+  const threadId = t.threadId
+  h.receive('item/commandExecution/requestApproval', { threadId, turnId, command: 'pwd' }, reply, 8)
+  const resume = h.fullAccessContinuation(t)!
+  await resume()
+  expect(reply).not.toHaveBeenCalled()
+  expect(h.approvalFor(id)).toEqual({ mode: 'ask', next: 'full' })
+  expect(calls.at(-1)).toEqual({ method: 'turn/interrupt', p: { threadId, turnId } })
+  expect(h.fullAccessContinuation(t)).toBeUndefined()
+  const complete = (turn: string) =>
+    h.receive('turn/completed', { threadId, turn: { id: turn, status: 'interrupted' } })
+  complete('stale')
+  expect(h.data.active[id].turn).toBe(turnId)
+  complete(turnId!)
+  await tick()
+  complete(turnId!)
+  await tick()
+  const starts = calls.filter(c => c.method === 'turn/start')
+  expect(starts).toHaveLength(2)
+  expect(starts[1].p).toMatchObject({
+    threadId, approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' },
+    input: [{ type: 'text', text: '继续，先核对执行结果' }]
+  })
+  expect(t.prompts).toEqual([])
+  expect(reply).not.toHaveBeenCalled()
+  await expect(resume()).rejects.toThrow('任务已变化')
+  h.close()
+})
+
+it('does not resume completed, disconnected or remotely owned work', async () => {
+  const h = start()
+  const t = h.thread(h.create('/repo', 'switch'))
+  const id = t.id
+  h.box.receive('A', encode(frame(phone, h.box.addr(id), 'input', 'remote')))
+  await tick()
+  expect(h.fullAccessContinuation(t)).toBeUndefined()
+  done(h, id, 'done')
+  await h.input(t, 'local')
+  await tick()
+  await h.fullAccessContinuation(t)!()
+  done(h, id, 'finished before interrupt')
+  await tick()
+  expect(h.data.active[id]).toBeUndefined()
+  await h.handle({ type: 'approvalMode', id, mode: 'ask' })
+  await h.input(t, 'one more')
+  await tick()
+  await h.fullAccessContinuation(t)!()
+  h.disconnect('offline')
+  expect(h.data.queues[id]).toEqual([])
+  expect(calls.filter(c => c.method === 'turn/start')).toHaveLength(3)
+  h.close()
+})

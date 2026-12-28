@@ -9,7 +9,7 @@ export function dismissFullAccess() {
   pending?.()
 }
 
-export async function confirmFullAccess(win: BrowserWindow, name: string): Promise<boolean> {
+export async function confirmFullAccess(win: BrowserWindow, name: string, offerResume: boolean) {
   if (pending || win.isDestroyed()) return false
   const view = new WebContentsView({
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false }
@@ -53,6 +53,13 @@ export async function confirmFullAccess(win: BrowserWindow, name: string): Promi
       }
       get('cancel').onclick=()=>resolve(false)
       get('allow').onclick=e=>{if(e.isTrusted) resolve(true)}
+      // Only a trusted click inside this host dialog can request a stop.
+      if (${offerResume}) {
+        get('allowLabel').textContent='下轮生效'
+        get('resumeHint').hidden=false
+        get('resume').hidden=false
+        get('resume').onclick=e=>{if(e.isTrusted) resolve('resume')}
+      }
       dialog.oncancel=()=>resolve(false)
       dialog.onclick=e=>{
         const r=dialog.getBoundingClientRect()
@@ -64,7 +71,9 @@ export async function confirmFullAccess(win: BrowserWindow, name: string): Promi
   }
   try {
     const result = await Promise.race([cancelled, decide()])
-    return result === true && !win.isDestroyed() && !page.isDestroyed()
+    if (win.isDestroyed() || page.isDestroyed()) return false
+    if (offerResume && result === 'resume') return 'resume' as const
+    return result === true
   } catch {
     return false
   } finally {

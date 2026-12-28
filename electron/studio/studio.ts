@@ -83,6 +83,33 @@ export class Studio {
   // never from a workspace, incoming message or model argument.
   readonly approvals = new Map<string, ApprovalMode>()
   private live = new WeakMap<Job, LiveSettings>()
+  // Never persist a request to continue. Losing the connection or restarting
+  // Studio must not replay an interrupted task.
+  private continueAfterStop = new WeakSet<Job>()
+  fullAccessContinuation(t: Thread) {
+    const job = this.data.active[t.id]
+    const s = this.server
+    const turnId = job?.turn
+    // Remote requests, schedules and goals have their own completion
+    // owners. Never replace those jobs with a synthetic local request.
+    const available = () => !this.closed && this.server === s && this.data.active[t.id] === job &&
+      !this.continueAfterStop.has(job) && !this.data.queues[t.id].length &&
+      !job.origin && !job.scheduleId && t.goal?.status !== 'active' && this.live.get(job)?.mode !== 'full'
+    if (!s || !turnId || !available()) return
+    return async () => {
+      if (!available()) throw Error('当前任务已变化，请重新选择权限')
+      // Only the host dialog can invoke this closure, bound to one turn.
+      await this.handle({ type: 'approvalMode', id: t.id, mode: 'full' })
+      if (!available()) return
+      this.continueAfterStop.add(job)
+      try {
+        await s.call('turn/interrupt', { threadId: t.threadId, turnId })
+      } catch (error) {
+        this.continueAfterStop.delete(job)
+        throw error
+      }
+    }
+  }
   modelChange(id: string) {
     return this.live.get(this.data.active[id])?.change
   }
@@ -677,6 +704,13 @@ export class Studio {
         status !== 'completed',
         (job.commentarySeq ?? 0) + 1
       )
+    if (this.continueAfterStop.delete(job) && status === 'interrupted' && this.server && !this.closed &&
+        this.approvals.get(t.id) === 'full' && !this.data.queues[t.id].length && t.goal?.status !== 'active') {
+      // Only the matching native terminal event permits one follow-up.
+      // Keep the thread without resending its original input or commands.
+      this.enqueue(t, { id: randomUUID(), text: '继续，先核对执行结果' })
+      return
+    }
     this.persist()
     void this.pump(t)
   }
@@ -743,6 +777,7 @@ export class Studio {
       case 'stop': {
         const job = this.data.active[t.id]
         if (!this.server || !job?.turn) throw Error('当前没有可中断的任务')
+        this.continueAfterStop.delete(job)
         await this.server.call('turn/interrupt', { threadId: t.threadId, turnId: job.turn })
         break
       }

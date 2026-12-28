@@ -1,4 +1,4 @@
-/* The sidebar remains fixed while each session owns its own scroll area. */
+/* The sidebar and each session have independent scroll areas. */
 * {
   box-sizing: border-box;
 }
@@ -262,11 +262,30 @@ svg {
 }
 
 aside {
-  width: 265px;
+  position: relative;
+  flex: none;
   background: #f5f6f9;
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
+}
+/* A wider hit target straddles the existing one-pixel divider. Keep it
+   out of Electron's window drag regions, including below the last project. */
+.sidebar-resize {
+  position: absolute;
+  inset: 0 -5px 0 auto;
+  width: 10px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+.sidebar-resize:is(:hover, :active, :focus-visible)::after {
+  content: '';
+  position: absolute;
+  inset: 0 4px;
+  background: var(--blue);
 }
 header,
 .brand {
@@ -717,9 +736,6 @@ dialog textarea {
   }
   .board {
     padding: 16px;
-  }
-  aside {
-    width: 237px;
   }
   .brand {
     padding-right: 7px;

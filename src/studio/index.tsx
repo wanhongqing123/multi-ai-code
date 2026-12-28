@@ -37,6 +37,7 @@ import './studio.css'
 import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { Voice } from './Voice'
+import { Sidebar } from './Sidebar'
 import { ComposerResize } from './ComposerResize'
 import { Attachments, Sources, transferred } from './Attachments'
 import { studioMediaLimit } from '../../electron/remote-im/attachment'
@@ -583,7 +584,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   return (
     <>
       {left && (
-        <aside>
+        <Sidebar hasRail={!!t && right}>
           <div className="brand">
             MaiStudio
             <button
@@ -689,7 +690,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             </Popup>
             <WeeklyUsage weekly={s.weekly} run={run} />
           </div>
-        </aside>
+        </Sidebar>
       )}
       <main>
         <header>

@@ -356,6 +356,37 @@ const test = async () => {
     await page.waitForFunction(() => document.querySelector('footer textarea').offsetHeight === 49)
     console.log('Composer drag, bottom anchor, draft, reload, keyboard and reset passed')
   }
+  // Start in the lower part of the divider next to the macOS drag
+  // region. The chosen width must survive both a remount and a reload.
+  {
+    const side = page.locator('aside')
+    const edge = page.getByRole('separator', { name: '侧栏宽度' })
+    const bounds = await side.boundingBox()
+    const x = bounds.x + bounds.width - 1
+    const y = bounds.y + bounds.height * 0.65
+    const width = expected =>
+      page.waitForFunction(value => document.querySelector('aside')?.offsetWidth === value, expected)
+    const draft = page.locator('footer textarea')
+    await draft.fill('侧栏测试草稿')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 100, y, { steps: 10 })
+    await page.mouse.up()
+    await width(bounds.width + 100)
+    assert.equal(await draft.inputValue(), '侧栏测试草稿')
+    await draft.fill('')
+    await page.getByTitle('收起侧栏').click()
+    await page.getByTitle('展开侧栏').click()
+    await width(bounds.width + 100)
+    await page.reload()
+    await width(bounds.width + 100)
+    await page.locator('.projects .session').filter({ hasText: '消息队列修复' }).first().click()
+    await edge.press('ArrowLeft')
+    await width(bounds.width + 84)
+    await edge.dblclick()
+    await width(bounds.width)
+    console.log('Sidebar drag, draft, collapse, reload, keyboard and reset passed')
+  }
   // Even with no peers the picker stays in the composer, without a modal.
   const mention = page.getByTitle('联系其他会话')
   await mention.click()

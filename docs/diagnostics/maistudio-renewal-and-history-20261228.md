@@ -23,3 +23,9 @@ app.asar SHA256 为 1c4d382049659bbfd4711f273cd6a1a1527e9de1e442e14e5989e6891519
 桌面脚本通过权限恢复、侧栏拖动、输入框、任务与消息回归。Mac Swift 与 Electron 联调通过登录、消息、附件、并行安装、退出与重登、桌面历史读取。
 
 15:37 在 Mac 以新进程启动本地服务，保留签名实包交给服务的历史读取结果，仅追加测试预期字段作为夹具。MaiChat 客户端提交 3dedf2ab9。STUDIO_PUBLIC_PAGE 指向 mac-public-page.json，Swift test-studio-inbox.sh 及 Qt 6.12.0 arm64 main_window_layout_test studioPublicHistory（3/3）分别核对同样四段正文。Swift 验证重读与账号隔离，Qt 验证同一工作站的历史选择。未操作生产服务、用户账号或真实手机。坚持只在 Mac 本机进行修复后验收。
+
+## MaiChat 补充验收（Mac 本地）
+
+核对 MaiChat main 的三个后续提交和本地测试报告。9ce16dcad 禁止通过桌面公开历史轮次查询工具详情，并增加独立账号登录测试。账号与会话回归 147/147 通过。
+8afb43e90 的 testStudioPublicRepliesAndRevoke 在 iOS 26.5 的 iPhone 16 Pro 模拟器通过。进入好友中的工作站，读取公开回复并重启，先取消撤销再确认退出，随后核对登录列表中该授权已撤销。
+a32d23802 补齐 Android 历史和撤销入口，Mac 上 Gradle 测试 31/31 通过，覆盖实包返回的历史页和 Robolectric 离线界面。未使用手机真机，未部署或替换现装。

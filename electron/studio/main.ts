@@ -187,6 +187,7 @@ function startIm(active: Studio) {
   if (!channel || imStarted) return
   imStarted = true
   const transport = channel.subscribe({
+    readCommand: target => studio === active ? active.readCommand(target) : undefined,
     profile(value) {
       if (studio !== active) return
       ownerProfile = value

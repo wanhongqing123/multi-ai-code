@@ -22,6 +22,7 @@ export interface WorkstationIdentity {
 }
 
 export interface WorkstationEvents {
+  readCommand?(target: import('./commandDetails').CommandTarget): import('./commandDetails').CommandDetail | undefined
   online(ready: boolean): void
   expired(): void
   roster(peers: Record<string, string>, grants?: Record<string, string>): void

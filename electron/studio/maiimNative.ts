@@ -1,5 +1,6 @@
 // Only the main process loads the in-tree Node-API bridge. SDK handles never
 // cross IPC. The platform retains the grant token and all attachment bytes.
+import type { WorkstationEvents } from './workstation'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import type { MaiGrant } from './auth'
@@ -38,7 +39,8 @@ export function openMaiIM(
   device: string,
   im: MaiGrant,
   request: Request,
-  expire: () => void
+  expire: () => void,
+  readCommand?: WorkstationEvents['readCommand']
 ) {
   const sdk = binding()
   const url = new URL(origin)
@@ -60,6 +62,20 @@ export function openMaiIM(
     if (!reply.ok) throw Error('MaiIM 操作失败')
     return reply
   }
+  // Detail requests ride the existing poll. They are never passed to
+  // mailbox dispatch, and their response cannot start a model turn.
+  async function answer(query: Json) {
+    if (!readCommand || !im.grant_id || query.grant !== im.grant_id || query.device !== device ||
+        typeof query.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(query.requestId) ||
+        ![query.session, query.turn, query.item].every(x => typeof x === 'string' && x.length <= 96)) return
+    const value = readCommand({ device, grant: im.grant_id, session: query.session, turn: query.turn, item: query.item })
+    await request(origin + '/v1/auth/studio/maiim/detail-reply', {
+      method: 'POST', credentials: 'omit', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + im.token },
+      body: JSON.stringify({ requestId: query.requestId, detail: value ?? null }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(6000)])
+    })
+  }
   async function run(op: Json, bytes?: Buffer) {
     let step = call(op)
     let received: Buffer | undefined
@@ -75,11 +91,16 @@ export function openMaiIM(
             credentials: 'omit',
             redirect: 'error',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + im.token },
-            body: JSON.stringify(body ?? {}),
+            body: JSON.stringify(path === 'poll' && readCommand ? { ...body, detail_version: 1 } : body ?? {}),
             signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
           })
           status = res.status
           if (res.ok) response = await res.json()
+          if (path === 'poll' && response?.detail_request && !signal.aborted) {
+            const query = response.detail_request
+            delete response.detail_request
+            void answer(query).catch(() => {}) // a detail timeout cannot delay normal ACKs
+          }
         } else if (method === 'PUT' && bytes) {
           await media.put({ upload_url: url, upload_headers: headers }, bytes)
           size = bytes.length

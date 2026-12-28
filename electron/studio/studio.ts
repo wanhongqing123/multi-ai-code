@@ -1,3 +1,4 @@
+import { CommandDetails, type CommandTarget } from './commandDetails'
 import { randomUUID } from 'node:crypto'
 import { snapshot, textPart, toolPart } from '../conversation/steps'
 import { publicItemId } from './commentary'
@@ -72,6 +73,12 @@ export class Studio {
   // Transient network state belongs to this connection, never SQLite or IM.
   readonly retrying = new Set<string>()
   readonly box: Mailbox
+  private readonly commandDetails = new CommandDetails()
+  readCommand(target: CommandTarget) {
+    if (this.closed || !this.self.im || this.self.im.transport !== 'maiim' ||
+        this.self.im.grant_id !== target.grant || this.self.im.expires <= Date.now()) return
+    return this.commandDetails.read(target)
+  }
   private catalogs = new Map<string, Map<string, NativeEntry>>()
   // One pending or completed initialization per session and connection.
   // A send can arrive while the renderer is still opening the history.
@@ -139,6 +146,7 @@ export class Studio {
     this.closed = true
     clearInterval(this.alarm)
     clearTimeout(this.scheduled)
+    this.commandDetails.clear()
     this.box.close()
     this.server?.close()
     this.callbacks.clear()
@@ -960,6 +968,14 @@ export class Studio {
           item.status === 'inProgress')
         if (!another && !completed && !prior) this.box.progress(origin, { state: 'item', kind: 'tool' })
         if (!another && completed && prior) this.box.progress(origin, { state: 'running' })
+      }
+      // No pre-upgrade lookup or native ID lookup. Keep the private text
+      // on this host until the owner actually expands the published card.
+      const grant = this.self.im?.grant_id
+      if (origin && seq && part?.kind === 'tool' && next.kind === 'command' &&
+          completed && grant && this.self.im?.transport === 'maiim') {
+        this.commandDetails.remember({ device: this.self.device, grant, session: t.id,
+          turn: origin.id, item: part.id }, next.title ?? '', raw.aggregatedOutput ?? next.text)
       }
       // Publish one immutable step per completed native item, never a delta.
       if (origin && seq && part) this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))

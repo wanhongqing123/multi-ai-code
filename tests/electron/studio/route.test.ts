@@ -847,3 +847,45 @@ it('reports phone tool activity until the last concurrent tool finishes without 
   expect(activity().at(-1)).toEqual({ state: 'running' })
   h.close()
 })
+
+it('reads a new phone command only by its original public identity, never by re-executing', async () => {
+  const h = start()
+  h.self.im!.grant_id = 'grant'
+  observe(h)
+  const room = h.create('/repo', 'read-only')
+  const input = frame(phone, h.box.addr(room), 'input', 'inspect')
+  h.box.receive('A', encode(input))
+  await tick()
+  const ids = { threadId: h.thread(room).threadId, turnId: h.data.active[room].turn }
+  const item = { type: 'commandExecution', id: 'native', command: 'echo hello', status: 'completed',
+    aggregatedOutput: 'hello', exitCode: 0, durationMs: 53 }
+  h.receive('item/completed', { ...ids, item })
+  await tick()
+  const step = messages.filter(m => m.replyTo === input.id && m.kind === 'progress')
+    .map(m => JSON.parse(m.text)).find(m => m.parts?.[0]?.kind === 'tool')
+  expect(JSON.stringify(step)).not.toContain('echo hello')
+  const target = { device: 'B', grant: 'grant', session: room, turn: input.id, item: step.id }
+  const before = calls.length
+  expect(h.readCommand(target)).toEqual({ command: 'echo hello', output: 'hello', truncated: false })
+  for (const key of Object.keys(target)) expect(h.readCommand({ ...target, [key]: 'wrong' })).toBeUndefined()
+  expect(calls.length).toBe(before)
+  h.close()
+  expect(h.readCommand(target)).toBeUndefined()
+})
+
+it('bounds escaped command details and evicts old items without splitting a Unicode character', async () => {
+  const { CommandDetails } = await import('../../../electron/studio/commandDetails')
+  const store = new CommandDetails()
+  const key = { device: 'B', grant: 'g', session: 'room', turn: 't', item: 'step' }
+  const text = '汉🎯\n\t"'.repeat(8000)
+  store.remember(key, text, text)
+  const value = store.read(key)!
+  expect(value.truncated).toBe(true)
+  expect(Buffer.byteLength(JSON.stringify({ ...key, ...value }))).toBeLessThan(32768)
+  expect(value.command).not.toMatch(/[\uD800-\uDBFF]$/)
+  expect(value.output).not.toMatch(/[\uD800-\uDBFF]$/)
+  for (let i = 0; i < 128; ++i) store.remember({ ...key, item: String(i) }, 'sample', '')
+  expect(store.read(key)).toBeUndefined()
+  store.clear()
+  expect(store.read({ ...key, item: '127' })).toBeUndefined()
+})

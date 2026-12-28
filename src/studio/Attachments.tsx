@@ -107,8 +107,8 @@ function Photo({
   )
 }
 
-// Only load audio on demand. A long history never pushes recording bytes
-// through every workspace update.
+// Render native controls immediately. History bytes stay in SQLite until
+// the clip approaches the viewport, and drafts use their existing URL.
 function Clip({
   file,
   thread,
@@ -120,32 +120,50 @@ function Clip({
   message?: string
   index: number
 }) {
-  const [src, set] = useState(file.url)
-  const [failed, fail] = useState(false)
-  return (message ? src : file.url) ? (
+  const player = useRef<HTMLAudioElement>(null)
+  // An empty URL records a failed read or decode. Retrying remounts the
+  // player and observer, while switching messages cancels late results.
+  const [src, setSrc] = useState<string>()
+  useEffect(() => {
+    if (!message || src !== undefined || !player.current) return
+    let stale = false
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting || stale) return
+        observer.disconnect()
+        void window.studio
+          .invoke({ type: 'audio', id: thread, message, index })
+          .then((url) => {
+            if (!stale) setSrc(url || '')
+          })
+          .catch(() => {
+            if (!stale) setSrc('')
+          })
+      },
+      { rootMargin: '300px' }
+    )
+    observer.observe(player.current)
+    return () => {
+      stale = true
+      observer.disconnect()
+    }
+  }, [thread, message, index, src])
+  if (message && src === '')
+    return (
+      <button className="media-file" onClick={() => setSrc(undefined)}>
+        语音不可用，点击重试
+      </button>
+    )
+  return (
     <audio
+      ref={player}
       className="voice-clip"
       controls
       preload="metadata"
       aria-label={file.name}
       src={message ? src : file.url}
+      onError={message && src ? () => setSrc('') : undefined}
     />
-  ) : (
-    <button
-      className="media-file"
-      onClick={async () => {
-        if (!message) return
-        try {
-          const url = await window.studio.invoke({ type: 'audio', id: thread, message, index })
-          if (!url) throw Error()
-          set(url)
-        } catch {
-          fail(true)
-        }
-      }}
-    >
-      {failed ? '加载失败，点击重试' : '加载语音 · ' + file.name}
-    </button>
   )
 }
 

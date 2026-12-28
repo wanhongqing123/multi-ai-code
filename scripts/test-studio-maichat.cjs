@@ -372,9 +372,12 @@ async function test() {
   assert.equal(calls, voice ? 4 : 3)
   if (voice) {
     assert(heard.length === 1 && heard[0] === clips[0], 'phone audio did not reach Responses intact')
-    await page.getByText('加载语音', { exact: false }).first().click()
+    // History exposes the player without an extra click, including after
+    // the user scrolls back to a recording outside the initial viewport.
+    assert.equal(await page.getByText('加载语音', { exact: false }).count(), 0)
     const history = page.locator('article audio').first()
     await history.waitFor()
+    await history.scrollIntoViewIfNeeded()
     await page.waitForFunction(() => document.querySelector('article audio')?.readyState >= 1, null, {
       timeout: 5000
     })
@@ -409,6 +412,20 @@ async function test() {
     })
     assert(heard.length === 2 && heard[1] === clips[1], 'desktop recording did not reach Responses intact')
     assert.equal(calls, 5)
+    const recorded = page.locator('article audio').nth(1)
+    await recorded.scrollIntoViewIfNeeded()
+    await page.waitForFunction(() => document.querySelectorAll('article audio')[1]?.readyState >= 1)
+    assert.equal(await recorded.getAttribute('src'), clips[1])
+    for (const player of [history, recorded]) {
+      assert(await player.evaluate(async audio => {
+        if (!audio.controls || !audio.paused) return false
+        audio.muted = true
+        await audio.play()
+        await new Promise(resolve => setTimeout(resolve, 250))
+        audio.pause()
+        return audio.currentTime > 0
+      }))
+    }
     await page.screenshot({ path: join(process.cwd(), '.cache/voice', legacy ? 'tencent.png' : 'maiim.png') })
     console.log('AAC and desktop WebM original bytes verified at Responses')
   }

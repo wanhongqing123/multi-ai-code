@@ -390,3 +390,42 @@ it('repairs historical pending tools even after the active job has been removed'
   expect(restored.thread(id).items.find(i => i.id === tool.id)?.status).toBe('interrupted')
   expect(restored.thread(id).items.filter(i => i.kind === 'error')).toHaveLength(1)
 })
+
+// The task clock follows the active job, not the last bubble or a sum
+// of possibly overlapping command durations.
+it('keeps a single task clock through tool replay, steering, completion and restart', async () => {
+  const path = folder()
+  const { h } = start(path)
+  const id = h.create('/repo', 'job')
+  const t = h.thread(id)
+  expect(t.run).toBeUndefined()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  await h.input(t, 'inspect')
+  await flush()
+  const job = h.data.active[id]
+  const ids = { threadId: t.threadId, turnId: job.turn }
+  expect(t.run).toEqual({ jobId: job.id, startedAt: 10000 })
+  clock.mockReturnValue(11000)
+  const item = { id: 'one', type: 'commandExecution', command: 'ls' }
+  h.receive('item/started', { ...ids, item })
+  h.receive('item/started', { ...ids, item })
+  clock.mockReturnValue(12000)
+  h.receive('item/commandExecution/outputDelta', { ...ids, itemId: 'one', delta: 'a' })
+  await h.input(t, 'more')
+  expect(t.run?.jobId).toBe(job.id)
+  const completed = { ...item, status: 'completed', durationMs: 3000 }
+  h.receive('item/completed', { ...ids, item: completed })
+  h.receive('item/completed', { ...ids, item: completed })
+  expect(t.items.filter(i => i.kind === 'command')).toHaveLength(1)
+  clock.mockReturnValue(15000)
+  finish(h, id, 'ok')
+  expect(t.run).toEqual({ jobId: job.id, startedAt: 10000, durationMs: 5000 })
+  dbs.pop()!.close()
+  clock.mockReturnValue(30000)
+  const { h: restored } = start(path)
+  expect(restored.thread(id).run).toEqual(t.run)
+  await restored.input(restored.thread(id), 'next')
+  await flush()
+  expect(restored.thread(id).run?.jobId).not.toBe(job.id)
+  expect(restored.thread(id).run?.durationMs).toBeUndefined()
+})

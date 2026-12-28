@@ -107,6 +107,9 @@ export type Thread = {
   resetPlan?: boolean
   goal?: { objective: string; status: string }
   task: string
+  // Local lifecycle boundaries for the latest running or finished job.
+  // Tool rows remain the sole source of counts. Older sessions lack this field.
+  run?: { jobId: string; startedAt: number; durationMs?: number }
   updated: number
   status: Status
   items: Item[]

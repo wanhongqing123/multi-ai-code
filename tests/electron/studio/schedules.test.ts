@@ -84,7 +84,7 @@ it('shares validation, scopes tasks to a session and never enables an edited pau
   h.close()
 })
 
-it('coalesces missed occurrences, queues behind interactive work and does not inherit full access', async () => {
+it('coalesces missed occurrences and uses the session mode when the queued schedule runs', async () => {
   const { h, t, calls, done, tool } = setup()
   const task = h.schedule(t, { operation: 'create', ...spec })
   const now = task.nextRun! + 3 * 86400000
@@ -99,12 +99,12 @@ it('coalesces missed occurrences, queues behind interactive work and does not in
   expect(h.approvalFor(t.id)).toEqual({ mode: 'full' })
   done()
   await flush()
-  expect(h.approvalFor(t.id)).toEqual({ mode: 'ask', source: 'schedule' })
+  expect(h.approvalFor(t.id)).toEqual({ mode: 'full', source: 'schedule' })
   expect(calls.at(-1)).toMatchObject({
     method: 'turn/start',
     params: {
-      sandboxPolicy: { type: 'workspaceWrite' },
-      approvalPolicy: 'on-request',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+      approvalPolicy: 'never',
       input: [{ type: 'text', text: spec.prompt }]
     }
   })

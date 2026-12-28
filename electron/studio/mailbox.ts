@@ -1,6 +1,6 @@
 import type { WorkstationSubscription } from './workstation'
 import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
-import { commentaryFrames, publicItemId } from './commentary'
+import { commentaryFrames, longAnswerFrames, publicItemId } from './commentary'
 import { InvalidAudio } from './audio'
 import { outgoingFile, type IncomingFile } from './phoneFiles'
 import type { Picked } from './types'
@@ -32,6 +32,10 @@ export function mail(): Mail {
 export function key(p: Packet) {
   return JSON.stringify([p.from.device, p.from.session, p.id])
 }
+
+// The host generates job IDs with randomUUID. Only mark owner-bound copies,
+// never route a device's chosen reply ID as a desktop input.
+const desktopId = /^desktop-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 export class Mailbox {
   private remote = new Map<string, Map<string, Contact>>()
@@ -138,6 +142,28 @@ export class Mailbox {
     if (packets.length) return this.enqueueRemote(packets)
     this.commentaryFailed(input.to.session, '中间回复过长，未发送到手机')
     this.persist()
+  }
+  // Owner-only copies use the same durable outbox as phone replies. They
+  // have no inbound request, receipt or replay entry in the input ledger.
+  desktopText(session: string, job: string, seq: number, text: string, intermediateId?: string) {
+    const im = this.self.im
+    if (this.closed || !im || im.expires <= Date.now()) return
+    const context = { to: this.addr(session), id: 'desktop-' + job }
+    if (!desktopId.test(context.id)) return
+    let packets: Packet[]
+    if (intermediateId) {
+      packets = commentaryFrames(context, publicItemId(context, intermediateId), seq, text)
+    } else {
+      const result = frame(context.to, phone, 'result', text, context.id)
+      try {
+        encode(result)
+        packets = [result]
+      } catch {
+        packets = longAnswerFrames(context, seq, text)
+      }
+    }
+    if (packets.length) this.enqueueRemote(packets)
+    else this.commentaryFailed(session, '回复过长，未能同步至 MaiChat')
   }
   private commentaryFailed(session: string, text: string) {
     const thread = this.threads.find((t) => t.id === session)
@@ -331,13 +357,10 @@ export class Mailbox {
       // Only the phone understands multipart text. Persist the parts and
       // terminal marker atomically. Replayed inputs get only the marker.
       if (!error && p.kind === 'input' && same(p.from, phone)) {
-        const itemId = publicItemId(p)
-        const parts = commentaryFrames(p, itemId, seq, text)
+        const parts = longAnswerFrames(p, seq, text)
         if (parts.length) {
-          reply = frame(p.to, phone, 'result', '已完成（长答复见分段消息）', p.id)
-          reply.id = 'end-' + itemId
-          this.state.seen[key(p)] = reply
-          this.enqueueRemote([...parts, reply])
+          this.state.seen[key(p)] = parts[parts.length - 1]
+          this.enqueueRemote(parts)
           return
         }
       }
@@ -380,12 +403,18 @@ export class Mailbox {
       !same(entry.from, p.from) || JSON.parse(entry.text).id !== itemId
     )
     if (itemId?.startsWith('final-')) {
-      const failure = frame(p.from, phone, 'error', '长答复未完整送达，请在原会话查看', p.replyTo)
-      const k = JSON.stringify([phone.device, phone.session, p.replyTo])
-      this.state.seen[k] = failure
-      this.state.pending = this.state.pending.map(entry =>
-        entry.id === 'end-' + itemId ? { ...entry, ...failure } : entry
-      )
+      if (desktopId.test(p.replyTo ?? '')) {
+        // No owner input exists to replay. Drop the now impossible completion
+        // without fabricating an error response or modifying the inbox ledger.
+        this.state.pending = this.state.pending.filter(entry => entry.id !== 'end-' + itemId)
+      } else {
+        const failure = frame(p.from, phone, 'error', '长答复未完整送达，请在原会话查看', p.replyTo)
+        const k = JSON.stringify([phone.device, phone.session, p.replyTo])
+        this.state.seen[k] = failure
+        this.state.pending = this.state.pending.map(entry =>
+          entry.id === 'end-' + itemId ? { ...entry, ...failure } : entry
+        )
+      }
     }
     this.commentaryFailed(p.from.session, '回复未能完整送达手机，请在本机查看')
   }
@@ -413,6 +442,8 @@ export class Mailbox {
         } catch (error) {
           if (this.closed || !(error instanceof DeliveryRejected)) throw error
           if (p.kind === 'progress') this.rejectCommentary(p)
+          if (p.kind === 'result' && same(p.to, phone) && desktopId.test(p.replyTo ?? ''))
+            this.commentaryFailed(p.from.session, '回复未能同步至 MaiChat，请在本机查看')
           if (p.kind === 'input' && Object.hasOwn(this.state.outgoing, p.id)) {
             const source = this.threads.find((t) => t.id === p.from.session)
             const item = source?.items.find((i) => i.id === p.id)

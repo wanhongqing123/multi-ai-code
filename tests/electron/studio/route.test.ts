@@ -383,7 +383,7 @@ it('sends completed commentary separately and leaves only the final answer in th
   h.close()
 })
 
-it('applies reviewer and sandbox per local turn, isolating IM and other sessions', async () => {
+it('uses each receiving session’s own mode for local and phone turns', async () => {
   const h = start(),
     a = h.create('/project', 'first'),
     b = h.create('/project', 'second')
@@ -414,16 +414,16 @@ it('applies reviewer and sandbox per local turn, isolating IM and other sessions
   })
   h.box.receive('A', encode(frame(phone, h.box.addr(a), 'input', 'remote')))
   await tick()
-  expect(h.approvalFor(a)).toEqual({ mode: 'ask', source: 'im' })
+  expect(h.approvalFor(a)).toEqual({ mode: 'full', source: 'im' })
   expect(calls.at(-1)?.p).toMatchObject({
-    approvalPolicy: 'on-request',
+    approvalPolicy: 'never',
     approvalsReviewer: 'user',
-    sandboxPolicy: { type: 'workspaceWrite', networkAccess: false }
+    sandboxPolicy: { type: 'dangerFullAccess' }
   })
   await expect(h.handle({ type: 'approvalMode', id: a, mode: 'full' })).rejects.toThrow()
   // Typing locally while the phone job is running must not relabel the active command.
   await h.input(h.thread(a), 'local follow-up')
-  expect(h.approvalFor(a)).toEqual({ mode: 'ask', source: 'im' })
+  expect(h.approvalFor(a)).toEqual({ mode: 'full', source: 'im' })
   done(h, a, 'ok')
   await tick()
   expect(h.approvalFor(a)).toEqual({ mode: 'full' })
@@ -897,4 +897,54 @@ it('bounds escaped command details and evicts old items without splitting a Unic
   expect(store.read(key)).toBeUndefined()
   store.clear()
   expect(store.read({ ...key, item: '127' })).toBeUndefined()
+})
+
+// A tool argument or sender preference must never override the local
+// grant of the session which actually executes the command.
+it('uses the receiving mode for both hand-off paths, phone relays and paired devices', async () => {
+  const h = start()
+  const a = h.create('/project', 'A')
+  const b = h.create('/project', 'B')
+  const contact = { device: 'B', id: b, name: 'B' }
+  const send = () => h.handle({ type: 'send', id: a, text: 'check', contact })
+  const delegate = async () => {
+    const callback = vi.fn()
+    h.receive('item/tool/call', {
+      threadId: h.thread(a).threadId, turnId: h.data.active[a].turn,
+      tool: 'studio_session_send', arguments: { ...contact, text: 'check', localInitiator: true }
+    }, callback, 42)
+    await tick()
+    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ success: true }))
+  }
+  await h.handle({ type: 'approvalMode', id: b, mode: 'full' })
+  await send()
+  await tick()
+  expect(h.approvalFor(b)).toEqual({ mode: 'full', source: 'peer' })
+  expect(calls.at(-1)?.p).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } })
+  done(h, b, 'manual')
+  await h.input(h.thread(a), 'local')
+  await tick()
+  await delegate()
+  expect(calls.at(-1)?.p.approvalPolicy).toBe('never')
+  done(h, b, 'local delegated')
+  done(h, a, 'ok')
+  h.box.receive('A', encode(frame(phone, h.box.addr(a), 'input', 'phone')))
+  await tick()
+  await delegate()
+  expect(h.approvalFor(b)).toEqual({ mode: 'full', source: 'peer' })
+  expect(calls.at(-1)?.p).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } })
+  done(h, b, 'remote delegated')
+  done(h, a, 'ok')
+  const peer = frame({ device: 'C', session: 'other' }, h.box.addr(b), 'input', 'paired')
+  h.box.receive('im-C', encode(peer))
+  await tick()
+  expect(h.approvalFor(b)).toEqual({ mode: 'full', source: 'peer' })
+  expect(calls.at(-1)?.p.approvalPolicy).toBe('never')
+  done(h, b, 'paired')
+  await h.handle({ type: 'approvalMode', id: b, mode: 'ask' })
+  await h.handle({ type: 'approvalMode', id: a, mode: 'full' })
+  await send()
+  await tick()
+  expect(calls.at(-1)?.p.approvalPolicy).toBe('on-request')
+  h.close()
 })

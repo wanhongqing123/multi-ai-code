@@ -75,9 +75,12 @@ export class Studio {
   // it may already belong to the next queued job.
   approvalFor(id: string): ApprovalSelection {
     const job = this.data.active[id]
-    if (job?.origin) return { mode: 'ask', source: same(job.origin.from, phone) ? 'im' : 'peer' }
-    if (job?.scheduleId) return { mode: 'ask', source: 'schedule' }
-    return { mode: this.approvals.get(id) ?? 'ask' }
+    // Only the receiver's local confirmation grants full access. The
+    // authenticated sender affects attribution, never the policy.
+    const mode = this.approvals.get(id) ?? 'ask'
+    if (job?.origin) return { mode, source: same(job.origin.from, phone) ? 'im' : 'peer' }
+    if (job?.scheduleId) return { mode, source: 'schedule' }
+    return { mode }
   }
   // Transient network state belongs to this connection, never SQLite or IM.
   readonly retrying = new Set<string>()
@@ -502,8 +505,8 @@ export class Studio {
         from && !same(from, phone)
           ? '[协作消息 · ' + from.device + '/' + from.session + ']\n' + job.text
           : job.text
-      // The upstream turn API retains overrides. Explicitly restore all three
-      // settings for IM/collaboration jobs and for a return to the default.
+      // Always override all sticky settings. A local hand-off uses the
+      // recipient's own confirmed mode, never the sender's permissions.
       const { mode } = this.approvalFor(t.id)
       // Explicitly end Plan on the next ordinary request. Otherwise the
       // upstream session would inherit the prior collaboration mode.
@@ -988,6 +991,14 @@ export class Studio {
       }
       // Publish one immutable step per completed native item, never a delta.
       if (origin && seq && part) this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))
+      // Locally generated public text must survive an offline owner. Only
+      // completed assistant items cross this boundary, never input, tool
+      // steps, partial deltas or another workstation's private replies.
+      if ((!job.origin || job.origin.from.device === this.self.device) &&
+          next.kind === 'assistant' && completed && this.self.im &&
+          (publicText || next.phase == null || next.phase === 'final_answer')) {
+        this.box.desktopText(t.id, job.id, reserve(), next.text, publicText ? id : undefined)
+      }
       // A completed message is durable even if the process stops before turn/completed.
       if (method === 'item/completed') this.persist()
       else this.changed()

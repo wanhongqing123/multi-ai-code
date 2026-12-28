@@ -93,7 +93,7 @@ export type Model = {
 }
 export type WeeklyQuota = { remaining: number; resetsAt?: number }
 export type ApprovalMode = 'ask' | 'review' | 'full'
-// UI-only description of the selected local policy or the active job override.
+// UI-only description of the local session policy and active job origin.
 export type ApprovalSelection = { mode: ApprovalMode; source?: 'im' | 'peer' | 'schedule' }
 export type Thread = {
   id: string

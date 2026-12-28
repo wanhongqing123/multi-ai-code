@@ -2,9 +2,13 @@ import { snapshot, textPart } from '../conversation/steps'
 import { createHash } from 'node:crypto'
 import { encode, frame, phone, type Packet } from './protocol'
 
+// A desktop reply only needs an address and a correlation ID. Never create
+// an executable input packet or include the local prompt in a sync record.
+type ReplyContext = Pick<Packet, 'id' | 'to'>
+
 // The phone groups parts by session, input and item. Hash the native ID so
 // opaque or long provider IDs never escape into the v1 address alphabet.
-export function publicItemId(input: Packet, nativeId?: string) {
+export function publicItemId(input: ReplyContext, nativeId?: string) {
   const key = JSON.stringify([input.to.device, input.to.session, input.id, nativeId])
   const hash = createHash('sha256').update(key).digest('hex')
   return nativeId === undefined ? 'final-' + hash : hash
@@ -12,7 +16,7 @@ export function publicItemId(input: Packet, nativeId?: string) {
 
 // Generate a complete batch or nothing. The v1 phone assembler accepts
 // at most 256 parts and treats missing part counters as a single message.
-export function commentaryFrames(input: Packet, itemId: string, seq: number, text: string): Packet[] {
+export function commentaryFrames(input: ReplyContext, itemId: string, seq: number, text: string): Packet[] {
   if (text.includes('\0') || !text.trim()) return []
   const packet = (body: string, index?: number, count?: number) => {
     const step = snapshot(input.to.session, input.id, textPart(itemId, body), seq)
@@ -50,4 +54,15 @@ export function commentaryFrames(input: Packet, itemId: string, seq: number, tex
     chunks.push(text.slice(start))
     return chunks.map((chunk, i) => packet(chunk, i + 1, chunks.length))
   }
+}
+
+// The terminal marker may arrive first. Its ID binds it to exactly one
+// multipart body, including when the owner logs in on another device.
+export function longAnswerFrames(input: ReplyContext, seq: number, text: string) {
+  const itemId = publicItemId(input)
+  const parts = commentaryFrames(input, itemId, seq, text)
+  if (!parts.length) return []
+  const end = frame(input.to, phone, 'result', '已完成（长答复见分段消息）', input.id)
+  end.id = 'end-' + itemId
+  return [...parts, end]
 }

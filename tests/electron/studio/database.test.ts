@@ -429,3 +429,48 @@ it('keeps a single task clock through tool replay, steering, completion and rest
   expect(restored.thread(id).run?.jobId).not.toBe(job.id)
   expect(restored.thread(id).run?.durationMs).toBeUndefined()
 })
+
+// Desktop copies are one-way output, including while the phone and transport
+// are both offline. Reconnecting drains the original packets without a task.
+it('persists only new public desktop answers and replays their IDs after restart', async () => {
+  const path = folder()
+  const { h } = start(path)
+  const id = h.create('/private', 'desktop')
+  await h.input(h.thread(id), 'PRIVATE input')
+  await flush()
+  const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+  const emit = (item: Json) => h.receive('item/completed', { ...ids, item })
+  emit({ type: 'commandExecution', id: 'cmd', command: 'PRIVATE cmd', aggregatedOutput: 'PRIVATE output' })
+  emit({ type: 'reasoning', id: 'reason', text: 'PRIVATE reason' })
+  emit({ type: 'agentMessage', id: 'bad', phase: 'commentary', text: 'PRIVATE failed', status: 'failed' })
+  emit({ type: 'agentMessage', id: 'hidden', text: 'PRIVATE hidden', moderation: { display: { mode: 'hide' } } })
+  h.receive('item/agentMessage/delta', { ...ids, itemId: 'x', delta: 'PRIVATE delta' })
+  for (const phase of ['commentary','partial_answer']) {
+    const item = { type: 'agentMessage', id: phase, phase, text: phase + ' answer' }
+    emit(item)
+    emit(item)
+  }
+  const long = '回答🌳'.repeat(1500)
+  finish(h, id, long)
+  const pending = structuredClone(h.data.mail.pending)
+  expect(pending.at(-1)?.id).toMatch(/^end-final-[a-f0-9]{64}$/)
+  expect(pending[0].replyTo).toMatch(/^desktop-[0-9a-f-]{36}$/)
+  expect(pending.every(p => p.replyTo === pending[0].replyTo && p.from.session === id)).toBe(true)
+  expect(JSON.stringify(pending)).not.toContain('PRIVATE')
+  expect(h.data.mail.seen).toEqual({})
+  const steps = pending.slice(0,-1).map(p => JSON.parse(p.text))
+  expect(steps.slice(0,2).map(s => s.seq)).toEqual([1,2])
+  expect(steps.every(s => s.parts.length === 1 && s.parts[0].kind === 'text')).toBe(true)
+  expect(steps.filter(s => s.seq === 3).map(s => s.parts[0].text).join('')).toEqual(long)
+  dbs.pop()!.close()
+  const { h: restored, calls } = start(path)
+  const sent: Json[] = []
+  restored.box.attach({close() {}, async send(_, wire) { sent.push(JSON.parse(wire)) }})
+  restored.box.onlineChanged(true)
+  await flush()
+  expect(sent.filter(p => p.replyTo).map(p => p.id)).toEqual(pending.map(p => p.id))
+  expect(calls).toHaveLength(0)
+  expect(restored.data.mail.pending).toEqual([])
+  dbs.pop()!.close()
+  expect(start(path).h.data.mail.pending).toEqual([])
+})

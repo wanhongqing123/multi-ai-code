@@ -13,7 +13,7 @@ type Run = (a: Action) => Promise<string | undefined>
 const modes: Record<ApprovalMode, [string, string]> = {
   ask: ['请求批准', '越出工作区或需要联网时询问'],
   review: ['帮我批准', '由 Codex 审核，必要时再询问'],
-  full: ['完全访问权限', '本机任务可访问工作区外的文件和网络。远程消息和定时任务仍需审批']
+  full: ['完全访问权限', '所有来源的任务均可访问工作区外的文件和网络，包括手机、协作和定时任务']
 }
 const effortNames: Record<string, string> = {
   none: '无',
@@ -249,7 +249,7 @@ export function ApprovalPicker({
     >
       {(close) => (
         <>
-          <div className="picker-label">本机会话权限</div>
+          <div className="picker-label">当前会话权限</div>
           {(Object.keys(modes) as ApprovalMode[]).map((key) => (
             <button
               key={key}

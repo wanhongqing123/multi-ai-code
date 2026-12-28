@@ -93,10 +93,13 @@ jobs:
                       for p in folder.rglob('*') if p.is_file()}
           original = files(stage)
           assert original and files(pathlib.Path('.cache/installed')) == original
-          with zipfile.ZipFile(next(root.glob('*-7.0.4-x64.zip')),'a',zipfile.ZIP_DEFLATED) as z:
+          archive = next(root.glob('*-7.0.4-x64.zip'))
+          with zipfile.ZipFile(archive, 'a', zipfile.ZIP_DEFLATED) as z:
               item = 'resources/elevate.exe'
               if item in original and item not in z.namelist():
-                  z.write(stage/item,item)
+                  z.writestr(item, (stage/item).read_bytes())
+          # Reopen to check the final on-disk central directory and local headers.
+          with zipfile.ZipFile(archive) as z:
               assert {p.filename:hashlib.sha256(z.read(p)).digest() for p in z.infolist() if not p.is_dir()} == original
           print('Identical files',len(original))
           '@ | python -

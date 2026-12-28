@@ -29,6 +29,14 @@ const png = execFileSync('qrencode', [
   '8',
   'maistudio-test://local-only/' + randomUUID()
 ]).toString('base64')
+// Exercise the same Markdown as a delivered peer result and a restored
+// history item. A long checksum should wrap even inside the side panel.
+const peerReply = [
+  '**构建完成**',
+  '| 产物 | 字节 | SHA-256 |\n|---|---:|---|\n| EXE | 123 | `' + 'a'.repeat(64) + '` |',
+  '- 验收通过\n- 保留原件',
+  '[本地](file:///tmp/untrusted) ![外图](https://example.invalid/photo)'
+].join('\n\n')
 let toolReceived = false,
   scanned = false,
   app,
@@ -111,7 +119,7 @@ const server = createServer(async (req, res) => {
       res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...payload }) + '\n\n')
     const id = 'resp_' + label,
       item = { id: 'msg_' + label, role: 'assistant', type: 'message', content: [] },
-      text = 'OK_' + label + (label === 'D' ? '\n\n' + replyLinks : '')
+      text = 'OK_' + label + (label === 'D' ? '\n\n' + replyLinks : label === 'C' ? '\n\n' + peerReply : '')
     emit('response.created', { response: { id } })
     if (
       label === 'Z' &&
@@ -279,7 +287,8 @@ const checkTextAlignment = async () => {
     stream.style.scrollbarGutter = 'stable'
     const reserved = range.getBoundingClientRect().left
     stream.style.removeProperty('scrollbar-gutter')
-    const tables = Array.from(document.querySelectorAll('article .prose table'), table => {
+    const reply = document.querySelector('article .prose a').closest('.prose')
+    const tables = Array.from(reply.querySelectorAll('table'), table => {
       const { left, right } = table.getBoundingClientRect()
       const prose = table.closest('.prose').getBoundingClientRect()
       const divider = table.rows[0].cells[1].getBoundingClientRect().left
@@ -605,7 +614,19 @@ const test = async () => {
   await composer.press('Enter')
   await page.locator('.peer-target').waitFor({ state: 'hidden' })
   assert.equal(await composer.inputValue(), '本地草稿')
-  await page.locator('article .peer').filter({ hasText: 'OK_C' }).waitFor()
+  const checkPeer = async () => {
+    for (const selector of ['article .peer', '.collab-summary']) {
+      const card = page.locator(selector).filter({ hasText: 'OK_C' })
+      await card.waitFor()
+      assert.equal((await card.locator('b').innerText()).trim(), '扫码登录')
+      assert.equal(await card.locator('strong').innerText(), '构建完成')
+      assert.equal(await card.locator('td code').innerText(), 'a'.repeat(64))
+      assert.equal(await card.locator('li').count(), 2)
+      assert.equal(await card.locator('a,img').count(), 0)
+      assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    }
+  }
+  await checkPeer()
   await page.getByText('工作台', { exact: true }).first().click()
   assert.equal(await page.locator('header h1').innerText(), '工作台')
   // A populated board needs no duplicate add control. Keyboard creation
@@ -641,6 +662,7 @@ const test = async () => {
   // Restart must restore each choice independently, before the next turn.
   await page.locator('.projects .session').filter({ hasText: '消息队列修复' }).click()
   await page.getByTitle('审批方式').filter({ hasText: '帮我批准' }).waitFor()
+  await checkPeer()
   await page.locator('.session').filter({ hasText: '扫码登录' }).click()
   await page.getByTitle('审批方式').filter({ hasText: '请求批准' }).waitFor()
   await ok('B')

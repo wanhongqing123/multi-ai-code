@@ -208,6 +208,31 @@ const replyComponents = {
   }
 }
 
+// Only incoming collaboration replies are generated Markdown. Outgoing
+// requests and shared file names must keep their literal text and status.
+function isPeerReply(item: Item) {
+  return item.kind === 'peer' && item.link?.direction !== 'out' && item.source !== 'local'
+}
+
+function ReplyMarkdown({ text, run }: { text: string; run: Run }) {
+  // Delegate clicks so links can contain bold text or inline code. Never
+  // navigate the workspace or load remote images while rendering a reply.
+  const open = (event: React.MouseEvent<HTMLDivElement>) => {
+    const link = event.target instanceof Element ? event.target.closest('a') : null
+    if (!link) return
+    event.preventDefault()
+    if (event.isTrusted && (event.button === 0 || event.button === 1))
+      void run({ type: 'openReplyLink', url: link.href })
+  }
+  return (
+    <div className="prose" onClick={open} onAuxClick={open}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={replyComponents}>
+        {text}
+      </ReactMarkdown>
+    </div>
+  )
+}
+
 function Transcript({ item, compact = false, thread, run }: {
   item: Item
   compact?: boolean
@@ -217,24 +242,7 @@ function Transcript({ item, compact = false, thread, run }: {
   // Queue progress belongs to the session header. Preserve failure notices
   // and final peer receipts, including when replaying older saved messages.
   const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
-  if (item.kind === 'assistant') {
-    // Delegate clicks so links can contain bold text or inline code. Never
-    // navigate the workspace or load remote images while rendering a reply.
-    const open = (event: React.MouseEvent<HTMLDivElement>) => {
-      const link = event.target instanceof Element ? event.target.closest('a') : null
-      if (!link) return
-      event.preventDefault()
-      if (event.isTrusted && (event.button === 0 || event.button === 1))
-        void run({ type: 'openReplyLink', url: link.href })
-    }
-    return (
-      <div className="prose" onClick={open} onAuxClick={open}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={replyComponents}>
-          {item.text}
-        </ReactMarkdown>
-      </div>
-    )
-  }
+  if (item.kind === 'assistant') return <ReplyMarkdown text={item.text} run={run} />
   if (item.kind === 'user')
     return (
       <div
@@ -289,7 +297,7 @@ function Transcript({ item, compact = false, thread, run }: {
   return (
     <div className={'note ' + item.kind}>
       {item.title && <b>{item.title}　</b>}
-      {item.text}
+      {isPeerReply(item) ? <ReplyMarkdown text={item.text} run={run} /> : item.text}
       {feedback && <small>{feedback}</small>}
     </div>
   )
@@ -1091,7 +1099,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   {chats.map((m) => (
                     <div key={m.id} className="collab-summary">
                       <b>{m.title}</b>
-                      <p>{m.text}</p>
+                      {isPeerReply(m) ? <ReplyMarkdown text={m.text} run={run} /> : <p>{m.text}</p>}
                     </div>
                   ))}
                 </section>

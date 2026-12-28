@@ -687,6 +687,19 @@ summary::-webkit-details-marker {
 .peer {
   font-size: 13px;
 }
+/* The surrounding note preserves literal line breaks for sent requests.
+   Markdown already separates blocks and code fences preserve their own spacing. */
+.peer .prose {
+  white-space: normal;
+}
+.peer .prose > :first-child,
+.collab-summary .prose > :first-child {
+  margin-top: 5px;
+}
+.peer .prose > :last-child,
+.collab-summary .prose > :last-child {
+  margin-bottom: 0;
+}
 footer {
   /* Keep the toolbar anchored. ComposerResize limits only the editor. */
   flex: none;

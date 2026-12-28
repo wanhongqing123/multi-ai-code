@@ -4,11 +4,11 @@
 
 | 产品 | 当前维护分支 | 开发入口 |
 | --- | --- | --- |
-| Multi-AI Code 2.x | `main` | 该分支的 README 和构建脚本 |
-| MaiStudio | `refactor/3.0` | `src/studio/`、`electron/studio/preload.ts`、`electron/studio/main.ts` |
+| Multi-AI Code | `multiaicode/main` | 该分支的 README 和构建脚本 |
+| MaiStudio | `maistudio/main` | `src/studio/`、`electron/studio/preload.ts`、`electron/studio/main.ts` |
 
 MaiStudio 的 [TypeScript 工作站接口](docs/design/maistudio.md#工作站通道) 默认使用 MaiIM，也支持腾讯 IM。扫码授权由配套的 MaiChat 服务提供。
-以下命令和说明适用于当前分支的 MaiStudio。
+以下命令和说明适用于 MaiStudio。分支同步与发布请参阅[产品主分支与 Codex 版本管理](docs/development/aicli-submodule-branch-policy.md)。
 
 ## 开发启动
 

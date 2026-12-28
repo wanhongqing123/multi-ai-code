@@ -1,7 +1,7 @@
 # multi-ai-code
 
-本仓库暂时共同维护 Multi-AI Code 和 MaiStudio 两个独立产品，后续计划拆分为两个仓库。
-Multi-AI Code 2.x 在 `main` 持续维护，MaiStudio 当前位于 `refactor/3.0`。MaiChat 客户端、
+本仓库共同维护 Multi-AI Code 和 MaiStudio。当前产品主分支为 `maistudio/main`。
+MaiChat 客户端、
 MaiAgent 核心及其服务已迁至 [MaiChat 仓库](https://github.com/wanhongqing123/MaiChat)。
 
 | 目录 | 是什么 | 约定在哪 |
@@ -47,7 +47,11 @@ MaiAgent 核心及其服务已迁至 [MaiChat 仓库](https://github.com/wanhong
   不用逐行复述语法代替解释。注释语言和格式遵守对应子项目规范。
 - 独立功能必须同时提供普通代码调用入口和大模型工具调用入口；两种入口复用同一份
   核心实现。界面、IM、后台任务等非大模型模块不得被迫通过工具协议调用功能。
-- 直接在 `main` 上开发，不要自作主张新建分支。
+- 遵循[产品主分支与 Codex 版本管理](docs/development/aicli-submodule-branch-policy.md)。
+  本地可开临时分支。Multi-AI Code 只更新远端 `multiaicode/main`，MaiStudio 只更新远端
+  `maistudio/main`。先推送产品主分支，再推送版本标签，发布前确认远端主分支包含构建提交。
+- 两个产品独立锁定 Codex。同步时核对父仓记录、子模块实际提交和构建清单。
+  MaiStudio 另核对 `scripts/build-studio-codex.mjs` 的上游版本。禁止顺带升级或回退另一产品的内核。
 - 提交和 PR 说明保留实际贡献者署名，不追加编码工具的共同作者、生成署名或会话链接。
 - 子模块 `third_party/aicli/codex/` 有自己的提交历史，改动要在子模块里单独提交并推送。
 

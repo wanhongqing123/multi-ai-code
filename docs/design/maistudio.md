@@ -1,6 +1,6 @@
 # MaiStudio 3.0 · 复现与验收
 
-MaiStudio 与 Multi-AI Code 是独立维护的桌面产品，暂时共用本仓库，后续计划拆分。当前分别在 `refactor/3.0` 和 `main` 分支维护。配套登录服务和 iPhone 客户端位于 MaiChat 仓库。
+MaiStudio 与 Multi-AI Code 是独立维护的桌面产品，暂时共用本仓库，后续计划拆分。当前分别在 `maistudio/main` 和 `multiaicode/main` 分支维护。配套登录服务和 iPhone 客户端位于 MaiChat 仓库。
 
 1. 首次启动，显示本机名称和 MaiChat 登录入口。模拟扫码、拒绝、超时、重新申请和确认。相同主账号下的两台 Mac 必须有不同的安装身份。不得占用 MaiChat 的 mac 登录槽。
 2. 在同一个项目创建两个有独立名称的会话，分别输入任务，切换会话，让后发的先完成。输出、审批、提问和文件变更各归原会话。重启仍能找到各自的历史。

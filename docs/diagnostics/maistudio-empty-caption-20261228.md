@@ -44,3 +44,24 @@
 `npm test -- tests/electron/studio/maiim.test.ts -t captionless`，应见一次收件回调，且帧中的 text 仍为空字符串。
 本地临时库只用于验证接收端。旧 SDK 上新增的原生轮询用例仍会失败，需用协作方的实际修订重跑。
 未部署、未发布、未操作生产账号或真实手机。
+
+## 21:23 使用协作方修订复验
+
+2026-12-28，上海时间。此前临时库的限制由本节更新。中间版本 aaf01130d 给 poll 增加了能力字段，
+分页请求体回归出现一处差异。MaiChat 随后在 68aea7390 撤下协商及旧客户端占位文字。
+本轮按该提交直接构建 SDK、Swift 编解码和本地服务，未修改协作方源码。SDK 的版本号仍为 7.1.18，
+须核对提交和静态库 SHA-256 `9abb7beecdb7908b182d2932c10dd2e97ab3e75552f314d82415abd87d079bbd`。
+
+- MaiStudio bbfe247a9，Mac arm64 本地签名测试包
+  `release/local/MaiStudio-7.0.8-bbfe247a9/MaiStudio-7.0.8-arm64-local-bbfe247a9.dmg`，
+  245384590 字节，SHA-256 `73bc2be0cd8e00024789c0bfaa743a4591356268cd21aff055caf60afbfb8972`。
+  与早先公证的 7.0.8 DMG 分开存放。签名及镜像校验通过，挂载、复制和构建目录内的 app.asar
+  和 maiim.node 摘要分别一致。未公证或发布这个新包。
+- `python3 MaiChat/MaiIM/build-sdk.py --target darwin-arm64` 的 CTest 4/4 通过。
+  services/auth 下 `node --test studio.test.js` 31/31 通过。MaiStudio 隔离目录内
+  `node scripts/test-studio-suite.cjs` 145 个文件通过，1331 项通过，4 项跳过。
+  另用实际 SDK 和模拟轮询页把 11 秒空配文语音与下一条文字放在同页，原空串和后续文字均到达，
+  两个投递 ID 分别只确认一次。
+- 使用测试账号和回环模型，挂载和复制的应用完成 MaiIM 与腾讯模拟通道的空配文图片、文档、
+  原始语音及桌面录音测试。MaiIM 首次下载失败重投只执行一次，同账号双实例互发和结果回传通过。
+  未连接真实手机，未在 Windows 复测，未替换用户现装。

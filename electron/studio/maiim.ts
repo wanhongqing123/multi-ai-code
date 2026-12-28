@@ -4,6 +4,7 @@ import { validMedia } from '../remote-im/attachment'
 import { validId, validPeers, type MaiGrant } from './auth'
 import type { Json } from './codex'
 import { openMaiIM, type Request, type SessionRoute } from './maiimNative'
+import type { SessionEvent } from './maiimSession'
 import { incomingMedia, type OutgoingFile } from './phoneFiles'
 import { conversationFor, DeliveryRejected, type Packet } from './protocol'
 import type { WorkstationEvents as Hooks, WorkstationSubscription } from './workstation'
@@ -42,6 +43,11 @@ export class MaiIMClient {
   private readonly sdk: ReturnType<typeof openMaiIM>
   private readonly listeners = new Set<Listener>()
   private timer?: NodeJS.Timeout
+  private retryTimer?: NodeJS.Timeout
+  private ready = false
+  private draining = false
+  private wake = false
+  private generation = 0
   private started = false
   private closed = false
   private online = false
@@ -56,7 +62,8 @@ export class MaiIMClient {
     private readonly hooks: Omit<Hooks, 'receive'>,
     request: Request = fetch
   ) {
-    this.sdk = openMaiIM(origin, device, im, request, () => this.expire(), hooks.readCommand)
+    this.sdk = openMaiIM(origin, device, im, request, () => this.expire(), event => this.sessionEvent(event),
+      hooks.readCommand)
   }
 
   on(name: 'messageReceived', listener: Listener) {
@@ -129,8 +136,11 @@ export class MaiIMClient {
     if (!received) throw Error('下载未完成')
     return received
   }
-  private async updateRoster() {
+  private async updateRoster(generation: number) {
+    // Mark the start, not completion: a concurrent roster wake must survive.
+    this.refreshAt = Date.now() + 30000
     const { result } = await this.sdk.run({ op: 'roster' })
+    if (this.closed || generation !== this.generation) return
     if (
       result.expires !== this.im.expires ||
       !validPeers(result.peers, this.device, this.im.self, this.im.human)
@@ -141,18 +151,20 @@ export class MaiIMClient {
     this.im.grants = result.grants
     this.hooks.roster(result.peers)
     this.hooks.profile(profile(result))
-    this.refreshAt = Date.now() + 30000
   }
   start() {
     if (this.started || this.closed) return
     this.started = true
     this.hooks.profile(profile(this.im))
-    void this.poll()
+    if (this.sdk.session) void this.sdk.session.start()
+    else this.sessionEvent('connected')
   }
   destroy() {
     if (this.closed) return
     this.closed = true
+    this.generation++
     clearTimeout(this.timer)
+    clearTimeout(this.retryTimer)
     this.listeners.clear()
     this.sdk.close()
   }
@@ -193,44 +205,93 @@ export class MaiIMClient {
     return true
   }
 
-  // One poll at a time. Finish all in-flight settlements before reconnecting
-  // so a failed network request never cancels another item's local commit.
-  private async poll() {
-    let delay = 2000
+  private sessionEvent(event: SessionEvent) {
     if (this.closed) return
+    if (event === 'roster') this.refreshAt = 0
+    if (event === 'connected' || event === 'disconnected') {
+      this.generation++
+      this.ready = event === 'connected'
+      this.refreshAt = 0
+      this.failures = 0
+      clearTimeout(this.timer)
+      clearTimeout(this.retryTimer)
+      this.timer = this.retryTimer = undefined
+      if (!this.ready) {
+        if (this.online) this.hooks.online(false)
+        this.online = false
+        this.wake = false
+        return
+      }
+    }
+    this.requestDrain()
+  }
+
+  // Latch changes that arrive during poll, roster refresh or local delivery.
+  // A reconnect starts with a fresh roster and drain even without a push.
+  private requestDrain() {
+    if (this.closed || !this.ready) return
+    this.wake = true
+    if (this.draining || this.timer) return
+    void this.poll()
+  }
+
+  private later(delay: number) {
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      this.requestDrain()
+    }, delay)
+  }
+
+  private async poll() {
     if (Date.now() >= this.im.expires) return this.expire()
+    const generation = this.generation
+    this.draining = true
+    this.wake = false
     try {
       const { result } = await this.sdk.run({ op: 'poll' })
+      if (this.closed || generation !== this.generation) return
       const { messages, more, needs_roster } = result
-      const refresh = Date.now() >= this.refreshAt
-      if (refresh || needs_roster) await this.updateRoster()
-      if (this.closed) return
+      if (Date.now() >= this.refreshAt || needs_roster) await this.updateRoster(generation)
+      if (this.closed || generation !== this.generation) return
       if (!this.online) {
         this.online = true
         this.hooks.online(true)
       }
-      if (result.delivery_version >= 2 && more) delay = 0
+      let delivered = false
+      let retry = !!needs_roster
       if (messages.length && this.listeners.size) {
         const listeners = [...this.listeners]
         const results = await Promise.allSettled(
           messages.map((message: Json) => this.receiveOne(message, listeners))
         )
-        if (this.closed) return
-        // Even on a single-item page a lost ACK does not mean the poll
-        // connection failed. Keep outbound progress live and let the next
-        // poll redeliver the unconfirmed ID through the durable inbox.
-        // A full legacy page with no successful item must not busy-loop.
-        if ((more || needs_roster) && results.some((r) => r.status === 'fulfilled' && r.value)) delay = 0
+        if (this.closed || generation !== this.generation) return
+        delivered = results.some(r => r.status === 'fulfilled' && r.value)
+        retry ||= results.some(r => r.status === 'rejected' || !r.value)
       }
       this.failures = 0
+      if (more && (result.delivery_version >= 2 || delivered)) this.wake = true
+      if (this.sdk.session) {
+        // A deferred item becoming visible, or a dropped ACK, need not
+        // produce a new push. Keep a retry separate from immediate pagination.
+        if (retry || (more && !this.wake)) {
+          clearTimeout(this.retryTimer)
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined
+            this.requestDrain()
+          }, this.canDefer ? 3100 : 2000)
+        }
+      } else if (!this.wake) this.later(2000) // loopback HTTP fixture only
     } catch {
-      if (this.closed) return
+      if (this.closed || generation !== this.generation) return
       if (this.online) this.hooks.online(false)
       this.online = false
       this.refreshAt = 0
-      delay = Math.min(30000, 1000 * 2 ** Math.min(++this.failures, 5))
+      this.later(Math.min(30000, 1000 * 2 ** Math.min(++this.failures, 5)))
+    } finally {
+      this.draining = false
+      if (this.wake) this.requestDrain()
     }
-    if (!this.closed) this.timer = setTimeout(() => void this.poll(), delay)
   }
 }
 

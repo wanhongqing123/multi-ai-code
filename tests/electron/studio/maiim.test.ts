@@ -4,7 +4,8 @@ import { connectMaiIm, MaiIMClient } from '../../../electron/studio/maiim'
 import { mediaStore } from '../../../electron/studio/maiimFiles'
 import { encode, frame, phone, DeliveryRejected } from '../../../electron/studio/protocol'
 
-const origin = 'https://account.invalid/api'
+// Synthetic HTTP fixtures are confined to a loopback login. Production uses the session transport.
+const origin = 'http://127.0.0.1:19111'
 const here = { device: 'pc', session: 'work' }
 const event = { id: 'delivery', sender: 'phone', frame: frame(phone, here, 'input', 'hello') }
 const empty = { messages: [], more: false }

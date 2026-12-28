@@ -1,5 +1,5 @@
-// Only the main process loads the in-tree Node-API bridge. SDK handles never
-// cross IPC. The platform retains the grant token and all attachment bytes.
+// Only the main process loads the in-tree Node-API bridge. SDK handles and
+// the short-lived workstation grant never cross IPC. Files remain host-owned.
 import type { WorkstationEvents } from './workstation'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -7,8 +7,9 @@ import type { MaiGrant } from './auth'
 import type { Json } from './codex'
 import { mediaStore } from './maiimFiles'
 import { DeliveryRejected, type Address } from './protocol'
+import { MaiImSession, sessionOptions, type SessionBinding, type SessionEvent, type StudioReply } from './maiimSession'
 
-interface Binding {
+interface Binding extends SessionBinding {
   create(config: string): object
   call(handle: object, action: string): string
   close(handle: object): void
@@ -40,9 +41,12 @@ export function openMaiIM(
   im: MaiGrant,
   request: Request,
   expire: () => void,
+  notify: (event: SessionEvent) => void,
   readCommand?: WorkstationEvents['readCommand']
 ) {
   const sdk = binding()
+  const settings = sessionOptions(origin, url => requireNode('electron').session.defaultSession.resolveProxy(url))
+  const session = settings ? new MaiImSession(sdk, settings, im.token, notify) : undefined
   const url = new URL(origin)
   const loopback_port = url.protocol === 'http:' ? Number(url.port) : undefined
   const { self, human, peers, expires, grant_id, grants } = im
@@ -56,12 +60,25 @@ export function openMaiIM(
     if (signal.aborted) throw Error('MaiIM 已关闭')
     const reply = JSON.parse(sdk.call(handle, JSON.stringify(op)))
     // A roster for a different grant is rejected by the shared SDK. Stop
-    // the old instance just as for an HTTP 401, without reusing its tickets.
+    // the old instance just as for a 401 response, without reusing its tickets.
     if (!reply.ok && reply.error === 'expired') expire()
     if (!reply.ok && reply.error === 'refresh_roster') throw new DeliveryRejected('目标授权已变更')
     if (!reply.ok) throw Error('MaiIM 操作失败')
     return reply
   }
+  // A production connection never falls back to the workstation HTTP API.
+  // Only the isolated loopback simulator can omit the native gateway.
+  async function post(path: string, body: Json): Promise<StudioReply> {
+    if (session) return session.post(path, body)
+    const res = await request(origin + '/v1/auth/studio/maiim/' + path, {
+      method: 'POST', credentials: 'omit', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + im.token },
+      body: JSON.stringify(body),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(path === 'detail-reply' ? 6000 : 15000)])
+    })
+    return { status: res.status, body: res.ok ? await res.json() : undefined }
+  }
+
   // Detail requests ride the existing poll. They are never passed to
   // mailbox dispatch, and their response cannot start a model turn.
   async function answer(query: Json) {
@@ -71,12 +88,8 @@ export function openMaiIM(
     const value = readCommand({
       device, grant: im.grant_id, session: query.session, turn: query.turn, item: query.item
     })
-    await request(origin + '/v1/auth/studio/maiim/detail-reply', {
-      method: 'POST', credentials: 'omit', redirect: 'error',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + im.token },
-      body: JSON.stringify({ requestId: query.requestId, detail: value ?? null }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(6000)])
-    })
+    const reply = await post('detail-reply', { requestId: query.requestId, detail: value ?? null })
+    if (reply.status === 401 && !signal.aborted) expire()
   }
   async function run(op: Json, bytes?: Buffer) {
     let step = call(op)
@@ -88,16 +101,9 @@ export function openMaiIM(
         response: Json | undefined
       try {
         if (method === 'POST' && /^(roster|poll|ack|defer|send|upload|download)$/.test(path)) {
-          const res = await request(origin + '/v1/auth/studio/maiim/' + path, {
-            method,
-            credentials: 'omit',
-            redirect: 'error',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + im.token },
-            body: JSON.stringify(path === 'poll' && readCommand ? { ...body, detail_version: 1 } : body ?? {}),
-            signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
-          })
-          status = res.status
-          if (res.ok) response = await res.json()
+          const result = await post(path, path === 'poll' && readCommand ? { ...body, detail_version: 1 } : body ?? {})
+          status = result.status
+          response = result.body
           if (path === 'poll' && response?.detail_request && !signal.aborted) {
             const query = response.detail_request
             delete response.detail_request
@@ -129,6 +135,7 @@ export function openMaiIM(
   }
   return {
     run,
+    session,
     createText(sessionRoute: SessionRoute, id: string, text: string) {
       return call({ op: 'create', sessionRoute, id, text }).message as Json
     },
@@ -138,6 +145,7 @@ export function openMaiIM(
     close() {
       if (signal.aborted) return
       controller.abort()
+      session?.close()
       sdk.close(handle)
     }
   }

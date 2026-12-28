@@ -13,7 +13,10 @@ from zipfile import BadZipFile, ZipFile
 
 REPO = "wanhongqing123/MaiChat"
 LIBRARIES = {"darwin-arm64": "lib/libMaiIM.a", "win32-x64": "lib/MaiIM.lib"}
+# Windows embeds OpenSSL, curl and SQLite in the session-capable library.
+# Keep the original download cap and bound expanded archive contents separately.
 LIMIT = 64 * 1024 * 1024
+EXPANDED_LIMIT = 256 * 1024 * 1024
 
 
 def download(url, limit):
@@ -34,7 +37,7 @@ def contents(blob, target, tag):
         entries = archive.infolist()
         if len(entries) != len(expected) or set(archive.namelist()) != expected:
             raise ValueError("Unexpected MaiIM SDK inventory")
-        if sum(item.file_size for item in entries) > LIMIT:
+        if sum(item.file_size for item in entries) > EXPANDED_LIMIT:
             raise ValueError("MaiIM SDK too large")
         for item in entries:
             if stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG):
@@ -46,6 +49,10 @@ def contents(blob, target, tag):
                   target=target, header="include/MaiIM.h", library=LIBRARIES[target])
     if any(manifest.get(k) != v for k, v in fields.items()):
         raise ValueError("Incompatible MaiIM SDK")
+    modes = manifest.get("session_transports")
+    links = manifest.get("session_system_links")
+    if not isinstance(modes, list) or not all(t in modes for t in ["quic", "tls", "wss"]) or not links:
+        raise ValueError("MaiIM SDK lacks native session support")
     if not isinstance(manifest.get("version"), str) or not manifest["version"]:
         raise ValueError("Missing SDK version")
     if not re.fullmatch("[0-9a-f]{40}", manifest.get("commit", "")):

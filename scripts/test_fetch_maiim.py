@@ -19,7 +19,10 @@ def release(target, **changes):
     name = f"MaiIM-SDK-9.8.7-{target}.zip"
     files = {"include/MaiIM.h": b"header", library: b"static",
              "LICENSE.MaiChat": b"license", "LICENSE.nlohmann-json": b"license"}
-    manifest = dict(name="MaiIM", release_tag=TAG, version="1.1.0", abi=1, platform=platform,
+    manifest = dict(name="MaiIM", release_tag=TAG, version="7.1.19", abi=1, platform=platform,
+                    session_transports=["quic", "tls", "wss"],
+                    session_system_links=["CoreFoundation", "SystemConfiguration"] if platform == "darwin"
+                    else ["ws2_32", "crypt32", "advapi32", "user32", "bcrypt", "iphlpapi", "normaliz", "winmm"],
                     target=target, arch=arch, commit="a" * 40, header="include/MaiIM.h", library=library,
                     sha256={path: hashlib.sha256(data).hexdigest() for path, data in files.items()})
     manifest.update(changes)
@@ -52,7 +55,8 @@ class ReleaseTests(unittest.TestCase):
 
     def test_bad_release_never_becomes_a_cache_hit(self):
         target = "darwin-arm64"
-        for changes in [{"release_tag": "v9.8.6"}, {"abi": 2}, {"arch": "x64"}, {"sha256": {}}]:
+        for changes in [{"release_tag": "v9.8.6"}, {"abi": 2}, {"arch": "x64"}, {"sha256": {}},
+                        {"session_transports": None}, {"session_system_links": []}]:
             assets = release(target, **changes)
             with self.assertRaises(ValueError):
                 fetch_sdk(TAG, target, self.cache, lambda url, limit: assets[url])

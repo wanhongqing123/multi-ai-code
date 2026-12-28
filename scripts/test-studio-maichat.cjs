@@ -17,6 +17,9 @@ const root = mkdtempSync(join(tmpdir(), 'studio-phone-'))
 const swift = join(root, 'phone')
 const codec = (args, input = '') => execFileSync(swift, args, { input, encoding: 'utf8' })
 const auth = localStudio()
+let live
+let desktopHttp = 0
+const channel = process.argv.find(arg => arg.startsWith('--session='))?.split('=')[1]
 const c2c = process.argv.includes('--tencent') ? require('./studio-c2c-fixture.cjs') : undefined
 // Optional audio probe uses a generated silent AAC file and a virtual
 // microphone. No system microphone, remote account or live model is needed.
@@ -92,6 +95,17 @@ async function test() {
   ])
   const origin = await listen(auth),
     provider = await listen(model)
+  if (channel) {
+    assert(!c2c && ['quic', 'wss', 'proxy'].includes(channel))
+    live = await auth.startStudioTransport({
+      mode: channel === 'proxy' ? (process.env.MAIIM_TEST_GATEWAY ? 'quic' : 'wss') : channel,
+      executable: process.env.MAIIM_TEST_GATEWAY
+    })
+    // Only the simulated phone may use HTTP for workstation operations.
+    auth.on('request', req => {
+      if (req.url.startsWith('/v1/auth/studio/maiim/') && !req.headers['x-test-phone']) desktopHttp++
+    })
+  }
   const project = join(root, 'demo')
   mkdirSync(project)
   const login = await fetch(origin + '/__test/phone', {
@@ -134,6 +148,8 @@ async function test() {
         MAISTUDIO_TEST_DIR: dir,
         MAISTUDIO_IM_TRANSPORT: c2c ? 'tencent' : 'maiim',
         MAISTUDIO_AUTH_ORIGIN: origin,
+        ...(live ? { MAISTUDIO_SESSION_URL: live.url, MAISTUDIO_SESSION_CA_PEM: live.caPem } : {}),
+        ...(channel === 'proxy' ? { MAISTUDIO_SESSION_PROXY: live.proxyUrl } : {}),
         HTTP_PROXY: 'http://127.0.0.1:1',
         HTTPS_PROXY: 'http://127.0.0.1:1',
         NO_PROXY: 'localhost,127.0.0.1'
@@ -263,6 +279,12 @@ async function test() {
     const [serve] = auth.listeners('request')
     auth.removeListener('request', serve)
     auth.on('request', (req, res) => {
+      // With native control, fail the actual object GET instead of a
+      // ticket request. The SDK must acquire a fresh ticket for redelivery.
+      if (live && req.method === 'GET' && req.url.startsWith('/__test/object/') && ++downloads === 1) {
+        res.writeHead(503).end()
+        return
+      }
       if (!missedAck && req.url === '/v1/auth/studio/maiim/ack' && !req.headers['x-test-phone']) {
         missedAck = true
         req.resume()
@@ -372,19 +394,24 @@ async function test() {
       const query = codec(['list', device])
       const independent = await receive(query)
       await until('end', JSON.parse(query).id)
-      assert.equal(desktopAcks.get(independent.id), 1)
+      if (!live) assert.equal(desktopAcks.get(independent.id), 1)
     }
     await until('result', packet.id)
     if (kind === 'image') {
-      assert.deepEqual(deferred, roster.delivery_version >= 2 ? [sent.id] : [])
+      if (live) {
+        assert(live.events.some(x => x.op === 'studio.defer'))
+        assert.equal(live.events.filter(x => x.op === 'studio.download').length, 2)
+      } else {
+        assert.deepEqual(deferred, roster.delivery_version >= 2 ? [sent.id] : [])
+        assert.equal(desktopAcks.get(sent.id), 2)
+      }
       assert.equal(downloads, 2)
-      assert.equal(desktopAcks.get(sent.id), 2)
       assert.equal(calls, 2)
       console.log('Download 503, independent catalog ACK and single execution after redelivery passed')
     }
     console.log('Received attachment result', kind)
   }
-  if (!legacy) assert(missedAck)
+  if (!legacy && !live) assert(missedAck)
   assert.equal(calls, voice ? 4 : 3)
   if (voice) {
     assert(heard.length === 1 && heard[0] === clips[0], 'phone audio did not reach Responses intact')
@@ -545,6 +572,14 @@ async function test() {
     assert.equal(calls, voice ? 7 : 5)
     console.log('MaiIM restored login and desktop-only reply history passed')
   }
+  if (live) {
+    assert.equal(desktopHttp, 0)
+    const routes = [...new Set(live.events.map(e => e.transport))]
+    assert.deepEqual(routes, [channel === 'proxy' ? 'wss' : channel])
+    const ops = new Set(live.events.map(e => e.op))
+    for (const op of ['poll', 'roster', 'send', 'ack', 'defer', 'upload', 'download']) assert(ops.has('studio.' + op))
+    console.log('Verified Studio session', channel, routes, 'no HTTP workstation operations')
+  }
   console.log('Swift ↔ Electron image, document, session isolation and byte-preserving share passed')
   console.log('Swift list, input, receipt, progress, result, UTF-8, routing and duplicate delivery passed')
 }
@@ -556,6 +591,7 @@ test()
   .finally(async () => {
     if (sibling) await sibling.close().catch(() => {})
     if (app) await app.close().catch(() => {})
+    await live?.close()
     for (const server of [auth, model]) {
       server.closeAllConnections()
       server.close()

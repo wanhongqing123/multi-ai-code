@@ -11,6 +11,19 @@ const target = process.platform + '-' + process.arch
 const licenses = ['LICENSE.MaiChat', 'LICENSE.nlohmann-json']
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
+// The original workstation-only SDK also reports ABI 1. Require the
+// session feature manifest and restrict every linker input to system names.
+const systemLinks = {
+  'darwin-arm64': ['CoreFoundation', 'SystemConfiguration'],
+  'win32-x64': ['ws2_32', 'crypt32', 'advapi32', 'user32', 'bcrypt', 'iphlpapi', 'normaliz', 'winmm']
+}
+function sessionCapable(meta) {
+  const expected = systemLinks[meta.target]
+  const links = meta.session_system_links
+  return Array.isArray(expected) && Array.isArray(links) && links.length === expected.length &&
+    expected.every(name => links.includes(name)) && Array.isArray(meta.session_transports) &&
+    ['quic', 'tls', 'wss'].every(mode => meta.session_transports.includes(mode))
+}
 function loadSdk(dir, platform, arch) {
   const manifest = join(dir, 'manifest.json')
   if (!existsSync(manifest))
@@ -18,11 +31,11 @@ function loadSdk(dir, platform, arch) {
   const raw = readFileSync(manifest)
   const meta = JSON.parse(raw)
   // Only resolve known package paths, never arbitrary paths from a manifest.
-  // ABI 1 predates the sessionRoute operation and accepted attachment
-  // receipts. Fail before packaging if an earlier SDK is selected.
+  // Older ABI 1 archives lack native session symbols. Reject them before linking.
   const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(meta.version)
   const library = platform === 'win32' ? 'lib/MaiIM.lib' : 'lib/libMaiIM.a'
   if (
+    !sessionCapable(meta) ||
     meta.name !== 'MaiIM' ||
     meta.abi !== 1 ||
     meta.target !== platform + '-' + arch ||
@@ -34,7 +47,7 @@ function loadSdk(dir, platform, arch) {
     Number(version[1]) < 1 ||
     (Number(version[1]) === 1 && Number(version[2]) < 1)
   )
-    throw Error('Incompatible MaiIM SDK. Expected 1.1.0 or later with ABI 1 for ' + platform + '-' + arch)
+    throw Error('Incompatible MaiIM SDK. Expected QUIC/TLS/WSS sessions and ABI 1 for ' + platform + '-' + arch)
   const files = {}
   for (const name of [meta.header, library, ...licenses]) {
     const data = readFileSync(join(dir, name))
@@ -90,7 +103,8 @@ function build() {
     const binding = {
       target_name: 'maiim',
       sources: ['bridge.cc'],
-      libraries: ['<(module_root_dir)/' + lib],
+      libraries: ['<(module_root_dir)/' + lib, ...meta.session_system_links.map(name =>
+        process.platform === 'win32' ? name + '.lib' : '-framework ' + name)],
       defines: ['NAPI_VERSION=8'],
       cflags_cc: ['-std=c++17'],
       xcode_settings: { MACOSX_DEPLOYMENT_TARGET: '11.0', CLANG_CXX_LANGUAGE_STANDARD: 'c++17' },
@@ -125,6 +139,7 @@ function verifyPackagedInput(dir, expected) {
   const raw = readFileSync(join(dir, 'sdk-manifest.json'))
   const meta = JSON.parse(raw)
   if (
+    !sessionCapable(meta) ||
     stamp.target !== expected ||
     meta.target !== expected ||
     stamp.sdk !== sha256(raw) ||

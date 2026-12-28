@@ -25,7 +25,12 @@ function distribution(platform, arch) {
     writeFileSync(join(dir, file), file)
     sha256[file] = hash(file)
   }
-  const meta = { name: 'MaiIM', version: '1.1.0', abi: 1, target, platform, arch, header, library, sha256 }
+  const meta = {
+    name: 'MaiIM', version: '7.1.19', abi: 1, target, platform, arch, header, library, sha256,
+    session_transports: ['quic', 'tls', 'wss'],
+    session_system_links: platform === 'darwin' ? ['CoreFoundation', 'SystemConfiguration'] :
+      ['ws2_32', 'crypt32', 'advapi32', 'user32', 'bcrypt', 'iphlpapi', 'normaliz', 'winmm']
+  }
   const write = (changes) =>
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...meta, ...changes }))
   write({})
@@ -39,6 +44,15 @@ it.each([
   const { dir, meta, write } = distribution(platform, arch)
   expect(loadSdk(dir, platform, arch).meta).toEqual(meta)
   for (const changes of [{ version: '1.0.0' }, { abi: 2 }, { arch: 'other' }, { library: '../other.a' }]) {
+    write(changes)
+    expect(() => loadSdk(dir, platform, arch)).toThrow('Incompatible')
+  }
+  // Legacy archives share the same version and ABI. Never accept linker
+  // flags or library paths supplied by an untrusted distribution.
+  for (const changes of [
+    { session_transports: undefined }, { session_transports: ['wss'] },
+    { session_system_links: [] }, { session_system_links: [...meta.session_system_links, '-L/tmp'] }
+  ]) {
     write(changes)
     expect(() => loadSdk(dir, platform, arch)).toThrow('Incompatible')
   }

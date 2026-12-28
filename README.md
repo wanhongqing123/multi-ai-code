@@ -13,7 +13,10 @@ MaiStudio 的 [TypeScript 工作站接口](docs/design/maistudio.md#工作站通
 ## 开发启动
 
 需要 Node.js 22、Python 3.11+、Rust 1.99.1 和本平台的 C++17 编译工具。
-MaiStudio 直接链接 MaiChat 生成的 MaiIM SDK（1.1.0 起，ABI 1）。构建时按下表从上到下选择来源。
+MaiStudio 链接含原生会话的 MaiIM SDK（ABI 1）。7.1.1 基线为 MaiChat `b1f34d2c4`。
+同版本旧包可能缺少会话实现，须核对 `manifest.json` 内的 `session_transports` 和 `session_system_links`。
+已发布的 v7.1.19 旧 SDK 缺少原生会话，请使用上述提交构建或选用具备这些能力的后续发行包。
+构建时按下表从上到下选择来源。
 
 | 环境变量 | 来源 |
 | --- | --- |
@@ -21,7 +24,7 @@ MaiStudio 直接链接 MaiChat 生成的 MaiIM SDK（1.1.0 起，ABI 1）。构�
 | `MAIIM_RELEASE_TAG` | 指定 [MaiChat Release](https://github.com/wanhongqing123/MaiChat/releases) 标签，自动下载当前平台的 SDK |
 | `MAICHAT_REPO` | 从本地仓库的 `.cache/maiim-sdk/<platform>-<arch>` 读取，默认仓库位置为 `../MaiChat` |
 
-独立构建可以只设置 `MAIIM_RELEASE_TAG`。选择包含 SDK 的已发布标签，将下方占位符
+独立构建可以只设置 `MAIIM_RELEASE_TAG`。选择包含原生会话 SDK 的已发布标签，将下方占位符
 `vX.Y.Z` 换成该标签，随后运行 `npm run build`。macOS 的 shell 用
 `export MAIIM_RELEASE_TAG=vX.Y.Z`，Windows PowerShell 用 `$env:MAIIM_RELEASE_TAG = "vX.Y.Z"`。
 
@@ -31,6 +34,8 @@ MaiStudio 直接链接 MaiChat 生成的 MaiIM SDK（1.1.0 起，ABI 1）。构�
 缺件、目标平台不符或校验失败会终止构建。早期未附带 SDK 的 Release 仍可配合本地 SDK 目录开发。
 
 需要自行生成本地 SDK 时，在 MaiChat 仓库执行相应平台的命令。
+Windows 需要 VS2022 x64 开发环境、Perl 和 nmake。静态库包含 OpenSSL、curl 和 SQLite，
+分发时随包保留两份许可证。
 
 | 平台 | 在 MaiChat 仓库根目录生成 SDK | 库文件 |
 | --- | --- | --- |
@@ -50,8 +55,14 @@ npm run dev
 - 从当前 Codex 子模块的 Git 对象或官方上游提取固定提交，独立构建到 bin/aicli/studio。无需切换子模块。构建缓存位于 .cache/maistudio。
 - 未配置账号服务时，源码开发窗口提供「本地开发」。扫码账号和本地开发分开保存。独立授权 Codex 后，选择项目目录并新建会话。通过输入框旁的 @ 联系其他会话。
 - `MAISTUDIO_IM_TRANSPORT` 取 `maiim`（默认）或 `tencent`。完全退出 MaiStudio 后设置环境变量，再启动并扫码。同一次启动的所有登录都使用所选线路，失败时不会自动换线。要测试同账号跨电脑协作，请把两台电脑设为同一线路。
-- `MAISTUDIO_AUTH_ORIGIN` 指向实现了[设备授权和会话协议](docs/design/maistudio.md)的服务源。支持 HTTPS 根地址或带 /api 的网关地址，末尾不带斜杠。打包版默认使用 MaiChat 的 https://ichat.life/api，服务端需单独启用 Studio 路由。不要把旧 desktop 登录接口配置为替代服务。
+- `MAISTUDIO_AUTH_ORIGIN` 指向实现了[设备授权和会话协议](docs/design/maistudio.md)的服务源。正式 MaiIM 工作站固定使用 `https://ichat.life/api` 的配套会话服务，另支持本机回环测试。不要把旧 desktop 登录接口配置为替代服务。
 - 构建正式内核使用 `npm run build:aicli`。正式包检查内核版本、平台文件和摘要，拒绝开发内核。当前分支未正式发布。
+
+### 工作站长连接
+
+工作站短令牌用于原生会话，直连时优先 QUIC（UDP），失败时由 SDK 尝试 TLS 与 WSS。
+系统指定 HTTP CONNECT 代理时经代理使用 WSS。扫码和续期继续使用 HTTPS，附件原件仍走授权地址。
+启动、重连及收到推送时拉取消息，空闲时不定时轮询。详见[收件与确认](docs/design/maistudio.md#maiim-c-sdk)。
 
 ## Mac 发行签名
 
@@ -109,6 +120,18 @@ NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-deskt
 NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs
 NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs --tencent
 ```
+
+使用原生工作站回环时，先按 MaiChat 的 `MaiChat/MaiIM/README.md` 构建本机 QUIC 网关，
+将 `MAIIM_TEST_GATEWAY` 指向可执行文件。以下测试使用临时 CA 和模拟账号。
+
+```sh
+node scripts/test-studio-session.mjs quic
+node scripts/test-studio-session.mjs wss
+node scripts/test-studio-session.mjs proxy
+NODE_PATH="$PWD/.cache/maistudio/qa/node_modules" node scripts/test-studio-maichat.cjs --session=quic --voice --captionless
+```
+
+没有网关时可单独测试 WSS 和 CONNECT。桌面脚本未指定 `--session` 时保留旧回环夹具的验证。
 
 安装 FFmpeg 后可在这两条命令末尾追加 `--voice`，用合成静音和虚拟麦克风验证手机原件和桌面录音，
 并在本地 Responses 端点比对音频字节。该测试使用随内核列出的音频模型，完全在本机运行。

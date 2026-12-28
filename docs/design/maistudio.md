@@ -58,10 +58,20 @@ POST `/v1/auth/studio/approve` 或 `/v1/auth/studio/deny`。桌面领取完成�
 
 MaiChat 仓库的 `MaiChat/MaiIM/MaiIM.cpp` 和 `MaiIM.h` 提供 MaiIM 线路共用的 SDK 实现。
 Qt 调用 `MaiIM::Client`，Electron 通过 `native/maiim/bridge.cc` 绑定同一实现的 C ABI。
-MaiChat 生成带版本清单的 SDK，MaiStudio 直接链接该包的静态库。桥接层只管理对象生命周期和
-UTF-8 参数。C++ 负责创建消息、验证身份与路由、投递流程、文件传输步骤和收件确认。
-`electron/studio/maiimNative.ts` 逐步执行 SDK 描述的请求，凭据和文件字节只留在宿主。
-SDK 操作可并发，每个 HTTP 结果只完成它对应的请求。
+MaiChat 生成含原生会话的独立 SDK。构建时仅链接清单声明且已按平台核对的系统库。
+`maiimNative.ts` 仍通过工作站状态机校验授权、路由和帧，`maiimSession.ts` 用
+`maiimSessionSend` 提交 `{op:"studio.send",id,body}` 等请求。原生线程复制回调字节，
+经 Node-API 线程安全函数通知主进程。关闭时先停接新请求，再在工作线程停止并销毁连接。
+
+连接目标固定为 `wss://ichat.life/api/v1/session-sync/ws`。SDK 直连优先 QUIC，
+受阻时尝试 TCP/TLS 或 WSS。按 Electron 系统代理解析结果选择 HTTP CONNECT 代理，
+代理不受支持或不可用时不绕过代理直连。主进程提供受信 CA，SDK 校验证书及主机名。
+仅本机回环登录可搭配 localhost 模拟会话和临时 CA，或运行旧 HTTP 测试服务。
+
+发出请求后按 ID 关联 `{type:"response",id,status,body}`，成功排队不等于服务端接受。
+断开或超时会释放挂起的请求，未确认的出站任务仍用原 frame.id 交由持久发件箱重投。
+每次重连先拉取收件和授权目录，`studio.changed` 在拉取中到达时保留一次后续唤醒。
+`roster:true` 强制刷新名录。后台只为失败、延后和未确认的投递安排补拉。
 
 | TypeScript 入口 | 共享 SDK 行为 |
 | --- | --- |
@@ -85,15 +95,16 @@ SDK 操作可并发，每个 HTTP 结果只完成它对应的请求。
 
 桌面 request 与手机 approve 同时携带 `maiim_version: 1` 时，claim 返回
 `im.transport = "maiim"`，包含 token、self、human、peers、expires 和可选的资料字段。
-Studio 仅将设备 token 用于同一账号服务的
-`/v1/auth/studio/maiim/` 路由。它没有普通 MaiChat 账号权限。401 结束本次授权，重新扫码。
+Studio 只向工作站通道提供独立短令牌。保持登录的刷新凭据不会进入会话。
+明确的 401 或短令牌到期走原有续期流程，成功后重建通道。单纯握手失败或断开不清除登录。
 旧客户端由服务端单独兼容。未确认送达的输入禁止跨通道重投。
 
-| JSON POST | 行为 |
+| 会话操作（前缀 `studio.`） | 行为 |
 | --- | --- |
-| roster | 登录、重连、收到陌生设备消息和每 30 秒刷新同通道授权名录，移除过期会话入口 |
+| roster | 登录、重连、收到名录变化或陌生设备消息时刷新；正常拉取时也检查 30 秒缓存期限 |
 | send | 传原 frame 对象，返回投递号。此时尚未收到目标电脑的 receipt |
-| poll、ack、defer | 每页至多 32 条。按真实发件人和目标会话校验，逐项提交并确认。空闲轮询间隔 2 秒，断线退避上限 30 秒 |
+| poll、ack、defer | 每页至多 32 条。按真实发件人和目标会话校验，逐项提交并确认。空闲不轮询，传输断开由 SDK 重连，拉取失败退避上限 30 秒 |
+| detail-reply | 收件声明 detail_version=1，校验请求与原授权、会话及任务的归属后独立回复 |
 | upload、download | 元数据为 kind、name、size。凭 file_id 获取短期地址，原件在客户端与 OSS 之间直传，不转交登录凭据。最大 20 MiB |
 
 收到一页后，各投递独立结算。同会话输入沿用 Mailbox 的附件加载顺序。某一项下载或写入失败时，

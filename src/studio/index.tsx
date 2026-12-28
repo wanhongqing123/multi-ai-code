@@ -43,6 +43,7 @@ import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard } from './Schedules'
 import { Timeline } from './Activity'
+import { TaskProgress } from './TaskProgress'
 import { LoginPage, CodexLogin } from './Login'
 
 declare global {
@@ -142,21 +143,12 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
 type Run = (a: Action) => Promise<string | undefined>
 // Count from the persisted start of this turn so switching sessions does
 // not restart the clock. One timer is enough for the selected conversation.
-function StatusView({ t, retrying, header }: { t: Thread; retrying?: boolean; header?: boolean }) {
-  const timed = !!header && (t.status === 'starting' || t.status === 'running')
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    if (!timed) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [timed, t.id, t.updated])
-  const elapsed = Math.floor((now - t.updated) / 1000)
+// The footer owns the live clocks. Keep this compact in the title bar and board.
+function StatusView({ t, retrying }: { t: Thread; retrying?: boolean }) {
   return (
     <span className={'status ' + t.status}>
       <i />
       {retrying && t.status === 'running' ? '重试中' : labels[t.status]}
-      {timed && elapsed >= 5 && <span>{elapsed} 秒</span>}
     </span>
   )
 }
@@ -730,7 +722,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           )}
           {t && (
             <div className="push row">
-              <StatusView t={t} retrying={s.retrying?.includes(t.id)} header />
+              <StatusView t={t} retrying={s.retrying?.includes(t.id)} />
               <i className="separator" />
               <button className="pane-toggle" onClick={peers} title="协作会话">
                 <PeopleIcon />
@@ -844,6 +836,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                 </div>
               </div>
               <footer>
+                {t.run && <TaskProgress key={t.run.jobId} thread={t} retrying={s.retrying?.includes(id)} />}
                 {/* Decisions stay reachable even with the transcript folded or scrolled up. */}
                 {t.prompts.some((p) => p.approval) && (
                   <div className="approvals scroll">

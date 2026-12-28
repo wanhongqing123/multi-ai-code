@@ -44,6 +44,16 @@ export function transcriptTurns(items: Item[]): TurnBlock[] {
   return turns
 }
 
+// Describe only the operations inside this disclosure. Unlike the live
+// task total, this also works for history saved before job clocks existed.
+export function foldedCalls(blocks: TranscriptBlock[]) {
+  const calls = blocks.flatMap(block => block.kind === 'activity' ? block.items : [])
+    .filter(item => item.status !== 'declined')
+  if (!calls.length) return ''
+  const action = calls.every(item => item.kind === 'command') ? 'Shell 执行' : '工具调用'
+  return action + ' ' + calls.length + ' 次'
+}
+
 export function elapsed(ms: number) {
   if (ms < 1000) return '不到 1 秒'
   const seconds = Math.floor(ms / 1000)

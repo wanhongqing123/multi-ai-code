@@ -8,7 +8,7 @@ import {
   ToolsIcon
 } from '@primer/octicons-react'
 import type { Item } from '../../electron/studio/types'
-import { activitySummary, elapsed, transcriptTurns, type TranscriptBlock } from './transcript'
+import { activitySummary, elapsed, foldedCalls, transcriptTurns, type TranscriptBlock } from './transcript'
 
 // Only shorten a shell wrapper in the preview. The expanded record always
 // shows the original command, including quotes, flags and redirections.
@@ -129,11 +129,12 @@ export function Timeline({ items, render }: { items: Item[]; render: (item: Item
         if (durationMs == null || last?.kind !== 'message' || last.item.kind !== 'assistant') {
           return <Fragment key={id}>{blocks.map(row)}</Fragment>
         }
+        const calls = foldedCalls(blocks)
         return (
           <div className="completed-turn" key={id}>
             <details className="turn-work">
-              <summary>
-                用时 {elapsed(durationMs)}
+              <summary title="Codex 用时不包括发送前准备会话的时间">
+                {calls && calls + ' · '}Codex 用时 {elapsed(durationMs)}
                 <ChevronRightIcon size={14} />
               </summary>
               {blocks.slice(0, -1).map(row)}

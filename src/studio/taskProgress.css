@@ -1,0 +1,51 @@
+/* Keep the current step near the composer even when reading earlier turns.
+   Compact panes wrap the counters instead of widening the chat column. */
+.task-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 0 5px 10px;
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #626e82;
+}
+.task-progress > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.task-progress svg,
+.task-progress .spinner {
+  flex: none;
+}
+.task-progress .task-step {
+  min-width: 0;
+  max-width: 100%;
+  color: #29374c;
+  font-weight: 500;
+}
+.task-progress.completed .task-step {
+  color: #147558;
+}
+.task-progress:is(.failed, .interrupted, .approval, .question) .task-step,
+.task-progress .task-failed {
+  color: #a54825;
+}
+.task-progress .step-time {
+  margin-left: -8px;
+}
+.task-progress .task-count {
+  order: 1;
+  margin-left: auto;
+}
+.task-progress .task-total {
+  order: 2;
+}
+@container (max-width: 560px) {
+  .task-progress .task-count {
+    margin-left: 0;
+  }
+}

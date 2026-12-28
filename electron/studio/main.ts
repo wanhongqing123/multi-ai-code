@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { pickLocal } from './attachments'
-import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, safeStorage, shell } from 'electron'
+import { replyWebUrl } from '../util/externalUrl'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, hostname } from 'node:os'
@@ -371,6 +372,18 @@ async function invoke(a: Action): Promise<string | undefined> {
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'openReplyLink') {
+    // Recheck IPC input here before handing it to the OS. Keep private URLs
+    // out of error messages and never navigate the conversation window.
+    const url = replyWebUrl(a.url)
+    if (!url) throw Error('仅支持 HTTP 和 HTTPS 网页链接')
+    try {
+      await shell.openExternal(url)
+    } catch {
+      throw Error('浏览器打开失败，请右键复制链接地址')
+    }
+    return
+  }
   if (a.type === 'audio') {
     active.thread(a.id)
     if (!Number.isInteger(a.index) || a.index < 0 || a.index >= 12) throw Error('语音不存在')
@@ -520,6 +533,13 @@ app.whenReady().then(() => {
   win.on('leave-full-screen', update)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
+  // A named link can hide a long dashboard URL. Copy the destination
+  // directly without opening it or copying the surrounding Markdown.
+  win.webContents.on('context-menu', (_, params) => {
+    const url = replyWebUrl(params.linkURL)
+    if (!url) return
+    Menu.buildFromTemplate([{ label: '复制链接地址', click: () => clipboard.writeText(url) }]).popup({ window: win })
+  })
   ipcMain.handle('studio:action', (e, a: Action) => {
     if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw Error('访问被拒绝')
     return invoke(a)

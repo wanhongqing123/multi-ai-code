@@ -587,6 +587,17 @@ article {
 .prose p {
   margin: 11px 0;
 }
+.prose a {
+  color: #1257c4;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.prose a:hover,
+.prose a:focus-visible {
+  color: #073c91;
+  text-decoration-thickness: 2px;
+}
 .prose h1,
 .prose h2 {
   font-size: 17px;

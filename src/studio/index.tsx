@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { replyWebUrl } from '../../electron/util/externalUrl'
 import {
   AppsIcon,
   ArrowUpIcon,
@@ -194,25 +195,43 @@ function SentSketch({ id, message }: { id: string; message: string }) {
     </>
   )
 }
-function Transcript({ item, compact = false, thread }: { item: Item; compact?: boolean; thread?: string }) {
+// Keep component identity stable across task snapshots. Remounting each
+// anchor on every update breaks focus and can interrupt a pointer click.
+const replyComponents = {
+  img: ({ alt }: { alt?: string }) => <span>{alt}</span>,
+  a: ({ children, href }: { children?: React.ReactNode; href?: string }) => {
+    const url = replyWebUrl(href)
+    return url ? <a href={url} title={url}>{children}</a> : <span>{children}</span>
+  }
+}
+
+function Transcript({ item, compact = false, thread, run }: {
+  item: Item
+  compact?: boolean
+  thread?: string
+  run: Run
+}) {
   // Queue progress belongs to the session header. Preserve failure notices
   // and final peer receipts, including when replaying older saved messages.
   const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
-  if (item.kind === 'assistant')
+  if (item.kind === 'assistant') {
+    // Delegate clicks so links can contain bold text or inline code. Never
+    // navigate the workspace or load remote images while rendering a reply.
+    const open = (event: React.MouseEvent<HTMLDivElement>) => {
+      const link = event.target instanceof Element ? event.target.closest('a') : null
+      if (!link) return
+      event.preventDefault()
+      if (event.isTrusted && (event.button === 0 || event.button === 1))
+        void run({ type: 'openReplyLink', url: link.href })
+    }
     return (
-      <div className="prose">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            // Model text cannot load tracking images or navigate the Electron window.
-            img: ({ alt }) => <span>{alt}</span>,
-            a: ({ children }) => <span>{children}</span>
-          }}
-        >
+      <div className="prose" onClick={open} onAuxClick={open}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={replyComponents}>
           {item.text}
         </ReactMarkdown>
       </div>
     )
+  }
   if (item.kind === 'user')
     return (
       <div
@@ -822,7 +841,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                             }}
                           />
                         ) : (
-                          <Transcript key={item.id} item={item} thread={id} />
+                          <Transcript key={item.id} item={item} thread={id} run={run} />
                         )
                       }
                     />
@@ -1053,6 +1072,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   {Array.from(changes, ([path, m]) => (
                     <Transcript
                       compact
+                      run={run}
                       key={path}
                       item={{ ...m, title: m.paths?.length ? path.split(/[\\/]/).pop() : m.title }}
                     />

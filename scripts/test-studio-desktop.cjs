@@ -8,6 +8,12 @@ const { execFileSync } = require('child_process')
 const { createHash, randomUUID } = require('crypto')
 const { join } = require('path')
 const assert = require('assert/strict')
+const reportUrl = 'https://example.invalid/#/crash?category=%E5%85%A8%E9%83%A8&hash=a%2Bb%3D&range=1,2'
+const replyLinks = [
+  '**[崩溃报告](' + reportUrl + ')**',
+  'https://example.invalid/help',
+  '[本地文件](file:///tmp/a) [脚本](javascript:alert) ![外部图片](https://example.invalid/pixel)'
+].join('\n\n')
 const output = join(__dirname, '..', '.cache', 'maistudio')
 mkdirSync(output, { recursive: true })
 const root = mkdtempSync(join(output, 'probe-')),
@@ -102,7 +108,7 @@ const server = createServer(async (req, res) => {
       res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...payload }) + '\n\n')
     const id = 'resp_' + label,
       item = { id: 'msg_' + label, role: 'assistant', type: 'message', content: [] },
-      text = 'OK_' + label
+      text = 'OK_' + label + (label === 'D' ? '\n\n' + replyLinks : '')
     emit('response.created', { response: { id } })
     if (
       label === 'Z' &&
@@ -614,8 +620,36 @@ const test = async () => {
   await page.locator('.session').filter({ hasText: '扫码登录' }).click()
   await page.getByTitle('审批方式').filter({ hasText: '请求批准' }).waitFor()
   await ok('B')
+  // Stop at the operating-system boundary. The test must never launch a
+  // browser, load remote images, or navigate away from the active thread.
+  await app.evaluate(({ shell }) => {
+    globalThis.reportLinks = []
+    shell.openExternal = async url => { globalThis.reportLinks.push(url) }
+  })
+  const chatUrl = page.url()
+  const opened = () => app.evaluate(() => globalThis.reportLinks)
   await input('D')
   await ok('D')
+  const links = page.locator('article .prose a')
+  assert.equal(await links.count(), 2)
+  assert.equal(await page.locator('article .prose img').count(), 0)
+  const report = page.getByRole('link', { name: '崩溃报告' })
+  assert.equal(await report.getAttribute('href'), reportUrl)
+  await report.evaluate(node => node.click())
+  const linkBlocked = await page.evaluate(() =>
+    window.studio.invoke({ type: 'openReplyLink', url: 'file:///tmp/a' }).then(() => false, () => true)
+  )
+  assert(linkBlocked)
+  assert.deepEqual(await opened(), [])
+  await report.click()
+  await links.last().focus()
+  await page.evaluate(() => window.studio.invoke({ type: 'snapshot' }))
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert(await links.last().evaluate(node => document.activeElement === node))
+  await page.keyboard.press('Enter')
+  await page.evaluate(() => window.studio.invoke({ type: 'snapshot' }))
+  assert.deepEqual(await opened(), [reportUrl, 'https://example.invalid/help'])
+  assert.equal(page.url(), chatUrl)
   assert.equal(await page.locator('.session.selected').innerText(), '扫码登录')
   assert.deepEqual(threadIds(), before)
   await input('T')

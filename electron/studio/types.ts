@@ -181,6 +181,7 @@ export type Action =
         | 'openCodexHome'
         | 'refreshQuota'
     }
+  | { type: 'openReplyLink'; url: string }
   | { type: 'create'; name: string; cwd: string }
   | { type: 'configure'; id: string; model: string; effort: string; fast?: boolean }
   | { type: 'approvalMode'; id: string; mode: ApprovalMode }

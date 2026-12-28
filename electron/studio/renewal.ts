@@ -10,6 +10,9 @@ export class StudioRenewal {
   private timer?: NodeJS.Timeout
   private deadline?: NodeJS.Timeout
   private retry = 2000
+  private online = false
+  private check?: NodeJS.Timeout
+  private due = false
   constructor(
     private auth: Pick<StudioLogin, 'manage'>,
     private store: Pick<StudioPreferences, 'login' | 'remember'>,
@@ -20,8 +23,21 @@ export class StudioRenewal {
   stop() {
     this.revision++
     this.refreshing = false
+    this.online = this.due = false
+    clearTimeout(this.check)
     clearTimeout(this.timer)
     clearTimeout(this.deadline)
+  }
+  // A dropped socket does not prove revocation. Verify a sustained outage
+  // only once per online-to-offline transition, without locking the workspace.
+  // Renewing replaces the channel; a never-connected replacement cannot
+  // trigger another check until it has actually reached the server.
+  connection(online: boolean) {
+    if (this.online === online) return
+    this.online = online
+    clearTimeout(this.check)
+    if (!online && this.record && !this.refreshing && !this.due)
+      this.check = setTimeout(() => void this.refresh(true), 10000)
   }
   restore() {
     this.stop()
@@ -65,16 +81,23 @@ export class StudioRenewal {
     this.lock('recovering')
     void this.refresh()
   }
-  private async refresh() {
-    if (!this.record || this.refreshing) return
+  private async refresh(checkOnly = false) {
+    if (!this.record) return
+    // A scheduled renewal or expiry that falls inside a one-off check
+    // shares its result. Only a due renewal should retry on network errors.
+    if (!checkOnly) {
+      this.due = true
+      clearTimeout(this.timer)
+    }
+    clearTimeout(this.check)
+    if (this.refreshing) return
     const rev = this.revision
-    clearTimeout(this.timer)
     this.refreshing = true
     let identity: Identity | undefined
     try {
       identity = await this.auth.manage('renew', this.record)
     } catch {
-      if (rev === this.revision) {
+      if (rev === this.revision && this.due) {
         this.timer = setTimeout(() => void this.refresh(), this.retry)
         this.retry = Math.min(60000, this.retry * 2)
       }

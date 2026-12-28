@@ -213,7 +213,11 @@ function startIm(active: Studio) {
       ownerProfile = value
       update()
     },
-    online: (ready) => { if (current()) active.box.onlineChanged(ready) },
+    online: ready => {
+      if (!current()) return
+      if (active.self.im?.transport === 'maiim') renewal.connection(ready)
+      active.box.onlineChanged(ready)
+    },
     roster: (peers, grants) => { if (current()) active.box.updatePeers(peers, grants) },
     expired: () => {
       if (current()) renewal.expired()

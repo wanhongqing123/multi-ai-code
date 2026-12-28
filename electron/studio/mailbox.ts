@@ -57,6 +57,12 @@ export class Mailbox {
   get connected() {
     return this.online && !this.closed && !!this.transport
   }
+  // A token rotation replaces the subscriber, not its durable queue.
+  detach() {
+    this.online = false
+    this.transport?.close()
+    this.transport = undefined
+  }
   attach(t: WorkstationSubscription) {
     if (this.closed) {
       t.close()

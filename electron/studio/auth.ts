@@ -18,7 +18,10 @@ export interface MaiGrant extends WorkstationDirectory {
   nickname?: string
   avatar?: string
 }
+// Kept only by the main process. The IM SDK receives the short-lived grant alone.
+export type Renewal = { owner: string; grant: string; token: string; self: string; human: string }
 export interface Identity {
+  renewal?: Renewal
   owner: string
   device: string
   im?: MaiGrant | TencentGrant
@@ -35,6 +38,9 @@ export function installation(dir: string) {
     writeFileSync(path, id, { flag: 'wx', mode: 0o600 })
     return id
   }
+}
+export function validRefresh(value: unknown): value is string {
+  return typeof value === 'string' && /^msr1_[A-Za-z0-9_-]{43}$/.test(value)
 }
 export function validId(s: unknown): s is string {
   return (
@@ -101,7 +107,7 @@ export class StudioLogin {
     this.cancel?.()
     this.cancel = undefined
   }
-  private async post(method: string, body: unknown) {
+  private async post(method: string, body: unknown, bearer?: string) {
     const signal = AbortSignal.timeout(10000)
     let res: Response
     try {
@@ -109,7 +115,7 @@ export class StudioLogin {
         method: 'POST',
         credentials: 'omit',
         redirect: 'error',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}) },
         body: JSON.stringify(body),
         signal
       })
@@ -139,6 +145,81 @@ export class StudioLogin {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new LoginError('invalid')
     return { status, data }
   }
+  // QR and renewal grants share exactly the same identity and roster checks.
+  private validate(status: number, data: Record<string, any>): Identity {
+    const im = data.im
+    if (
+      status !== 200 ||
+      data.app_id !== 'maistudio' ||
+      data.device_id !== this.id ||
+      !validId(data.owner_id) ||
+      !validId(im?.self) ||
+      !validId(im.human) ||
+      im.self === im.human ||
+      !Number.isSafeInteger(im.expires) ||
+      im.expires <= Date.now() ||
+      !validPeers(im.peers, this.id, im.self, im.human)
+    )
+      throw new LoginError('invalid')
+    // Legacy claims omit the transport. Do not infer a provider from a
+    // partial response, and never pass fixture credentials to a live SDK.
+    if (this.route === 'tencent') {
+      if (
+        im.transport !== undefined ||
+        im.token !== undefined ||
+        im.grants !== undefined ||
+        im.grant_id !== undefined ||
+        im.sig === 'mock-only' ||
+        (im.mock !== undefined && im.mock !== false) ||
+        !Number.isSafeInteger(im.sdkAppId) ||
+        im.sdkAppId <= 0 ||
+        typeof im.sig !== 'string' ||
+        !/^[!-~]{1,4096}$/.test(im.sig)
+      )
+        throw new LoginError('invalid')
+      im.transport = this.route
+    } else {
+      if (im.transport !== 'maiim') throw new LoginError('upgrade')
+      if (im.sig !== undefined || im.sdkAppId !== undefined) throw new LoginError('invalid')
+      if (typeof im.token !== 'string' || !/^[!-~]{1,4096}$/.test(im.token))
+        throw new LoginError('invalid')
+      // Only validate the shape here. The SDK authenticates the roster
+      // and binds operations to the grant active at creation time.
+      if (
+        (im.grant_id !== undefined && !validId(im.grant_id)) ||
+        (im.grants !== undefined &&
+          (!im.grants ||
+            typeof im.grants !== 'object' ||
+            Array.isArray(im.grants) ||
+            Object.entries(im.grants).some(
+              ([id, grant]) => !Object.hasOwn(im.peers, id) || !validId(grant)
+            ))) ||
+        (im.delivery_version >= 2 && (!im.grant_id || !im.grants))
+      )
+        throw new LoginError('invalid')
+    }
+    return { owner: data.owner_id, device: this.id, im }
+  }
+
+  async manage(method: 'renew' | 'logout', record: Renewal): Promise<Identity | undefined> {
+    if (!this.origin || this.route !== 'maiim' || !validRefresh(record.token)) return
+    try {
+      const { status, data } = await this.post(method, {
+        app_id: 'maistudio', device_id: this.id, owner_id: record.owner, grant_id: record.grant
+      }, record.token)
+      if (method === 'logout' || status === 410) return
+      const identity = this.validate(status, data)
+      const im = identity.im!
+      if (data.keep_login !== true || identity.owner !== record.owner || im.grant_id !== record.grant ||
+          im.human !== record.human || im.self !== record.self) return
+      return { ...identity, renewal: record }
+    } catch (error) {
+      // Never retry a revoked or replaced grant. Network and server failures
+      // must not discard an otherwise valid installation credential.
+      if (error instanceof LoginError && [400, 401, 403, 409].includes(error.httpStatus ?? 0)) return
+      throw error
+    }
+  }
   async start() {
     this.stop()
     if (!this.origin) {
@@ -153,7 +234,7 @@ export class StudioLogin {
       const { data: r } = await this.post('request', {
         ...base,
         device_name: this.name,
-        ...(this.route === 'maiim' ? { maiim_version: 1, maiim_required: true } : {}),
+        ...(this.route === 'maiim' ? { maiim_version: 1, maiim_required: true, keep_login: true } : {}),
         platform: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux',
         code_challenge: createHash('sha256').update(verifier).digest('base64url')
       })
@@ -204,60 +285,17 @@ export class StudioLogin {
           this.update({ status: data.status, png, code: r.display_code })
           continue
         }
-        const im = data.im
-        if (
-          status !== 200 ||
-          data.app_id !== base.app_id ||
-          data.device_id !== this.id ||
-          !validId(data.owner_id) ||
-          !validId(im?.self) ||
-          !validId(im.human) ||
-          im.self === im.human ||
-          !Number.isSafeInteger(im.expires) ||
-          im.expires <= Date.now() ||
-          !validPeers(im.peers, this.id, im.self, im.human)
-        )
-          throw new LoginError('invalid')
-        // Legacy claims omit the transport. Do not infer a provider from a
-        // partial response, and never pass fixture credentials to a live SDK.
-        if (this.route === 'tencent') {
-          if (
-            im.transport !== undefined ||
-            im.token !== undefined ||
-            im.grants !== undefined ||
-            im.grant_id !== undefined ||
-            im.sig === 'mock-only' ||
-            (im.mock !== undefined && im.mock !== false) ||
-            !Number.isSafeInteger(im.sdkAppId) ||
-            im.sdkAppId <= 0 ||
-            typeof im.sig !== 'string' ||
-            !/^[!-~]{1,4096}$/.test(im.sig)
-          )
-            throw new LoginError('invalid')
-          im.transport = this.route
-        } else {
-          if (im.transport !== 'maiim') throw new LoginError('upgrade')
-          if (im.sig !== undefined || im.sdkAppId !== undefined) throw new LoginError('invalid')
-          if (typeof im.token !== 'string' || !/^[!-~]{1,4096}$/.test(im.token))
-            throw new LoginError('invalid')
-          // Only validate the shape here. The SDK authenticates the roster
-          // and binds operations to the grant active at creation time.
-          if (
-            (im.grant_id !== undefined && !validId(im.grant_id)) ||
-            (im.grants !== undefined &&
-              (!im.grants ||
-                typeof im.grants !== 'object' ||
-                Array.isArray(im.grants) ||
-                Object.entries(im.grants).some(
-                  ([id, grant]) => !Object.hasOwn(im.peers, id) || !validId(grant)
-                ))) ||
-            (im.delivery_version >= 2 && (!im.grant_id || !im.grants))
-          )
-            throw new LoginError('invalid')
+        const identity = this.validate(status, data)
+        if (this.route === 'maiim' && r.keep_login === true && data.keep_login === true && data.refresh_token) {
+          const im = identity.im!
+          if (!im.grant_id || !validRefresh(data.refresh_token)) throw new LoginError('invalid')
+          identity.renewal = {
+            owner: identity.owner, grant: im.grant_id, self: im.self, human: im.human, token: data.refresh_token
+          }
         }
         this.cancel = undefined
         this.generation++
-        this.ready({ owner: data.owner_id, device: this.id, im })
+        this.ready(identity)
         return
       }
       if (gen === this.generation) this.update({ status: 'expired' })

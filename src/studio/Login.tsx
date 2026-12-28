@@ -84,6 +84,9 @@ export function LoginPage({ login, deviceName, run }: Props) {
     ),
     failed: login.httpStatus ? failure + '（' + login.httpStatus + '）' : failure,
     expired: '二维码已过期',
+    sessionExpired: '工作站登录已过期，请重新扫码',
+    signedOut: '工作站授权已失效，请重新扫码',
+    recovering: '正在恢复工作站登录，网络恢复后会自动重试',
     denied: '已取消登录'
   }[login.status]
   return (
@@ -99,6 +102,11 @@ export function LoginPage({ login, deviceName, run }: Props) {
             ) : (
               <DeviceDesktopIcon size={32} />
             )
+          ) : login.status === 'recovering' ? (
+            <div className="confirmed">
+              <i className="spinner" />
+              <button className="outline" onClick={() => run({ type: 'logout' })}>退出登录</button>
+            </div>
           ) : scanned ? (
             <div className="confirmed">
               <div className="success">

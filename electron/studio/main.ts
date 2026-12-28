@@ -1,13 +1,15 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { pickLocal } from './attachments'
-import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, hostname } from 'node:os'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { StudioLogin, installation, type Identity } from './auth'
+import { StudioPreferences } from './preferences'
+import { StudioRenewal } from './renewal'
 import { CodexServer, type Json } from './codex'
 import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
@@ -50,7 +52,9 @@ const route = startupRoute(process.env.MAISTUDIO_IM_TRANSPORT)
 let channel: WorkstationChannel | undefined
 let imStarted = false
 let ownerProfile: OwnerProfile | undefined
-let expires: NodeJS.Timeout | undefined
+const preferences = new StudioPreferences(
+  join(dir, 'protected'), JSON.stringify([authOrigin, device, route]), safeStorage
+)
 const picked = new Set<string>()
 const quota = new QuotaMonitor(update)
 // Keep the login window compact. Preserve the user's workspace size on logout.
@@ -72,12 +76,37 @@ const auth = new StudioLogin(
     login = l
     update()
   },
-  activate,
+  identity => renewal.signedIn(identity),
   // Route QR request, polling and cancellation through the same system
   // network settings as Electron. Never retry a one-time claim on another path.
   (url, init) => net.fetch(url, init),
   route
 )
+
+const renewal = new StudioRenewal(auth, preferences, refreshWorkspace, status => {
+  shutdown()
+  sizeWindow(false)
+  login = { status }
+  update()
+})
+
+// A renewed token must not tear down Codex, approvals, running turns or
+// the SQLite outbox. Only the authenticated transport has to be replaced.
+function refreshWorkspace(identity: Identity) {
+  const active = studio
+  if (!active) return activate(identity)
+  const current = active.self.im
+  if (!current || !authOrigin || !identity.im || active.self.owner !== identity.owner ||
+      active.self.device !== identity.device || current.grant_id !== identity.im.grant_id) return
+  const next = workstation(route, authOrigin, identity, home(identity), (url, init) => net.fetch(url, init))
+  channel = next
+  imStarted = false
+  active.box.detach()
+  current.expires = identity.im.expires
+  active.box.updatePeers(identity.im.peers, identity.im.grants)
+  if (access?.phase === 'ready') startIm(active)
+  update()
+}
 
 function update() {
   if (!win || win.isDestroyed()) return
@@ -109,7 +138,6 @@ function shutdown() {
   dismissFullAccess()
   quota.reset()
   auth.stop()
-  clearTimeout(expires)
   access?.close()
   access = undefined
   imStarted = false
@@ -159,7 +187,8 @@ function activate(identity: Identity) {
           properties: ['openFile']
         })
         if (!result.canceled && active === studio && access?.phase === 'ready') return result.filePaths[0]
-      }
+      },
+      preferences
     )
   } catch (error) {
     db.close()
@@ -167,46 +196,29 @@ function activate(identity: Identity) {
   }
   studio = active
   storage = db
-  if (identity.im) {
-    const expire = () => {
-      if (studio !== active) return
-      const remaining = identity.im!.expires - Date.now()
-      if (remaining > 0) {
-        expires = setTimeout(expire, Math.min(remaining, 86400000))
-        return
-      }
-      shutdown()
-      sizeWindow(false)
-      login = { status: 'expired' }
-      update()
-    }
-    expire()
-  }
   if (studio === active) void connect(active)
 }
 
 function startIm(active: Studio) {
   if (!channel || imStarted) return
   imStarted = true
-  const transport = channel.subscribe({
-    readCommand: target => studio === active ? active.readCommand(target) : undefined,
+  const source = channel
+  const current = () => studio === active && channel === source
+  const transport = source.subscribe({
+    readCommand: target => current() ? active.readCommand(target) : undefined,
     profile(value) {
-      if (studio !== active) return
+      if (!current()) return
       ownerProfile = value
       update()
     },
-    online: (ready) => active.box.onlineChanged(ready),
-    roster: (peers, grants) => active.box.updatePeers(peers, grants),
+    online: (ready) => { if (current()) active.box.onlineChanged(ready) },
+    roster: (peers, grants) => { if (current()) active.box.updatePeers(peers, grants) },
     expired: () => {
-      if (studio !== active) return
-      shutdown()
-      sizeWindow(false)
-      login = { status: 'expired' }
-      update()
+      if (current()) renewal.expired()
     },
     receive(from, data, file) {
       // Leave delivery unacknowledged if Codex needs a fresh sign-in.
-      if (studio !== active || access?.phase !== 'ready') throw Error('工作区暂不可用')
+      if (!current() || access?.phase !== 'ready') throw Error('工作区暂不可用')
       return active.box.receive(from, data, file)
     }
   })
@@ -323,6 +335,7 @@ async function invoke(a: Action): Promise<string | undefined> {
     return
   }
   if (a.type === 'logout') {
+    renewal.logout()
     shutdown()
     sizeWindow(false)
     login = { status: 'offline' }
@@ -331,6 +344,7 @@ async function invoke(a: Action): Promise<string | undefined> {
   }
   if (!studio) {
     if (a.type === 'qr') {
+      renewal.logout()
       void auth.start()
       return
     }
@@ -475,7 +489,10 @@ app.on('second-instance', () => {
   win?.show()
   win?.focus()
 })
-app.on('before-quit', shutdown)
+app.on('before-quit', () => {
+  renewal.stop()
+  shutdown()
+})
 app.on('window-all-closed', () => app.quit())
 app.whenReady().then(() => {
   const mac = process.platform === 'darwin'
@@ -508,8 +525,8 @@ app.whenReady().then(() => {
   })
   win.once('ready-to-show', () => win.show())
   win.webContents.on('did-finish-load', () => {
-    if (!studio) void auth.start()
-    else update()
+    if (studio) update()
+    else if (route !== 'maiim' || !authOrigin || !renewal.restore()) void auth.start()
   })
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL)
     void win.loadURL(process.env.ELECTRON_RENDERER_URL)

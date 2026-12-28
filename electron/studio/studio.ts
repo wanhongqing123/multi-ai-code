@@ -11,6 +11,7 @@ import { nextOccurrence, scheduleLabel } from './scheduleTime'
 import type { Schedule, ScheduleRequest } from './types'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
+import type { StudioPreferences } from './preferences'
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, ApprovalSelection, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
@@ -67,8 +68,8 @@ function executionPolicy(mode: ApprovalMode) {
 // Every model notification is resolved by the native thread ID, never by cwd.
 export class Studio {
   models: Model[] = []
-  // Approval choices are local to this process, never restored from a
-  // workspace file, IM packet, or model tool argument.
+  // Confirmations are restored only from protected host preferences,
+  // never from a workspace, incoming message or model argument.
   readonly approvals = new Map<string, ApprovalMode>()
   // The toolbar and turn/start must agree even when an incoming job takes
   // over a local session. Never infer permissions from the latest bubble:
@@ -108,7 +109,8 @@ export class Studio {
     private save: (s: State, writes: Writes) => void,
     private notify: () => void,
     private canSchedule: () => boolean = () => true,
-    private chooseShare?: (thread: Thread, suggestion?: string) => Promise<string | undefined>
+    private chooseShare?: (thread: Thread, suggestion?: string) => Promise<string | undefined>,
+    private preferences?: Pick<StudioPreferences, 'restore' | 'select'>
   ) {
     this.box = new Mailbox(
       self,
@@ -146,6 +148,11 @@ export class Studio {
   }
   private catalogReady?: Promise<void>
   attach(server: Server, catalogReady?: Promise<void>) {
+    // Restore before pumping queued work, even after a Codex reconnect.
+    if (this.preferences) {
+      const saved = this.preferences.restore(this.self.owner, this.data.threads)
+      for (const [id, mode] of saved) this.approvals.set(id, mode)
+    }
     this.catalogReady = catalogReady
     this.server = server
     clearInterval(this.alarm)
@@ -629,6 +636,7 @@ export class Studio {
       case 'approvalMode': {
         if (!['ask', 'review', 'full'].includes(action.mode)) throw Error('未知的审批模式')
         if (this.data.active[t.id] || this.data.queues[t.id].length) throw Error('请等待会话空闲')
+        this.preferences?.select(this.self.owner, t, action.mode)
         this.approvals.set(t.id, action.mode)
         this.notify()
         break

@@ -135,6 +135,7 @@ export type Login = {
   httpStatus?: number
   localAllowed?: boolean
   status: 'offline' | 'pending' | 'scanned' | 'expired' | 'denied' | 'failed'
+    | 'recovering' | 'signedOut' | 'sessionExpired'
   png?: string
   code?: string
 }

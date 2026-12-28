@@ -109,7 +109,9 @@ async function test() {
   const launch = (dir) =>
     electron.launch({
       executablePath: require('electron'),
-      args: [c2c ? root : process.cwd()],
+      // Renewable logins use OS protection. Never access the developer's
+      // real Keychain while driving simulated phone accounts on macOS.
+      args: [...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), c2c ? root : process.cwd()],
       env: {
         PATH: process.env.PATH,
         USER: process.env.USER,
@@ -506,6 +508,28 @@ async function test() {
     assert.equal(await page.locator('.account-avatar i.online').count(), 1)
     assert.equal(calls, voice ? 6 : 4)
     console.log('MaiIM same owner, concurrent installations, live discovery and peer result passed')
+    // Reopen the second installation without scanning another QR. A local
+    // answer belongs in account history, never in the executable inbox.
+    await sibling.close()
+    sibling = await launch(dir)
+    const resumed = await sibling.firstWindow()
+    await resumed.locator('.account-avatar i.online').waitFor({ timeout: 60000 })
+    await resumed.locator('.projects .session').filter({ hasText: '第二台电脑' }).click()
+    const field = resumed.locator('footer textarea')
+    await field.fill(text + ' LOCAL_INPUT_ONLY')
+    await field.press('Enter')
+    const deadline = Date.now() + 60000
+    let rows = []
+    while (Date.now() < deadline) {
+      rows = (await api('maiim/history', { after: 0 })).rows.filter(row => row.deviceId === second)
+      if (rows.length) break
+      await resumed.waitForTimeout(250)
+    }
+    assert.deepEqual(rows.map(row => row.text), [answer])
+    assert.match(rows[0].turnId, /^desktop-/)
+    assert(!JSON.stringify(rows).includes('LOCAL_INPUT_ONLY'))
+    assert.equal(calls, voice ? 7 : 5)
+    console.log('MaiIM restored login and desktop-only reply history passed')
   }
   console.log('Swift ↔ Electron image, document, session isolation and byte-preserving share passed')
   console.log('Swift list, input, receipt, progress, result, UTF-8, routing and duplicate delivery passed')

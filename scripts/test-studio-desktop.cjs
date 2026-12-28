@@ -200,7 +200,8 @@ const start = async () => {
   }
   app = await electron.launch({
     executablePath: require('electron'),
-    args: [process.cwd()],
+    // Keep the isolated fixture out of the developer's login keychain.
+    args: [...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), process.cwd()],
     env,
     timeout: 25000
   })
@@ -591,7 +592,11 @@ const test = async () => {
   scanned = false
   await start()
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
+  // Restart must restore each choice independently, before the next turn.
+  await page.locator('.projects .session').filter({ hasText: '消息队列修复' }).click()
+  await page.getByTitle('审批方式').filter({ hasText: '帮我批准' }).waitFor()
   await page.locator('.session').filter({ hasText: '扫码登录' }).click()
+  await page.getByTitle('审批方式').filter({ hasText: '请求批准' }).waitFor()
   await ok('B')
   await input('D')
   await ok('D')

@@ -258,6 +258,8 @@ const checkTextAlignment = async () => {
   const metrics = await page.evaluate(() => {
     const stream = document.querySelector('.stream')
     const editor = document.querySelector('.composer textarea')
+    const chat = document.querySelector('.chat').getBoundingClientRect()
+    const composer = document.querySelector('footer .composer').getBoundingClientRect()
     const range = document.createRange()
     range.selectNodeContents(document.querySelector('article .prose p'))
     const style = getComputedStyle(editor)
@@ -267,8 +269,13 @@ const checkTextAlignment = async () => {
     stream.style.scrollbarGutter = 'stable'
     const reserved = range.getBoundingClientRect().left
     stream.style.removeProperty('scrollbar-gutter')
-    return { before, reserved, caret }
+    return { before, reserved, caret, width: chat.width, left: composer.left - chat.left,
+      right: chat.right - composer.right }
   })
+  // Opening the inspector changes the available pane width. Closing it
+  // should give the space back to the conversation, not the margins.
+  assert(Math.abs(metrics.left - metrics.right) < 0.5, JSON.stringify(metrics))
+  assert(metrics.left <= metrics.width * 0.05, JSON.stringify(metrics))
   for (const left of [metrics.before, metrics.reserved])
     assert(Math.abs(left - metrics.caret) < 0.5, JSON.stringify(metrics))
 }

@@ -554,15 +554,17 @@ header button {
 }
 .chat {
   container-type: inline-size;
-  --chat-gutter: clamp(20px, 3.2vw, 54px);
+  /* Use the space left after both sidebars. Leave room for message
+     navigation on narrow panes without capping the column on wide screens. */
+  --chat-gutter: clamp(20px, 4cqi, 96px);
   --composer-border: 1px;
   --composer-padding: 12px;
   --editor-padding: 5px;
 }
 article,
 footer {
-  /* Center both columns on the chat pane, even if only the transcript scrolls. */
-  margin: auto max(0px, (100cqi - 890px) / 2);
+  /* Both edges use the same gutter even when only the transcript scrolls. */
+  margin: auto 0;
   padding: 24px var(--chat-gutter);
   min-height: 100%;
 }

@@ -2001,10 +2001,16 @@ it('keeps session-addressed Tencent files out of active project execution', () =
   expect(extractTencentImFileMessages({ data: [original] })).toHaveLength(0)
   expect(extractTencentImMessageParts(original).image?.imageUrl).toBe(msg.payload.fileUrl)
   expect(extractTencentImMessageParts({ ...msg, cloudCustomData: meta }).image).toBeNull()
-  for (const studio of [null, { ns: 'maistudio.session', v: 1, kind: 'input' }]) {
+  // A captionless v1 attachment still belongs exclusively to its Studio session.
+  const input = { ns: 'maistudio.session', v: 1, kind: 'input' }
+  for (const studio of [null, input, { ...input, text: '' }]) {
     const cloudCustomData = JSON.stringify({ ...JSON.parse(meta), studio })
-    const routed = { ...msg, cloudCustomData }
-    expect(extractTencentImFileMessages({ data: [routed] })).toHaveLength(0)
-    expect(extractTencentImMessageParts(routed).file).toBeNull()
+    for (const message of [msg, original]) {
+      const routed = { ...message, cloudCustomData }
+      expect(extractTencentImImageMessages({ data: [routed] })).toHaveLength(0)
+      expect(extractTencentImMessageParts(routed).image).toBeNull()
+      expect(extractTencentImFileMessages({ data: [routed] })).toHaveLength(0)
+      expect(extractTencentImMessageParts(routed).file).toBeNull()
+    }
   }
 })

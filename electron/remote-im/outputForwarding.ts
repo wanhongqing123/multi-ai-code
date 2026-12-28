@@ -517,7 +517,11 @@ export function forwardRemoteImStructuredFinalOutput(
     return 0
   }
 
-  const step = snapshot(sessionId, turnId ?? state.currentTurn ?? state.taskId ?? '', textPart(messageId ?? randomUUID(), buffer))
+  const step = snapshot(
+    sessionId,
+    turnId ?? state.currentTurn ?? state.taskId ?? '',
+    textPart(messageId ?? randomUUID(), buffer)
+  )
   const sent = sendConversationText(step, state, deps, true)
   if (sent > 0) {
     deps.messagesChanged(state.projectId)
@@ -567,7 +571,11 @@ export function forwardRemoteImStructuredAssistantOutput(
     return 0
   }
 
-  const step = snapshot(sessionId, turnId ?? state.currentTurn ?? state.taskId ?? '', textPart(partId ?? messageId ?? randomUUID(), candidate))
+  const step = snapshot(
+    sessionId,
+    turnId ?? state.currentTurn ?? state.taskId ?? '',
+    textPart(partId ?? messageId ?? randomUUID(), candidate)
+  )
   const sent = sendConversationText(step, state, deps)
   if (sent > 0) {
     if (eventId) {

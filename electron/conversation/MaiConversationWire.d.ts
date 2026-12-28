@@ -29,6 +29,7 @@ export type StudioStep = Omit<ConversationSnapshot, "quote" | "parts"> & {
     readonly fragment?: Readonly<{index:number; count:number}>;
     readonly parts: readonly [
         Extract<ConversationPart, {kind:"text"}> |
-        (Extract<ConversationPart, {kind:"tool"}> & {readonly state:"completed"|"error"|"canceled"|"declined"|"unknown"})
+        (Extract<ConversationPart, {kind:"tool"}> &
+            {readonly state:"completed"|"error"|"canceled"|"declined"|"unknown"})
     ];
 };

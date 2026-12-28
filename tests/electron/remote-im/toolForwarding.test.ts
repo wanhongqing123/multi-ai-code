@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { AicliJsonValue, AicliToolEvent } from '../../../electron/aicli/toolEvents.js'
 import {
-  completedToolStep, createRemoteImToolForwardingQueue, encodeRemoteImToolFrames, isRemoteImToolFrame, resolveRemoteImToolRoute,
+  completedToolStep, createRemoteImToolForwardingQueue, encodeRemoteImToolFrames,
+  isRemoteImToolFrame, resolveRemoteImToolRoute,
   type RemoteImToolRoute, type RemoteImToolRouteContext
 } from '../../../electron/remote-im/toolForwarding.js'
 

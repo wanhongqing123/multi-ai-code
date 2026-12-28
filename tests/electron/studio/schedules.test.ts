@@ -96,8 +96,10 @@ it('coalesces missed occurrences, queues behind interactive work and does not in
   expect(h.data.queues[t.id]).toHaveLength(1)
   expect(task.nextRun).toBeGreaterThan(now)
   expect(task.lastStatus).toBe('queued')
+  expect(h.approvalFor(t.id)).toEqual({ mode: 'full' })
   done()
   await flush()
+  expect(h.approvalFor(t.id)).toEqual({ mode: 'ask', source: 'schedule' })
   expect(calls.at(-1)).toMatchObject({
     method: 'turn/start',
     params: {
@@ -114,6 +116,7 @@ it('coalesces missed occurrences, queues behind interactive work and does not in
   done()
   await flush()
   expect(task.lastStatus).toBe('completed')
+  expect(h.approvalFor(t.id)).toEqual({ mode: 'full' })
   expect(t.items.filter((m) => m.source === 'schedule')).toHaveLength(1)
   h.close()
 })

@@ -95,7 +95,9 @@ function update() {
     retrying: ready ? [...ready.retrying] : undefined,
     models: ready?.models,
     weekly: ready ? quota.value : undefined,
-    approvals: ready ? Object.fromEntries(ready.approvals) : undefined,
+    approvals: ready
+      ? Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.approvalFor(id)]))
+      : undefined,
     problem: access?.error || problem,
     codex: access?.phase ?? 'disconnected',
     threads: ready?.data.threads ?? [],

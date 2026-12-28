@@ -403,6 +403,7 @@ it('applies reviewer and sandbox per local turn, isolating IM and other sessions
   await h.handle({ type: 'approvalMode', id: a, mode: 'review' })
   expect(await submit(a)).toMatchObject({ approvalsReviewer: 'auto_review', approvalPolicy: 'on-request' })
   await h.handle({ type: 'approvalMode', id: a, mode: 'full' })
+  expect(h.approvalFor(a)).toEqual({ mode: 'full' })
   expect(await submit(a)).toMatchObject({
     approvalPolicy: 'never',
     sandboxPolicy: { type: 'dangerFullAccess' }
@@ -413,12 +414,20 @@ it('applies reviewer and sandbox per local turn, isolating IM and other sessions
   })
   h.box.receive('A', encode(frame(phone, h.box.addr(a), 'input', 'remote')))
   await tick()
+  expect(h.approvalFor(a)).toEqual({ mode: 'ask', source: 'im' })
   expect(calls.at(-1)?.p).toMatchObject({
     approvalPolicy: 'on-request',
     approvalsReviewer: 'user',
     sandboxPolicy: { type: 'workspaceWrite', networkAccess: false }
   })
   await expect(h.handle({ type: 'approvalMode', id: a, mode: 'full' })).rejects.toThrow()
+  // Typing locally while the phone job is running must not relabel the active command.
+  await h.input(h.thread(a), 'local follow-up')
+  expect(h.approvalFor(a)).toEqual({ mode: 'ask', source: 'im' })
+  done(h, a, 'ok')
+  await tick()
+  expect(h.approvalFor(a)).toEqual({ mode: 'full' })
+  expect(calls.at(-1)?.p).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } })
   done(h, a, 'ok')
   h.disconnect('disconnected')
   expect(h.approvals.size).toBe(0)

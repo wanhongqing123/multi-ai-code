@@ -7,13 +7,13 @@ import {
   UndoIcon,
   ZapIcon
 } from '@primer/octicons-react'
-import type { Action, ApprovalMode, Model, Thread, WeeklyQuota } from '../../electron/studio/types'
+import type { Action, ApprovalMode, ApprovalSelection, Model, Thread, WeeklyQuota } from '../../electron/studio/types'
 
 type Run = (a: Action) => Promise<string | undefined>
 const modes: Record<ApprovalMode, [string, string]> = {
   ask: ['请求批准', '越出工作区或需要联网时询问'],
   review: ['帮我批准', '由 Codex 审核，必要时再询问'],
-  full: ['完全访问权限', '本机任务可访问工作区外的文件和网络']
+  full: ['完全访问权限', '本机任务可访问工作区外的文件和网络。远程消息和定时任务仍需审批']
 }
 const effortNames: Record<string, string> = {
   none: '无',
@@ -222,15 +222,18 @@ export function WeeklyUsage({ weekly, run }: { weekly?: WeeklyQuota; run: Run })
 
 export function ApprovalPicker({
   id,
-  mode = 'ask',
+  selection,
   run,
   disabled
 }: {
   id: string
-  mode?: ApprovalMode
+  selection?: ApprovalSelection
   run: Run
   disabled: boolean
 }) {
+  // Keep the local preference intact while the running task owns the label.
+  const { mode = 'ask', source } = selection ?? {}
+  const origin = source && { im: '手机', peer: '协作', schedule: '定时' }[source]
   return (
     <Popup
       title="审批方式"
@@ -239,6 +242,7 @@ export function ApprovalPicker({
       button={
         <>
           <ShieldCheckIcon size={15} />
+          {origin && origin + ' · '}
           {mode === 'full' ? '完全访问' : modes[mode][0]}
         </>
       }

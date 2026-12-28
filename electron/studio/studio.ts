@@ -11,7 +11,7 @@ import { nextOccurrence, scheduleLabel } from './scheduleTime'
 import type { Schedule, ScheduleRequest } from './types'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
-import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, Extras } from './types'
+import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, ApprovalSelection, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
 type Write = { sessionId: string; png?: string; images?: string[]; audio?: string[] }
@@ -70,6 +70,15 @@ export class Studio {
   // Approval choices are local to this process, never restored from a
   // workspace file, IM packet, or model tool argument.
   readonly approvals = new Map<string, ApprovalMode>()
+  // The toolbar and turn/start must agree even when an incoming job takes
+  // over a local session. Never infer permissions from the latest bubble:
+  // it may already belong to the next queued job.
+  approvalFor(id: string): ApprovalSelection {
+    const job = this.data.active[id]
+    if (job?.origin) return { mode: 'ask', source: same(job.origin.from, phone) ? 'im' : 'peer' }
+    if (job?.scheduleId) return { mode: 'ask', source: 'schedule' }
+    return { mode: this.approvals.get(id) ?? 'ask' }
+  }
   // Transient network state belongs to this connection, never SQLite or IM.
   readonly retrying = new Set<string>()
   readonly box: Mailbox
@@ -495,7 +504,7 @@ export class Studio {
           : job.text
       // The upstream turn API retains overrides. Explicitly restore all three
       // settings for IM/collaboration jobs and for a return to the default.
-      const mode = job.origin || job.scheduleId ? 'ask' : (this.approvals.get(t.id) ?? 'ask')
+      const { mode } = this.approvalFor(t.id)
       // Explicitly end Plan on the next ordinary request. Otherwise the
       // upstream session would inherit the prior collaboration mode.
       const planning = !!job.additions?.plan

@@ -93,6 +93,8 @@ export type Model = {
 }
 export type WeeklyQuota = { remaining: number; resetsAt?: number }
 export type ApprovalMode = 'ask' | 'review' | 'full'
+// UI-only description of the selected local policy or the active job override.
+export type ApprovalSelection = { mode: ApprovalMode; source?: 'im' | 'peer' | 'schedule' }
 export type Thread = {
   id: string
   name: string
@@ -143,7 +145,7 @@ export type Snapshot = {
   fullScreen: boolean
   codexHome?: string
   weekly?: WeeklyQuota
-  approvals?: Record<string, ApprovalMode>
+  approvals?: Record<string, ApprovalSelection>
   deviceName: string
   login?: Login
   account?: string

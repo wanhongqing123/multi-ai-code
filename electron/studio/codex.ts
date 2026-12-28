@@ -130,9 +130,9 @@ export class CodexServer implements Server {
         () => {
           this.waiting.delete(id)
           reject(Error('请求超时，执行状态未知：' + method))
-          // A catalog or quota lookup has no side effects. Its timeout must not interrupt
-          // active turns or sign the user out.
-          if (background) return
+          // A history resume may be speculative and has not submitted a
+          // turn. Its timeout must not interrupt other chats or sign out.
+          if (background || method === 'thread/resume') return
           // A lost turn/start response must never be retried as a second turn.
           this.close()
         },

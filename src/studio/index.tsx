@@ -52,7 +52,7 @@ declare global {
 }
 const labels: Record<Status, string> = {
   idle: '空闲',
-  starting: '启动中',
+  starting: '发送中',
   running: '运行中',
   question: '待回复',
   approval: '待审批',
@@ -390,6 +390,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const threads = s.threads
   const ownerName = s.ownerProfile?.nickname || s.account || '本地工作区'
   const t = threads.find((r) => r.id === id)
+  // Resume just the selected history while the user reads or types. A
+  // failure leaves history usable and the next send retries preparation.
+  useEffect(() => {
+    if (id) void window.studio.invoke({ type: 'prepare', id }).catch(() => {})
+  }, [id])
   const [branch, setBranch] = useState('')
   useEffect(() => {
     let stale = false
@@ -601,7 +606,12 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             </button>
           </div>
           <nav>
-            {/* Creation stays in the empty state and on each project row. */}
+            {/* The global entry and shortcut deliberately leave the project
+                unset. Only the project-row plus preselects a directory. */}
+            <button onClick={() => create()} aria-keyshortcuts="Meta+N Control+N">
+              <PlusIcon />
+              新建会话
+            </button>
             <button className={!t ? 'selected' : ''} onClick={() => open('')}>
               <AppsIcon />
               工作台

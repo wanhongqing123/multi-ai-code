@@ -222,10 +222,17 @@ const start = async () => {
   }, project)
 }
 const open = async (name) => {
-  // The empty state creates the first project. Later sessions use the project row.
-  assert.equal(await page.locator('nav').getByText('新建会话').count(), 0)
+  // Global creation must stay reachable with an open chat and must not
+  // silently inherit the active project. The row plus still preselects it.
+  const globalCreate = page.locator('nav').getByRole('button', { name: '新建会话' })
+  await globalCreate.waitFor()
   const projectAdd = page.getByTitle('在此项目新建会话')
   if (await projectAdd.count()) {
+    await globalCreate.click()
+    assert.equal(await page.locator('dialog select').inputValue(), '')
+    await page.locator('dialog input').fill('尚未选择项目')
+    assert(await page.locator('dialog .primary').isDisabled())
+    await page.locator('dialog').getByText('取消', { exact: true }).click()
     await projectAdd.first().click()
     assert.equal(await page.locator('dialog select').inputValue(), project)
   } else {

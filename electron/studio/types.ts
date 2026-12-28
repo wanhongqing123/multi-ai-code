@@ -183,6 +183,7 @@ export type Action =
   | { type: 'sharePhone'; id: string }
   | { type: 'sketch'; id: string; message: string }
   | { type: 'reference'; id: string; folder?: boolean }
+  | { type: 'prepare'; id: string }
   | { type: 'branch'; id: string }
   | { type: 'stop'; id: string }
   | { type: 'reply'; id: string; prompt: string; allow: boolean; answers?: Record<string, string> }

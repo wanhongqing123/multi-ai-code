@@ -756,3 +756,75 @@ it('preserves step positions when a declined tool finishes after the next public
   expect(steps.map(p=>p.parts[0].state ?? p.parts[0].text)).toEqual(['declined','checking','error'])
   expect(JSON.stringify(steps)).not.toContain('private-')
 })
+
+// Opening history can overlap the first submission. Both must share the
+// same native resume and only an explicit input may issue turn/start.
+it('prepares an opened session once and reuses the in-flight resume for a greeting', async () => {
+  const h = start()
+  const id = h.create('/repo', 'old')
+  const t = h.thread(id)
+  await h.handle({ type: 'prepare', id })
+  expect(calls).toHaveLength(0)
+  t.threadId = 'history'
+  const opening = h.handle({ type: 'prepare', id })
+  const again = h.handle({ type: 'prepare', id })
+  expect(calls.map(c => c.method)).toEqual(['thread/resume'])
+  await h.input(t, '你好')
+  await Promise.all([opening, again])
+  await tick()
+  expect(calls.map(c => c.method)).toEqual(['thread/resume', 'turn/start'])
+  expect(calls[0].p).toMatchObject({ threadId: 'history', excludeTurns: true, cwd: '/repo' })
+  done(h, id, 'hi')
+  await h.handle({ type: 'prepare', id })
+  await h.input(t, 'again')
+  await tick()
+  expect(calls.map(c => c.method)).toEqual(['thread/resume', 'turn/start', 'turn/start'])
+  h.close()
+})
+
+it('keeps history readable after a failed resume and retries on the next send only', async () => {
+  const h = start()
+  const id = h.create('/repo', 'offline')
+  const t = h.thread(id)
+  t.threadId = 'restored'
+  const request = vi.fn(async (method: string) => {
+    if (method === 'thread/resume') return { thread: { id: 'restored' } }
+    return { turn: { id: 'next' } }
+  })
+  request.mockRejectedValueOnce(Error('offline'))
+  h.attach({ close() {}, call: request })
+  await expect(h.handle({ type: 'prepare', id })).rejects.toThrow('offline')
+  expect(t.items).toEqual([])
+  expect(t.status).toBe('idle')
+  await h.input(t, 'retry')
+  await tick()
+  expect(request.mock.calls.map(([m]) => m)).toEqual(['thread/resume', 'thread/resume', 'turn/start'])
+  expect(h.data.active[id].turn).toBe('next')
+  h.close()
+})
+
+it('does not resume a goal or accept a late background reply after reconnect', async () => {
+  const h = start()
+  const id = h.create('/repo', 'old')
+  const t = h.thread(id)
+  t.threadId = 'old'
+  t.goal = { objective: 'test', status: 'active' }
+  await h.handle({ type: 'prepare', id })
+  expect(calls).toHaveLength(0)
+  delete t.goal
+  let resolve!: (data: Json) => void
+  const call = vi.fn(async () => ({ thread: { id: 'old' }, model: 'current' } as Json))
+  call.mockImplementationOnce(() => new Promise<Json>(r => { resolve = r }))
+  const server = { close() {}, call }
+  h.attach(server)
+  const stale = h.handle({ type: 'prepare', id })
+  h.disconnect('offline')
+  h.attach(server)
+  await h.handle({ type: 'prepare', id })
+  resolve({ thread: { id: 'old' }, model: 'stale' })
+  await expect(stale).rejects.toThrow('连接已变更')
+  await h.handle({ type: 'prepare', id })
+  expect(t.model).toBe('current')
+  expect(call).toHaveBeenCalledTimes(2)
+  h.close()
+})

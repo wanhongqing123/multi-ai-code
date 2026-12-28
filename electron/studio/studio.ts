@@ -73,7 +73,9 @@ export class Studio {
   readonly retrying = new Set<string>()
   readonly box: Mailbox
   private catalogs = new Map<string, Map<string, NativeEntry>>()
-  private loaded = new Set<string>()
+  // One pending or completed initialization per session and connection.
+  // A send can arrive while the renderer is still opening the history.
+  private loaded = new Map<string, Promise<void>>()
   private callbacks = new Map<string, { thread: Thread; reply: Respond; prompt: Prompt }>()
   private starting = new Set<string>()
   private closed = false
@@ -141,7 +143,9 @@ export class Studio {
     clearInterval(this.alarm)
     if (this.closed) return
     this.server = undefined
-    this.loaded.clear()
+    // A login change may reuse the same app-server. Discard the old
+    // connection's cache so late replies cannot change the new session.
+    this.loaded = new Map()
     this.catalogs.clear()
     this.approvals.clear()
     for (const t of this.data.threads) if (this.data.active[t.id]) this.finish(t, 'interrupted', reason)
@@ -365,13 +369,16 @@ export class Studio {
       this.persist()
     }
   }
-  private async ensureThread(t: Thread, s: Server) {
+  private ensureThread(t: Thread, s: Server): Promise<void> {
+    const cache = this.loaded
+    const existing = cache.get(t.id)
+    if (existing) return existing
     const opts = { cwd: t.cwd, model: t.model, sandbox: 'workspace-write', approvalPolicy: 'on-request' }
-    if (!this.loaded.has(t.id)) {
-      const r = t.threadId
-        ? await s.call('thread/resume', { ...opts, threadId: t.threadId, excludeTurns: true })
-        : await s.call('thread/start', { ...opts, dynamicTools: tools })
-      if (this.closed || this.server !== s) throw Error('连接已变更')
+    const request = t.threadId
+      ? s.call('thread/resume', { ...opts, threadId: t.threadId, excludeTurns: true })
+      : s.call('thread/start', { ...opts, dynamicTools: tools })
+    const ready = request.then((r) => {
+      if (this.closed || this.server !== s || this.loaded !== cache) throw Error('连接已变更')
       const id = r.thread?.id
       if (
         !id ||
@@ -382,9 +389,13 @@ export class Studio {
       t.threadId = id
       t.model = t.model || r.model
       t.effort = t.effort || r.reasoningEffort
-      this.loaded.add(t.id)
       this.persist()
-    }
+    })
+    cache.set(t.id, ready)
+    // A failed preparation is not a submitted turn. The next explicit send
+    // can try again, while any current waiter still receives the failure.
+    void ready.catch(() => cache.delete(t.id))
+    return ready
   }
 
   // An active goal may start its own native turn. Never duplicate it by
@@ -572,6 +583,12 @@ export class Studio {
   async handle(action: Extract<Action, { id: string }>) {
     const t = this.thread(action.id)
     switch (action.type) {
+      case 'prepare':
+        // Opening existing history can overlap typing. Never create an
+        // empty native thread, start a turn or wake an autonomous goal here.
+        if (this.server && !this.closed && t.threadId && !this.data.active[t.id] && !t.goal)
+          await this.ensureThread(t, this.server)
+        break
       case 'rename':
         t.name = label(action.name)
         this.persist()

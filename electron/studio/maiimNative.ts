@@ -68,7 +68,9 @@ export function openMaiIM(
     if (!readCommand || !im.grant_id || query.grant !== im.grant_id || query.device !== device ||
         typeof query.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(query.requestId) ||
         ![query.session, query.turn, query.item].every(x => typeof x === 'string' && x.length <= 96)) return
-    const value = readCommand({ device, grant: im.grant_id, session: query.session, turn: query.turn, item: query.item })
+    const value = readCommand({
+      device, grant: im.grant_id, session: query.session, turn: query.turn, item: query.item
+    })
     await request(origin + '/v1/auth/studio/maiim/detail-reply', {
       method: 'POST', credentials: 'omit', redirect: 'error',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + im.token },

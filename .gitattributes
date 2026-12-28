@@ -3,3 +3,6 @@
 # vitest 挂），整个测试文件收集失败、16 条测试静默不跑。Windows 上
 # core.autocrlf=true 会把它检出成 CRLF，所以必须在这里钉死 LF。
 bin/imcli.mjs text eol=lf
+
+# 临时 Codex 检出使用 LF。禁止 Windows 改写补丁上下文和空行，否则 git apply 会拒绝补丁。
+scripts/patches/codex-im-voice.patch text eol=lf

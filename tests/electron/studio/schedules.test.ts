@@ -111,8 +111,13 @@ it('coalesces missed occurrences and uses the session mode when the queued sched
   expect(tool({ operation: 'create', ...spec })[0].success).toBe(false)
   h.tick(task.nextRun!)
   expect(h.data.queues[t.id]).toHaveLength(0)
+  // Owner corrections may steer without inheriting control of the scheduler.
   await h.input(t, 'follow up')
-  expect(h.data.queues[t.id]).toHaveLength(1)
+  expect(h.data.queues[t.id]).toHaveLength(0)
+  expect(calls.at(-1)).toMatchObject({
+    method: 'turn/steer', params: { expectedTurnId: h.data.active[t.id].turn }
+  })
+  expect(tool({ operation: 'create', ...spec })[0].success).toBe(false)
   done()
   await flush()
   expect(task.lastStatus).toBe('completed')

@@ -46,6 +46,7 @@ import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard } from './Schedules'
 import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
+import { DeliveryStatus, TaskOrigin, TaskQueue } from './TaskQueue'
 import { Timeline } from './Activity'
 import { LoginPage, CodexLogin } from './Login'
 import { RetryHint, retryLabel, retryTitle } from './RetryHint'
@@ -234,14 +235,15 @@ function ReplyActions({ busy, fork }: { busy: boolean; fork: () => void }) {
   )
 }
 
-function Transcript({ item, thread, connected = false, run }: {
+function Transcript({ item, thread, connected = false, run, position }: {
+  position?: number
   item: TranscriptItem
   connected?: boolean
   thread?: string
   run: Run
 }) {
-  // Queue progress belongs to the session header. Preserve failure notices
-  // and final peer receipts, including when replaying older saved messages.
+  // Incoming inputs have a position in our queue. Outgoing peer receipts
+  // describe delivery to another host, not a position on this one.
   const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
   if (item.kind === 'assistant') {
     const source = thread && item.source === 'codex' && item.status === 'completed'
@@ -264,7 +266,7 @@ function Transcript({ item, thread, connected = false, run }: {
           ) : (
             item.text
           ))}
-        {feedback && <small>{feedback}</small>}
+        <DeliveryStatus status={item.status} position={position} />
       </div>
     )
   if (thread && isFileShare(item)) return <SharedFiles item={item} thread={thread} />
@@ -639,6 +641,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     } else if (await run({ type: 'rename', id: editing, name })) close()
   }
   const changes = changedFiles(t?.items ?? [])
+  const waiting = s.queues?.[id] ?? []
+  const positions = new Map(waiting.map((job, i) => [job.message, i + 1]))
   const peers = () => {
     // The header opens the same contact picker as the composer’s @ button.
     peerTrigger.current?.focus()
@@ -784,7 +788,9 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           )}
           {t && (
             <div className="push row">
+              {active(t) && <TaskOrigin thread={t} />}
               <StatusView t={t} retry={s.retrying?.[t.id]} />
+              <TaskQueue key={id} thread={t} waiting={waiting} run={run} />
               <i className="separator" />
               <button className="pane-toggle" onClick={peers} title="协作会话">
                 <PeopleIcon />
@@ -885,7 +891,10 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                           />
                         ) : (
                           <React.Fragment key={item.id}>
-                            <Transcript item={item} thread={id} connected={s.connected} run={run} />
+                            <Transcript
+                              item={item} thread={id} connected={s.connected} run={run}
+                              position={positions.get(item.id)}
+                            />
                             {points.has(item.id) &&
                               <ReplyActions busy={forking === item.id} fork={() => void fork(item.id)} />}
                           </React.Fragment>

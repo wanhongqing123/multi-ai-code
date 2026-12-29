@@ -377,6 +377,9 @@ const test = async () => {
     const box = page.locator('footer .composer')
     const area = box.locator(':scope > textarea')
     await area.fill('保留草稿')
+    // Let the initial Mac window transition finish before the first absolute
+    // pointer drag. The DOM can already be visible while the window is resizing.
+    if (process.platform === 'darwin') await page.waitForTimeout(450)
     const bounds = await box.boundingBox()
     const x = bounds.x + bounds.width * 0.16
     await page.mouse.move(x, bounds.y)
@@ -549,6 +552,8 @@ const test = async () => {
   await input('A')
   const firstBubble = page.locator('article .bubble').first()
   await firstBubble.waitFor()
+  // Delivery status is transient and separate from the submitted text.
+  await firstBubble.locator('.delivery-status').waitFor({ state: 'hidden', timeout: 90000 })
   assert.equal(await firstBubble.innerText(), 'CASE_A')
   // Wait for actual model dispatch, including a cold thread/start. The
   // active-menu assertions below require a held inference, not just a bubble.
@@ -591,9 +596,33 @@ const test = async () => {
   assert(!(await page.locator('footer').innerText()).includes('任务总耗时'))
   assert.deepEqual(await page.locator('article .prose').allTextContents(), ['OK_B'])
   assert(!(await page.getByText('OK_A').count()))
+  // B asks busy A for a separate task. The owner can still correct A
+  // while its response is held and the independent request is waiting.
+  await mention.click()
+  await page.locator('.peer-picker .popover').getByText('消息队列修复').click()
+  await input('Q')
+  await page.locator('.peer-target').waitFor({ state: 'hidden' })
+  await page.locator('.projects .session').filter({ hasText: '消息队列修复' }).click()
+  const pending = page.getByTitle('等待队列')
+  await pending.filter({ hasText: '1 项等待' }).waitFor()
+  await page.locator('article .delivery-status').filter({ hasText: '第 1 位' }).waitFor()
+  await page.evaluate(() => {
+    window.stopWatching = window.studio.watch(s => {
+      const items = s.threads.find(t => t.name === '消息队列修复')?.items ?? []
+      const first = items.find(i => i.text === 'CASE_A')
+      window.steered = !!first?.turnId && items.some(i =>
+        i.text === 'CASE_J' && i.turnId === first.turnId && i.status === '')
+    })
+  })
+  await input('J')
+  await page.waitForFunction(() => window.steered, undefined, { timeout: 12000 })
+  await page.evaluate(() => window.stopWatching())
+  await pending.click()
+  assert.equal(await page.locator('.waiting-job .join-turn').count(), 0)
+  await page.getByTitle('取消等待任务').click()
+  await pending.waitFor({ state: 'hidden' })
   releaseA()
-  await page.locator('.session').filter({ hasText: '消息队列修复' }).click()
-  await ok('A')
+  await ok('J')
   // Select in place, preserve both drafts across switches, then send via
   // the existing mailbox. None of the entry points needs a second textarea.
   const chooser = page.locator('.peer-picker .popover')
@@ -860,7 +889,10 @@ const test = async () => {
   await done.click()
   await page.getByTitle('发送', { exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0)
-  assert.equal(await page.locator('.with-sketch').last().innerText(), '')
+  const imageOnly = page.locator('.with-sketch').last()
+  assert.equal(await imageOnly.locator('.caption').count(), 0)
+  await imageOnly.locator('.delivery-status').waitFor({ state: 'hidden' })
+  assert.equal(await imageOnly.innerText(), '')
   await ok('I')
   await shot('sent-sketch')
   const original = await picture.last().getAttribute('src')

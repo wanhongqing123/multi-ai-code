@@ -216,3 +216,48 @@ it.each(['', '转写的原文，不要改写。'])('restores phone audio and cap
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// A phone recording received behind another peer's request must reach the
+// current native turn once, even when IM retries the attachment delivery.
+it('steers owner audio through a peer backlog and persists the joined job ID', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-peer-audio-'))
+  const db = new StudioDatabase(dir)
+  const im = { transport: 'test', human: 'mobile', self: 'pc', peers: {}, expires: Date.now() + 60000 }
+  const h = new Studio({ device: 'pc', owner: 'a', im }, db.load(),
+    (state, writes) => db.save(state, writes), () => {})
+  const calls: Json[] = []
+  try {
+    const id = h.create(dir, 'target')
+    const caller = h.thread(h.create(dir, 'caller'))
+    const other = h.thread(h.create(dir, 'other'))
+    h.models = [model]
+    h.attach({
+      close() {},
+      async call(method, params) {
+        if (method.startsWith('thread/')) return { thread: { id: 'native' }, model: model.id }
+        if (method === 'turn/steer') calls.push(params)
+        return { turn: { id: 'turn' } }
+      }
+    })
+    await h.box.send(caller, h.box.addr(id), 'first')
+    await h.box.send(other, h.box.addr(id), 'later')
+    await h.input(h.thread(id), 'early')
+    await tick()
+    const wire = JSON.stringify(frame(phone, h.box.addr(id), 'input', ''))
+    const meta = { kind: 'file' as const, name: voice.name, size: voice.size! }
+    const file = incomingMedia(wire, meta, dir, async () => silentWav())
+    await h.box.receive('mobile', wire, file)
+    await h.box.receive('mobile', wire, file)
+    await tick()
+    expect(calls.map(p => p.expectedTurnId)).toEqual(['turn', 'turn'])
+    expect(calls[1].input).toEqual([{ type: 'audio', url: voice.url }])
+    expect(h.data.queues[id].map(j => j.text)).toEqual(['later'])
+    const items = db.load().threads.find(t => t.id === id)!.items
+    expect(items.filter(i => i.turnId === 'turn').map(i => i.jobId)).toEqual(Array(3).fill(h.data.active[id].id))
+    expect(db.audio(id, items.at(-1)!.id, 0) === voice.url).toBe(true)
+  } finally {
+    h.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

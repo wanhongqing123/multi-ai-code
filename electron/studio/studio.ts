@@ -36,6 +36,9 @@ type Job = {
   // unconfirmed RPC must not be replayed after process loss.
   pendingSteers?: { id: string; origin?: Packet }[]
   joined?: Packet[]
+  // A phone correction must not change the original peer/schedule tool policy.
+  phoneFollowup?: Packet
+  ownerIntervened?: boolean
   turn?: string
   answer?: string
   // A steered native turn may have several completed desktop replies.
@@ -45,6 +48,18 @@ type Job = {
   // A tool can finish after later commentary. Reserve its position on start.
   stepPositions?: Record<string, number>
 }
+function phoneFor(job: Job) {
+  return job.origin && same(job.origin.from, phone) ? job.origin : job.phoneFollowup
+}
+
+// Give same-peer corrections the same attribution as a new peer request.
+function inputText(job: Job) {
+  const from = job.origin?.from
+  return from && !same(from, phone)
+    ? '[协作消息 · ' + from.device + '/' + from.session + ']\n' + job.text
+    : job.text
+}
+
 export type State = {
   threads: Thread[]
   mail: Mail
@@ -107,7 +122,8 @@ export class Studio {
     // jobs have their own completion owner or an existing next request.
     const effectFor = () => {
       if (!job?.turn || this.live.get(job)?.mode === 'full') return 'confirm' as const
-      if (job.origin || job.scheduleId || t.goal?.status === 'active' || this.data.queues[t.id].length)
+      if (job.origin || job.phoneFollowup || job.scheduleId ||
+          t.goal?.status === 'active' || this.data.queues[t.id].length)
         return 'interrupt' as const
       return 'resume' as const
     }
@@ -224,7 +240,7 @@ export class Studio {
       (p, file) => {
         const t = this.thread(p.to.session)
         // The authenticated owner can correct a live turn from either device.
-        // Collaborator requests remain separate jobs with their own reply route.
+        // Only the initiating peer may correct its own delegation.
         const result = this.submit(t, {
           id: randomUUID(),
           text: p.text,
@@ -466,15 +482,18 @@ export class Studio {
     const model = this.models.find((m) => (t.model ? m.id === t.model : m.isDefault))
     if (!model?.audio) throw Error('当前会话模型未声明支持语音，请在 MaiStudio 选择支持音频的模型后重发')
   }
+  // Independent jobs only compete for the next turn. Never let one disable
+  // an owner correction, or steer another peer's work into this context.
+  private canSteer(t: Thread, active: Job, job: Job) {
+    const from = job.origin?.from
+    return !job.scheduleId && !this.accessStops.has(active) &&
+      (!from || same(from, phone) || !!active.origin && same(from, active.origin.from)) &&
+      !job.additions?.plan && !t.prompts.length &&
+      !(this.modelChange(t.id) && job.additions?.parts.some(p => p.type === 'audio'))
+  }
   private submit(t: Thread, job: Job): Promise<void> | undefined {
     const active = this.data.active[t.id]
-    const queue = this.data.queues[t.id]
-    // A new plan changes turn settings. Never cross an approval, a scheduled
-    // job, a collaborator boundary or an already queued independent request.
-    if (active && !active.scheduleId && !this.accessStops.has(active) &&
-        (!active.origin || same(active.origin.from, phone)) && (!job.origin || same(job.origin.from, phone)) &&
-        !job.additions?.plan && !t.prompts.length && queue.every(q => q.steerInto === active.id) &&
-        !(this.modelChange(t.id) && job.additions?.parts.some(p => p.type === 'audio'))) {
+    if (active && this.canSteer(t, active, job)) {
       if (active.turn) return this.steer(t, active, job)
       job.steerInto = active.id
     }
@@ -501,7 +520,7 @@ export class Studio {
           : job.additions?.labels,
         sketch: !!job.additions?.sketch,
         attachments: job.additions?.attachments,
-        status: '排队中'
+        status: job.steerInto ? '提交中' : '排队中'
       },
       job.additions
     )
@@ -543,10 +562,10 @@ export class Studio {
   }
   // Commit before sending, so a phone replay cannot execute the steer twice.
   // Keep this part synchronous so Mailbox can roll back its receipt on failure.
-  private steer(t: Thread, active: Job, job: Job, queued?: Item): Promise<void> {
+  private steer(t: Thread, active: Job, job: Job, queued?: Item, position = 0): Promise<void> {
     const { id, text, additions, origin } = job
     const item: Item = queued ?? {
-      id, text, kind: 'user', source: origin ? 'im' : 'local',
+      id, text, kind: 'user', source: origin ? (same(origin.from, phone) ? 'im' : 'peer') : 'local',
       title: origin ? this.box.label(origin.from) : undefined,
       link: origin ? { ...origin.from, direction: 'in', packetId: origin.id } : undefined,
       sketch: !!additions?.sketch, attachments: additions?.attachments, labels: additions?.labels
@@ -563,7 +582,7 @@ export class Studio {
     } catch (error) {
       pending.pop()
       if (queued) {
-        this.data.queues[t.id].unshift(job)
+        this.data.queues[t.id].splice(position, 0, job)
         item.jobId = id
         item.turnId = undefined
         item.status = '排队中'
@@ -576,7 +595,12 @@ export class Studio {
     return this.sendSteer(t, active, job, item)
   }
   private async sendSteer(t: Thread, active: Job, job: Job, item: Item) {
-    const { id, text, additions, origin } = job
+    const { id, additions, origin } = job
+    const text = inputText(job)
+    // Even a lost acknowledgement may mean the private input reached Codex.
+    // Fail closed on peer delivery without elevating the delegated turn.
+    if (active.origin && !same(active.origin.from, phone) && (!origin || same(origin.from, phone)))
+      active.ownerIntervened = true
     try {
       this.checkAudio(t, additions)
       await this.server!.call('turn/steer', {
@@ -590,7 +614,7 @@ export class Studio {
       // Keep one public stream and one full answer. The first accepted phone
       // request takes over desktop mirroring, later ones get terminal receipts.
       if (origin) {
-        if (!active.origin) active.origin = origin
+        if (same(origin.from, phone) && !phoneFor(active)) active.phoneFollowup = origin
         else (active.joined ??= []).push(origin)
         this.box.progress(origin, { state: 'running', turnId: active.turn })
       }
@@ -705,6 +729,11 @@ export class Studio {
       schedule.lastStatus = 'running'
     }
     t.task = job.text.slice(0, 100) || job.additions?.attachments?.[0]?.name || '草图'
+    const starting = t.items.find(i => i.id === job.id)
+    if (starting) {
+      starting.status = '提交中'
+      this.track(t, starting)
+    }
     this.startRun(t, job)
     this.persist()
     try {
@@ -717,11 +746,7 @@ export class Studio {
         if (this.closed || this.server !== s || this.data.active[t.id] !== job) return
         this.checkAudio(t, job.additions)
       }
-      const from = job.origin?.from
-      const text =
-        from && !same(from, phone)
-          ? '[协作消息 · ' + from.device + '/' + from.session + ']\n' + job.text
-          : job.text
+      const text = inputText(job)
       // Always override all sticky settings. A local hand-off uses the
       // recipient's own confirmed mode, never the sender's permissions.
       const { mode } = this.approvalFor(t.id)
@@ -785,13 +810,62 @@ export class Studio {
     // Both turn/started and the RPC response bind here. Flush only once,
     // in arrival order, without waiting for the first model response.
     const queue = this.data.queues[t.id]
-    while (queue[0]?.steerInto === job.id && !t.prompts.length) {
-      const next = queue[0]
+    for (const next of queue.slice()) {
+      if (next.steerInto !== job.id) continue
       const item = t.items.find(i => i.id === next.id)
-      if (!item) break
-      queue.shift()
-      void this.steer(t, job, next, item).catch(() => {})
+      if (!item) continue
+      if (this.canSteer(t, job, next)) this.steerQueued(t, job, next, item).catch(() => {})
+      else {
+        delete next.steerInto
+        item.status = '排队中'
+        this.track(t, item)
+      }
     }
+  }
+  private steerQueued(t: Thread, active: Job, job: Job, item: Item) {
+    const queue = this.data.queues[t.id]
+    const index = queue.indexOf(job)
+    queue.splice(index, 1)
+    return this.steer(t, active, job, item, index)
+  }
+  // Expose only references to transcript rows, never pending input bytes.
+  queueFor(t: Thread) {
+    const active = this.data.active[t.id]
+    return this.data.queues[t.id].filter(job => !active || job.steerInto !== active.id).map(job => ({
+      message: job.id,
+      target: active?.turn && this.canSteer(t, active, job) ? active.id : undefined
+    }))
+  }
+  private async manageQueue(t: Thread, action: Extract<Action, { type: 'queue' }>) {
+    const queue = this.data.queues[t.id]
+    const active = this.data.active[t.id]
+    const waiting = queue.filter(job => !active || job.steerInto !== active.id)
+    const job = waiting.find(j => j.id === action.message)
+    const item = t.items.find(i => i.id === action.message)
+    if (!job || !item) throw Error('等待任务已变化')
+    const index = queue.indexOf(job)
+    if (action.operation === 'steer') {
+      // A stale click must never redirect an old request into a newer turn.
+      if (!active?.turn || active.id !== action.target || !this.canSteer(t, active, job))
+        throw Error('当前任务已变化，无法追加')
+      this.checkAudio(t, job.additions)
+      return this.steerQueued(t, active, job, item)
+    }
+    if (action.operation === 'cancel') {
+      queue.splice(index, 1)
+      item.status = '已取消'
+      this.track(t, item)
+      const task = t.schedules?.find(s => s.id === job.scheduleId)
+      if (task) task.lastStatus = 'interrupted'
+      if (job.origin) this.box.finish(job.origin, '等待任务已取消', true)
+    } else {
+      if (action.operation !== 'up' && action.operation !== 'down') throw Error('未知队列操作')
+      const other = waiting[waiting.indexOf(job) + (action.operation === 'up' ? -1 : 1)]
+      if (!other) return
+      queue[queue.indexOf(other)] = job
+      queue[index] = other
+    }
+    this.persist()
   }
   // On startup nothing from the old connection is still being observed.
   // During normal operation only retire the ending job. Missing a final
@@ -818,6 +892,17 @@ export class Studio {
     this.retrying.delete(t.id)
     this.retireActivities(t, job.id)
     delete this.data.active[t.id]
+    // Inputs waiting for a turn ID were never submitted. Keep them as
+    // ordinary queued jobs if startup failed or the process restarted.
+    for (const next of this.data.queues[t.id]) {
+      if (next.steerInto !== job.id) continue
+      delete next.steerInto
+      const row = t.items.find(i => i.id === next.id)
+      if (row) {
+        row.status = '排队中'
+        this.track(t, row)
+      }
+    }
     for (const p of t.prompts) this.callbacks.delete(p.id)
     t.prompts = []
     t.status = status
@@ -827,14 +912,15 @@ export class Studio {
     if (t.run?.jobId === job.id) t.run.durationMs = Math.max(0, t.updated - t.run.startedAt)
     const item = t.items.find((x) => x.id === job.id)
     if (item) {
-      item.status = ''
+      // Startup can fail before Codex ever confirms the native turn.
+      item.status = job.turn ? '' : '启动未确认'
       item.turnId = job.turn
       this.track(t, item)
     }
     if (reason) this.append(t, { ...note(reason), source: 'system', jobId: job.id, turnId: job.turn })
     // A terminal event can race a steer acknowledgement. Do not claim
     // success for an unconfirmed message or submit it again in another turn.
-    const replies: Parameters<Mailbox['finishPhone']>[0] = []
+    const replies: Parameters<Mailbox['finishBatch']>[0] = []
     for (const pending of job.pendingSteers ?? []) {
       const item = t.items.find(i => i.id === pending.id)
       if (item) {
@@ -846,13 +932,15 @@ export class Studio {
     const failed = status !== 'completed'
     for (const packet of job.joined ?? [])
       replies.push({ packet, text: failed ? '任务未完成' : '已合并到本轮处理', error: failed })
-    if (job.origin) {
-      const text = failed ? '任务未完成' : job.answer || '已完成'
-      const seq = (job.commentarySeq ?? 0) + 1
-      if (same(job.origin.from, phone)) replies.push({ packet: job.origin, text, error: failed, seq })
-      else this.box.finish(job.origin, text, failed, seq)
+    const text = failed ? '任务未完成' : job.answer || '已完成'
+    const owner = phoneFor(job)
+    if (owner) replies.push({ packet: owner, text, error: failed, seq: (job.commentarySeq ?? 0) + 1 })
+    if (job.origin && !same(job.origin.from, phone)) {
+      // A mixed turn has no reliable per-author output boundaries.
+      const receipt = '本轮有用户追加，已完成处理，完整回复保留在原会话'
+      replies.push({ packet: job.origin, text: job.ownerIntervened && !failed ? receipt : text, error: failed })
     }
-    this.box.finishPhone(replies)
+    this.box.finishBatch(replies)
     const resume = this.accessStops.get(job) === 'resume'
     this.accessStops.delete(job)
     if (resume && status === 'interrupted' && this.server && !this.closed &&
@@ -922,14 +1010,22 @@ export class Studio {
       case 'sharePhone':
         await this.share(t)
         break
+      case 'queue':
+        return this.manageQueue(t, action)
       case 'input':
         await this.input(t, action.text, action.extras)
         break
       case 'stop': {
         const job = this.data.active[t.id]
         if (!this.server || !job?.turn) throw Error('当前没有可中断的任务')
-        this.accessStops.delete(job)
-        await this.server.call('turn/interrupt', { threadId: t.threadId, turnId: job.turn })
+        this.accessStops.set(job, 'interrupt')
+        try {
+          await this.server.call('turn/interrupt', { threadId: t.threadId, turnId: job.turn })
+        } catch (error) {
+          this.accessStops.delete(job)
+          this.notify()
+          throw error
+        }
         break
       }
       case 'send':
@@ -958,7 +1054,7 @@ export class Studio {
       t.status = t.prompts.length ? (t.prompts[0].questions ? 'question' : 'approval') : 'running'
   }
   private addPrompt(t: Thread, job: Job, prompt: Prompt, reply: Respond) {
-    this.box.progress(job.origin, { state: prompt.questions ? 'question' : 'approval', turnId: job.turn })
+    this.box.progress(phoneFor(job), { state: prompt.questions ? 'question' : 'approval', turnId: job.turn })
     this.callbacks.set(prompt.id, { reply, prompt, thread: t })
     t.prompts.push(prompt)
     t.status = t.prompts[0].questions ? 'question' : 'approval'
@@ -986,7 +1082,7 @@ export class Studio {
     // dialog for an invalid model argument or an unavailable reply file.
     const path = name === undefined ? await this.chooseShare?.(t) : await this.resolveFile(t, name)
     if (!path) return
-    const file = await outgoingFile(this.box.addr(t.id), path, job?.origin?.id)
+    const file = await outgoingFile(this.box.addr(t.id), path, job && phoneFor(job)?.id)
     // A stop, logout or session change can race the asynchronous read.
     if (this.closed || !this.canSchedule() || (job && job !== this.data.active[t.id]))
       throw Error('请求已失效')
@@ -1212,12 +1308,12 @@ export class Studio {
         // Never upload arbitrary Markdown targets, a peer's output or
         // unattended job files. Only a native generation event qualifies.
         if (this.self.im?.transport === 'maiim' && !job.scheduleId && (!job.origin || same(job.origin.from, phone)))
-          this.box.queueImage(t, image, job.origin?.id)
+          this.box.queueImage(t, image, phoneFor(job)?.id)
         else this.persist()
       }
       return
     }
-    const origin = job.origin && same(job.origin.from, phone) ? job.origin : undefined
+    const origin = phoneFor(job)
     // Project the native completion once. The local timeline keeps additional
     // details. Only the public part is passed to the remote consumer.
     const partId = origin ? publicItemId(origin,id) : id
@@ -1325,7 +1421,7 @@ export class Studio {
       // Locally generated public text must survive an offline owner. Only
       // completed assistant items cross this boundary, never input, tool
       // steps, partial deltas or another workstation's private replies.
-      if ((!job.origin || job.origin.from.device === this.self.device) &&
+      if (!origin && (!job.origin || job.origin.from.device === this.self.device) &&
           next.kind === 'assistant' && completed && this.self.im &&
           (publicText || next.phase == null || next.phase === 'final_answer')) {
         // The relay reserves one terminal slot per desktop reply. Keep all

@@ -692,12 +692,10 @@ summary::-webkit-details-marker {
 .peer .prose {
   white-space: normal;
 }
-.peer .prose > :first-child,
-.collab-summary .prose > :first-child {
+.peer .prose > :first-child {
   margin-top: 5px;
 }
-.peer .prose > :last-child,
-.collab-summary .prose > :last-child {
+.peer .prose > :last-child {
   margin-bottom: 0;
 }
 footer {
@@ -1056,15 +1054,6 @@ article .patch pre span {
 .activity[open] summary svg:last-child {
   transform: rotate(90deg);
 }
-.rail .collab-summary {
-  font-size: 13px;
-  padding: 7px 0;
-}
-.rail .collab-summary p {
-  margin: 5px 0;
-  color: #626b79;
-}
-
 /* The weekly meter belongs to the owner. The context ring moves with the
    current thread. Their meanings never depend on which pane is open. */
 .picker {

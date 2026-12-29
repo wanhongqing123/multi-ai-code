@@ -252,6 +252,7 @@ function Transcript({ item, thread, connected = false, run }: {
     return (
       <div
         id={'input-' + item.id}
+        title={item.title}
         className={item.sketch || item.attachments?.length ? 'bubble with-sketch' : 'bubble'}
       >
         {thread && <Attachments files={item.attachments} thread={thread} message={item.id} />}
@@ -638,11 +639,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     } else if (await run({ type: 'rename', id: editing, name })) close()
   }
   const changes = changedFiles(t?.items ?? [])
-  // File deliveries already have their own source links. They aren't
-  // collaboration requests, even when sent immediately after an edit.
-  const chats = t?.items.filter((x) => (x.kind === 'peer' && !isFileShare(x)) || (x.kind === 'user' && x.title)) || []
   const peers = () => {
-    // All three entry points share the composer's anchored picker.
+    // The header opens the same contact picker as the composer’s @ button.
     peerTrigger.current?.focus()
     peerTrigger.current?.click()
   }
@@ -872,7 +870,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         <small title={t.cwd}>{t.project}</small>
                       </div>
                     )}
-                    {/* The collaboration panel shows senders separately from the message bubbles. */}
                     <Timeline
                       items={t.items}
                       render={(item) =>
@@ -1121,20 +1118,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   </h3>
                   {Array.from(changes, ([path, m]) => (
                     <Transcript run={run} key={JSON.stringify([t.id, path])} item={m} />
-                  ))}
-                </section>
-                <section>
-                  <h3 className="row">
-                    协作消息{' '}
-                    <button className="push" title="发起协作" onClick={peers}>
-                      <MentionIcon size={15} />
-                    </button>
-                  </h3>
-                  {chats.map((m) => (
-                    <div key={m.id} className="collab-summary">
-                      <b>{m.title}</b>
-                      {isPeerReply(m) ? <ReplyMarkdown text={m.text} run={run} /> : <p>{m.text}</p>}
-                    </div>
                   ))}
                 </section>
               </div>

@@ -30,6 +30,8 @@ export function forkHistory(items: Item[], anchor: Item) {
     .map(item => {
       const copy = structuredClone(item)
       delete copy.link
+      // The original grant's detail locator belongs to the parent session.
+      delete copy.fileRef
       delete copy.scheduleId
       delete copy.scheduledFor
       if (copy.generated) delete copy.generated.delivery

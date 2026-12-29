@@ -62,6 +62,12 @@ export type Item = {
   turnDurationMs?: number
   step?: string
   paths?: string[]
+  // Structured patches store the immutable body in text. Legacy diff rows
+  // have no file field and retain their original path-prefixed presentation.
+  file?: import('../conversation/MaiConversationWire').FileChangeSummary
+  truncated?: boolean
+  // Opaque binding of a published file to its original detail query.
+  fileRef?: string
   status?: string
 }
 export type Question = {

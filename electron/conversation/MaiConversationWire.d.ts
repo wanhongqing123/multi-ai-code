@@ -1,9 +1,19 @@
 // Public display snapshots only. No transport, credentials or live actions.
 // Protocol constraints and native conformance fixtures are in WIRE.md.
 export type ToolState = "pending" | "running" | "completed" | "error" | "canceled" | "declined" | "unknown";
+// Only native fileChange steps carry this summary. Ordinary file parts keep
+// their attachment identity and never imply an edit, even for source files.
+export type FileChangeSummary = Readonly<{
+    path: string;
+    oldPath?: string;
+    action: "add" | "update" | "delete" | "rename";
+    additions: number;
+    deletions: number;
+}>;
 export type ConversationPart = Readonly<{ id: string; created: number } & (
     | { kind: "text"; text: string }
-    | { kind: "tool"; tool: string; state: ToolState; durationMs?: number; exitCode?: number }
+    | { kind: "tool"; tool: string; state: ToolState; durationMs?: number; exitCode?: number;
+        file?: FileChangeSummary }
     | { kind: "audio" | "video" | "image" | "file"; remotePartId: string; durationMs?: number }
 )>;
 export interface ConversationSnapshot {

@@ -2,6 +2,7 @@
 // published for the owner's original request can be looked up during this grant.
 export type CommandTarget = { device: string; grant: string; session: string; turn: string; item: string }
 export type CommandDetail = { command: string; output: string; truncated: boolean }
+export type ToolDetail = CommandDetail | { content: string; truncated: boolean }
 const key = (t: CommandTarget) => JSON.stringify([t.device, t.grant, t.session, t.turn, t.item])
 
 // Budget escaped UTF-8 bytes, without slicing a code point or a JSON escape.
@@ -26,4 +27,11 @@ export class CommandDetails {
   }
   read(target: CommandTarget) { return this.entries.get(key(target)) }
   clear() { this.entries.clear() }
+}
+
+// The same detail-reply envelope carries both commands and edit snapshots.
+// Reserve room for JSON escaping, routing fields and the truncation flag.
+export function fileDetail(text: string, truncated = false): ToolDetail {
+  const content = clip(text, 29900)
+  return { content, truncated: truncated || content.length !== text.length }
 }

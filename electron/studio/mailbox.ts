@@ -159,6 +159,19 @@ export class Mailbox {
     this.commentaryFailed(input.to.session, '中间回复过长，未发送到手机')
     this.persist()
   }
+  // Desktop-origin patches have no input to acknowledge. Accept only a
+  // single terminal edit summary, never arbitrary desktop tool activity.
+  desktopFile(step: ConversationSnapshot) {
+    const im = this.self.im
+    const part = step.parts[0]
+    if (this.closed || !im || im.expires <= Date.now() || !desktopId.test(step.turnId) ||
+        !step.seq || step.seq > 1000000 || step.active || step.role !== 'assistant' ||
+        step.parts.length !== 1 || step.id !== part.id || part.kind !== 'tool' ||
+        part.tool !== 'fileChange' || !part.file || part.state === 'pending' || part.state === 'running') return
+    const packet = frame(this.addr(step.sessionId), phone, 'progress', JSON.stringify(step), step.turnId)
+    encode(packet)
+    this.enqueueRemote([packet])
+  }
   // The relay's acceptance completes an owner-only history write. There is
   // no inbound request or phone ACK. Each group ends with a single result.
   desktopText(session: string, replyId: string, seq: number, text: string, intermediateId?: string) {

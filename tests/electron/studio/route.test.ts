@@ -940,11 +940,73 @@ it('reads a new phone command only by its original public identity, never by re-
   expect(JSON.stringify(step)).not.toContain('echo hello')
   const target = { device: 'B', grant: 'grant', session: room, turn: input.id, item: step.id }
   const before = calls.length
-  expect(h.readCommand(target)).toEqual({ command: 'echo hello', output: 'hello', truncated: false })
-  for (const key of Object.keys(target)) expect(h.readCommand({ ...target, [key]: 'wrong' })).toBeUndefined()
+  expect(h.readDetail(target)).toEqual({ command: 'echo hello', output: 'hello', truncated: false })
+  for (const key of Object.keys(target)) expect(h.readDetail({ ...target, [key]: 'wrong' })).toBeUndefined()
   expect(calls.length).toBe(before)
   h.close()
-  expect(h.readCommand(target)).toBeUndefined()
+  expect(h.readDetail(target)).toBeUndefined()
+})
+
+// A file sent through IM remains an attachment. Only native patch items have
+// a per-file timeline identity and a detail address on the owner's grant.
+it.each(['desktop', 'phone'])('publishes %s patches once per file with immutable detail', async (source) => {
+  const h = start()
+  h.self.im!.grant_id = 'grant'
+  observe(h)
+  const room = h.create('/repo', 'files')
+  const input = frame(phone, h.box.addr(room), 'input', 'edit')
+  if (source === 'phone') h.box.receive('A', encode(input))
+  else await h.input(h.thread(room), 'edit')
+  await tick()
+  const ids = { threadId: h.thread(room).threadId, turnId: h.data.active[room].turn }
+  const patch = '@@ -7,2 +7,3 @@\n-old\n+new\n+++i\n context\n'
+  const changes = [
+    { path: '/repo/App/Login.swift', kind: { type: 'update' }, diff: patch },
+    { path: 'new.html', kind: { type: 'add' }, diff: '+plain text\n-body\n' }
+  ]
+  const item = { type: 'fileChange', id: 'native', changes, status: 'completed', durationMs: 15 }
+  for (const event of ['item/started', 'item/started', 'item/completed', 'item/completed'])
+    h.receive(event, { ...ids, item })
+  await tick()
+  const rows = h.thread(room).items.filter(i => i.kind === 'diff')
+  expect(rows.map(r => r.text)).toEqual(changes.map(c => c.diff))
+  const steps = messages.filter(m => m.kind === 'progress').map(m => JSON.parse(m.text)).filter(s => s.parts)
+  expect(steps.map(s => s.seq)).toEqual([1, 2])
+  expect(steps[0].parts[0]).not.toHaveProperty('durationMs')
+  expect(steps.map(s => s.parts[0].file)).toEqual([
+    { path: 'App/Login.swift', action: 'update', additions: 2, deletions: 1 },
+    { path: 'new.html', action: 'add', additions: 2, deletions: 0 }
+  ])
+  expect(JSON.stringify(steps)).not.toMatch(/plain text|\/repo|old\\n/)
+  for (const [i, step] of steps.entries()) {
+    expect(step.id).toMatch(/^[0-9a-f]{64}$/)
+    expect(step.turnId).toMatch(source === 'phone' ? input.id : /^desktop-/)
+    const target = { device: 'B', grant: 'grant', session: room, turn: step.turnId, item: step.id }
+    expect(h.readDetail(target)).toEqual({ content: changes[i].diff, truncated: false })
+    for (const k of Object.keys(target)) expect(h.readDetail({ ...target, [k]: 'wrong' })).toBeUndefined()
+  }
+  h.close()
+})
+
+it('withholds edit contents for failed, declined and unconfirmed actions', async () => {
+  const h = start()
+  h.self.im!.grant_id = 'grant'
+  const session = h.create('/repo', 'attempts')
+  await h.input(h.thread(session), 'edit')
+  await tick()
+  const changes = [{ path: 'a', kind: { type: 'add' }, diff: 'sensitive' }]
+  for (const status of ['declined', 'failed', undefined]) {
+    h.receive('item/completed', {
+      threadId: h.thread(session).threadId, turnId: h.data.active[session].turn,
+      item: { type: 'fileChange', id: String(status), changes, status }
+    })
+  }
+  const steps = h.data.mail.pending.map(p => JSON.parse(p.text))
+  expect(steps.map(s => s.parts[0].state)).toEqual(['declined', 'error', 'unknown'])
+  for (const s of steps) {
+    expect(h.readDetail({ device: 'B', grant: 'grant', session, turn: s.turnId, item: s.id })).toBeUndefined()
+  }
+  h.close()
 })
 
 it('bounds escaped command details and evicts old items without splitting a Unicode character', async () => {

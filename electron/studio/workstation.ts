@@ -22,7 +22,8 @@ export interface WorkstationIdentity {
 }
 
 export interface WorkstationEvents {
-  readCommand?(target: import('./commandDetails').CommandTarget): import('./commandDetails').CommandDetail | undefined
+  // Commands and edits share the same grant-scoped, read-only request.
+  readDetail?(target: import('./commandDetails').CommandTarget): import('./commandDetails').ToolDetail | undefined
   online(ready: boolean): void
   expired(): void
   roster(peers: Record<string, string>, grants?: Record<string, string>): void

@@ -81,6 +81,36 @@ function finish(h: Studio, id: string, text: string) {
   h.receive('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } })
 }
 
+// A delayed relay request can arrive after the source has changed and the
+// desktop has restarted. Read only the original, grant-bound snapshot.
+it('keeps offline edits paired with their original detail through SQLite restart', async () => {
+  const root = folder()
+  const { h } = start(root)
+  h.self.im!.grant_id = 'original'
+  const session = h.create(root, 'files')
+  const t = h.thread(session)
+  await h.input(t, 'add')
+  await flush()
+  const changes = [{ path: 'first.txt', kind: { type: 'add' }, diff: 'earlier' }]
+  h.receive('item/completed', {
+    threadId: t.threadId, turnId: h.data.active[session].turn,
+    item: { type: 'fileChange', id: 'first', status: 'completed', changes }
+  })
+  finish(h, session, 'ok')
+  const step = JSON.parse(h.data.mail.pending[0].text)
+  expect(step.parts[0].file.path).toBe('first.txt')
+  expect(JSON.stringify(h.data.mail.pending)).not.toContain('earlier')
+  dbs.pop()!.close()
+  writeFileSync(join(root, 'first.txt'), 'now')
+  const restored = start(root).h
+  const target = { device: 'd', grant: 'original', session, turn: step.turnId, item: step.id }
+  restored.self.im!.grant_id = 'original'
+  expect(restored.readDetail(target)).toEqual({ content: 'earlier', truncated: false })
+  restored.self.im!.grant_id = 'replacement'
+  expect(restored.readDetail(target)).toBeUndefined()
+  expect(restored.readDetail({ ...target, grant: 'replacement' })).toBeUndefined()
+})
+
 it('stores text, timestamps, attachments and sources without importing old history', async () => {
   const path = folder(),
     legacy = join(path, 'workspace.json')

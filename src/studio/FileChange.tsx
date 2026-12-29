@@ -5,16 +5,7 @@ import './fileChange.css'
 
 // FC1 snapshots supply the body separately from the path. Old saved items
 // have only paths/title and must never be interpreted as structured patches.
-export type TranscriptItem = Item & {
-  file?: {
-    path: string
-    action: 'add' | 'update' | 'delete' | 'rename'
-    additions: number
-    deletions: number
-    oldPath?: string
-  }
-  truncated?: boolean
-}
+export type TranscriptItem = Item
 type Action = NonNullable<TranscriptItem['file']>['action']
 
 // The rail shows the latest change per project path. Its key must not depend

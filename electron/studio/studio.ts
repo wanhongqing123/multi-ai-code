@@ -1,6 +1,7 @@
 import { forkHistory, forkName, forkPoints } from './fork'
 import { deliveryLog } from './deliveryLog'
-import { CommandDetails, type CommandTarget } from './commandDetails'
+import { CommandDetails, fileDetail, type CommandTarget } from './commandDetails'
+import { fileRef, patches, type Patch } from './fileChanges'
 import { randomUUID } from 'node:crypto'
 import { snapshot, textPart, toolPart } from '../conversation/steps'
 import { publicItemId } from './commentary'
@@ -190,10 +191,18 @@ export class Studio {
   readonly retrying = new Map<string, RetryStatus>()
   readonly box: Mailbox
   private readonly commandDetails = new CommandDetails()
-  readCommand(target: CommandTarget) {
+  readDetail(target: CommandTarget) {
     if (this.closed || !this.self.im || this.self.im.transport !== 'maiim' ||
+        this.self.device !== target.device || !target.grant ||
         this.self.im.grant_id !== target.grant || this.self.im.expires <= Date.now()) return
-    return this.commandDetails.read(target)
+    const command = this.commandDetails.read(target)
+    if (command) return command
+    // A delayed outbox delivery may outlive the process. Resolve only the
+    // exact snapshot published for this grant, never today's working file.
+    const thread = this.data.threads.find(t => t.id === target.session)
+    const ref = fileRef(target)
+    const row = thread?.items.find(i => i.fileRef === ref && i.kind === 'diff' && i.status === 'completed')
+    if (row) return fileDetail(row.text, row.truncated)
   }
   private catalogs = new Map<string, Map<string, NativeEntry>>()
   // One pending or completed initialization per session and connection.
@@ -1192,9 +1201,24 @@ export class Studio {
     // Only item/completed carries the authoritative body. Keep partial text
     // out of workspace snapshots, disk and the final IM receipt.
     if (method === 'item/agentMessage/delta') return
+    // Split a multi-file patch before assigning timeline identities. Neither
+    // a file attachment nor a tool that merely sends a file enters this path.
+    if (p.item?.type === 'fileChange' && (method === 'item/started' || method === 'item/completed')) {
+      const files = patches(t.cwd, p.item.changes)
+      if (files.length) {
+        for (const file of files) this.recordItem(t, job, method, p, file)
+        return
+      }
+      if (!Array.isArray(p.item.changes) || !p.item.changes.length ||
+          p.item.changes.some((c: Json) => typeof c?.path !== 'string' || typeof c.diff !== 'string')) return
+    }
+    this.recordItem(t, job, method, p)
+  }
+  private recordItem(t: Thread, job: Job, method: string, p: Json, patch?: Patch) {
     const raw = p.item
-    const id = raw?.id ?? p.itemId
-    if (!id) return
+    const native = raw?.id ?? p.itemId
+    if (!native) return
+    const id = patch ? JSON.stringify([native, patch.key]) : native
     const uid = job.id + '/' + id
     const prior = t.items.find((x) => x.id === uid)
     // Replayed starts and late deltas cannot revive an immutable completion.
@@ -1240,7 +1264,8 @@ export class Studio {
     } else if (method === 'item/started' || method === 'item/completed') {
       const done = method === 'item/completed'
       const failedTool = part?.kind === 'tool' && part.state === 'error'
-      const status = done ? (failedTool ? 'failed' : raw.status ?? 'completed') : 'inProgress'
+      const fallback = patch && part?.kind === 'tool' ? part.state : 'completed'
+      const status = done ? (failedTool ? 'failed' : raw.status ?? fallback) : 'inProgress'
       if (raw.type === 'agentMessage') {
         if (origin && !done && (raw.phase === 'commentary' || raw.phase === 'partial_answer')) reserve()
         if (!done || status !== 'completed' || !raw.text?.trim() ||
@@ -1264,7 +1289,13 @@ export class Studio {
           status,
           text: limit(raw.aggregatedOutput ?? prior?.text ?? '')
         }
+      } else if (patch) {
+        next = {
+          id: uid, kind: 'diff', title: basename(patch.file.path), paths: [patch.file.path],
+          file: patch.file, status, text: patch.text, truncated: patch.truncated
+        }
       } else if (raw.type === 'fileChange') {
+        // Legacy untyped events retain their local path-prefixed body.
         next = {
           id: uid,
           kind: 'diff',
@@ -1296,7 +1327,8 @@ export class Studio {
       const publicTool = next.kind === 'command' || next.kind === 'diff' || next.kind === 'tool'
       const publicText = next.kind === 'assistant' && next.status === 'completed' &&
         (next.phase === 'commentary' || next.phase === 'partial_answer')
-      const seq = origin && (publicTool || publicText) ? reserve() : undefined
+      const localEdit = patch?.publishable && !job.origin && !job.scheduleId && this.self.im
+      const seq = (origin && (publicTool || publicText)) || localEdit ? reserve() : undefined
       next.source = 'codex'
       next.jobId = job.id
       next.turnId = job.turn
@@ -1312,8 +1344,8 @@ export class Studio {
         if (!another && !completed && !prior) this.box.progress(origin, { state: 'item', kind: 'tool' })
         if (!another && completed && prior) this.box.progress(origin, { state: 'running' })
       }
-      // No pre-upgrade lookup or native ID lookup. Keep the private text
-      // on this host until the owner actually expands the published card.
+      // The relay may archive a bounded detail after accepting its summary.
+      // Only the matching owner grant can ever resolve the public item ID.
       const grant = this.self.im?.grant_id
       if (origin && seq && part?.kind === 'tool' && next.kind === 'command' &&
           completed && grant && this.self.im?.transport === 'maiim') {
@@ -1321,10 +1353,27 @@ export class Studio {
           turn: origin.id, item: part.id }, next.title ?? '', raw.aggregatedOutput ?? next.text)
       }
       // Publish one immutable step per completed native item, never a delta.
-      if (origin && seq && part) this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))
+      if (patch?.publishable && seq && part?.kind === 'tool' && (origin || localEdit)) {
+        const turn = origin?.id ?? 'desktop-' + (job.desktopReplyId ?? job.id)
+        const item = publicItemId({ to: this.box.addr(t.id), id: turn }, id)
+        // FC1 does not carry command-only attributes such as exitCode.
+        const step = snapshot(t.id, turn, {
+          kind: 'tool', tool: 'fileChange', created: 0, id: item, state: part.state, file: patch.file
+        }, seq)
+        // Bind before committing the batch so a retry after restart can be
+        // served. Rejected/failed patches never grant access to their bodies.
+        if (part.state === 'completed' && grant && this.self.im?.transport === 'maiim') {
+          next.fileRef = fileRef({ device: this.self.device, grant, session: t.id, turn, item })
+          if (prior) prior.fileRef = next.fileRef
+        }
+        if (origin) this.box.publish(origin, step)
+        else this.box.desktopFile(step)
+      } else if (origin && seq && part) {
+        this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))
+      }
       // Locally generated public text must survive an offline owner. Only
-      // completed assistant items cross this boundary, never input, tool
-      // steps, partial deltas or another workstation's private replies.
+      // completed assistant text crosses this path. Structured file changes
+      // above have a separate owner-only route and no attachment payload.
       if ((!job.origin || job.origin.from.device === this.self.device) &&
           next.kind === 'assistant' && completed && this.self.im &&
           (publicText || next.phase == null || next.phase === 'final_answer')) {

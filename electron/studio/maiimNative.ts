@@ -43,7 +43,7 @@ export function openMaiIM(
   request: Request,
   expire: () => void,
   notify: (event: SessionEvent) => void,
-  readCommand?: WorkstationEvents['readCommand']
+  readDetail?: WorkstationEvents['readDetail']
 ) {
   const sdk = binding()
   const settings = sessionOptions(origin, url => requireNode('electron').session.defaultSession.resolveProxy(url))
@@ -92,10 +92,10 @@ export function openMaiIM(
   // Detail requests ride the existing poll. They are never passed to
   // mailbox dispatch, and their response cannot start a model turn.
   async function answer(query: Json) {
-    if (!readCommand || !im.grant_id || query.grant !== im.grant_id || query.device !== device ||
+    if (!readDetail || !im.grant_id || query.grant !== im.grant_id || query.device !== device ||
         typeof query.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(query.requestId) ||
         ![query.session, query.turn, query.item].every(x => typeof x === 'string' && x.length <= 96)) return
-    const value = readCommand({
+    const value = readDetail({
       device, grant: im.grant_id, session: query.session, turn: query.turn, item: query.item
     })
     const reply = await post('detail-reply', { requestId: query.requestId, detail: value ?? null })
@@ -113,7 +113,7 @@ export function openMaiIM(
         response: Json | undefined
       try {
         if (method === 'POST' && /^(roster|poll|ack|defer|send|upload|download)$/.test(path)) {
-          const result = await post(path, path === 'poll' && readCommand ? { ...body, detail_version: 1 } : body ?? {})
+          const result = await post(path, path === 'poll' && readDetail ? { ...body, detail_version: 1 } : body ?? {})
           status = result.status
           response = result.body
           if (path === 'poll' && response?.detail_request && !signal.aborted) {

@@ -64,7 +64,7 @@ export class MaiIMClient {
     request: Request = fetch
   ) {
     this.sdk = openMaiIM(origin, device, im, request, () => this.expire(), event => this.sessionEvent(event),
-      hooks.readCommand)
+      hooks.readDetail)
   }
 
   on(name: 'messageReceived', listener: Listener) {

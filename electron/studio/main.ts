@@ -214,7 +214,7 @@ function startIm(active: Studio) {
   const source = channel
   const current = () => studio === active && channel === source
   const transport = source.subscribe({
-    readCommand: target => current() ? active.readCommand(target) : undefined,
+    readDetail: target => current() ? active.readDetail(target) : undefined,
     profile(value) {
       if (!current()) return
       ownerProfile = value

@@ -110,3 +110,13 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* Delivery receipts align with the note rather than the user's bubble. */
+.file-share .sent-media {
+  justify-content: flex-start;
+  margin: 6px 0 0;
+}
+.file-share > small {
+  display: inline;
+  margin-left: 8px;
+  color: var(--muted);
+}

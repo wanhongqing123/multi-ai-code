@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { FileDirectoryIcon, FileIcon, ImageIcon, XIcon } from '@primer/octicons-react'
 import { audioMime } from '../../electron/studio/audio'
 import { imageMime, studioMediaLimit } from '../../electron/remote-im/attachment'
@@ -219,6 +219,28 @@ export function Attachments({
           )}
         </div>
       ))}
+    </div>
+  )
+}
+
+// Manual and model-initiated shares use the same delivery record. A
+// filename alone (including legacy HTML reports) proves neither a share
+// nor a change. Leave text-only peer history and media previews alone.
+export function isFileShare(item: Item) {
+  return item.kind === 'peer' && !!item.attachments?.length && item.attachments.every(f => f.kind === 'file')
+}
+
+export function SharedFiles({ item, thread }: { item: Item; thread: string }) {
+  const files = item.attachments
+  // Mailbox stores the filename as fallback text. Keep a genuine caption,
+  // but don't repeat that fallback next to the attachment.
+  const caption = files?.length === 1 && item.text === files[0].name ? '' : item.text
+  return (
+    <div id={'input-' + item.id} className="note peer file-share">
+      <b>{item.title}</b>
+      {item.status && <small>{item.status}</small>}
+      <Attachments files={files} thread={thread} message={item.id} />
+      {caption}
     </div>
   )
 }

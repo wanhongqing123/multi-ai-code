@@ -1,7 +1,7 @@
 // Assistant Markdown is untrusted. Only a stored reply in this thread can
 // address a file, never an arbitrary path supplied by a renderer or a peer.
 import { realpath, stat } from 'node:fs/promises'
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
@@ -31,6 +31,26 @@ export async function workspaceFile(cwd: string, name: string) {
     // Do not leak OS paths or error details to model tools.
   }
   throw Error('文件不存在或无法在当前项目中访问')
+}
+
+// Codex saves a completed image outside the workspace. Match only direct
+// raster children of this account's native thread, never the whole profile.
+export function generatedImageName(thread: string | undefined, path: unknown, home?: string) {
+  if (!home || !thread || !/^[a-z0-9_-]+$/i.test(thread) || typeof path !== 'string') return
+  const file = basename(path)
+  if (!/^[a-z0-9_-]+\.(?:png|jpe?g|webp|gif)$/i.test(file)) return
+  const name = 'generated_images/' + thread + '/' + file
+  if (path === name || (isAbsolute(path) && relative(home, path).split(sep).join('/') === name)) return name
+}
+
+export async function studioFile(thread: Thread, name: string, home?: string) {
+  const image = generatedImageName(thread.threadId, name, home)
+  if (image && home) {
+    const actual = await workspaceFile(home, image)
+    if (actual !== join(await realpath(home), image)) throw Error('生成图片路径无效')
+    return actual
+  }
+  return workspaceFile(thread.cwd, name)
 }
 
 export function replyTarget(thread: Thread, message: string, href: string) {

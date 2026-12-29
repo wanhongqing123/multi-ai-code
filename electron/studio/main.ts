@@ -2,7 +2,7 @@ import { openDeliveryLog, flushDeliveryLog } from './deliveryLog'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { imageInput, pickLocal, readRegular } from './attachments'
-import { canOpenDocument, replyTarget, workspaceFile } from './replyFiles'
+import { canOpenDocument, replyTarget } from './replyFiles'
 import { imageMime } from '../remote-im/attachment'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, safeStorage, shell } from 'electron'
 import { replyWebUrl } from '../util/externalUrl'
@@ -185,25 +185,8 @@ function activate(identity: Identity) {
       update,
       // A login recheck can temporarily close the gate without disconnecting the server.
       () => studio === active && access?.phase === 'ready',
-      async (thread, name) => {
-        // An assistant suggestion is not a grant to upload. Freeze its
-        // bytes before asking, so consent never applies to a replacement.
-        if (name !== undefined) {
-          const path = await workspaceFile(thread.cwd, name)
-          const data = await readRegular(path)
-          if (active !== studio || access?.phase !== 'ready') throw Error('请求已失效')
-          const answer = await dialog.showMessageBox(win, {
-            type: 'question',
-            message: '发送到本人 MaiChat 手机？',
-            detail: [thread.name, path, data.length.toLocaleString() + ' 字节'].join('\n'),
-            buttons: ['取消', '发送到手机'],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true
-          })
-          if (answer.response === 1 && active === studio && access?.phase === 'ready') return { path, data }
-          return
-        }
+      // Only the explicit composer action should invoke the native picker.
+      async (thread) => {
         const result = await dialog.showOpenDialog(win, {
           title: '发送到 MaiChat 手机 · ' + thread.name,
           buttonLabel: '发送到手机',
@@ -213,7 +196,8 @@ function activate(identity: Identity) {
         })
         if (!result.canceled && active === studio && access?.phase === 'ready') return result.filePaths[0]
       },
-      preferences
+      preferences,
+      join(home(identity), 'codex')
     )
   } catch (error) {
     db.close()
@@ -402,8 +386,11 @@ async function invoke(a: Action): Promise<string | undefined> {
   if (a.type === 'replyFile') {
     const thread = active.thread(a.id)
     const name = replyTarget(thread, a.message, a.href)
-    if (a.operation === 'share') return (await active.share(thread, undefined, name)) ? 'sent' : 'cancelled'
-    const path = await workspaceFile(thread.cwd, name)
+    if (a.operation === 'share') {
+      await active.share(thread, name)
+      return 'sent'
+    }
+    const path = await active.resolveFile(thread, name)
     if (a.operation === 'preview') {
       // Only validated raster images become data URLs. Neither file URLs
       // nor signed object addresses are exposed to the renderer.

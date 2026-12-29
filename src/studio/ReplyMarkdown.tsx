@@ -18,6 +18,18 @@ function local(href: string | undefined): href is string {
   return !!href && !/^(?:[/\\]{2}|#|\?)/.test(href) && (!href.includes(':') || localAbsolute.test(href))
 }
 
+// An image may be a Markdown link rather than an embedded picture.
+// Both open the same viewer without navigating away from the conversation.
+function Zoom({ src, alt, close }: { src: string; alt: string; close: () => void }) {
+  return createPortal(
+    <dialog className="sketch-preview reply-zoom" aria-label={alt}
+      ref={el => { if (el && !el.open) el.showModal() }} onCancel={close}>
+      <img src={src} alt={alt} />
+      <button aria-label="关闭" onClick={close}><XIcon /></button>
+    </dialog>, document.body
+  )
+}
+
 function Preview({ action, alt }: {
   action: Pick<Extract<Action, { type: 'replyFile' }>, 'id' | 'message' | 'href'>
   alt: string
@@ -45,31 +57,34 @@ function Preview({ action, alt }: {
       {src ? <img src={src} alt={alt} onError={() => set('')} /> :
         <span>{alt} · {src === '' ? '图片不可用' : '正在载入'}</span>}
     </button>
-    {zoom && src && createPortal(
-      <dialog className="sketch-preview reply-zoom" aria-label={alt}
-        ref={el => { if (el && !el.open) el.showModal() }} onCancel={() => show(false)}>
-        <img src={src} alt={alt} />
-        <button aria-label="关闭" onClick={() => show(false)}><XIcon /></button>
-      </dialog>, document.body
-    )}
+    {zoom && src && <Zoom src={src} alt={alt} close={() => show(false)} />}
   </>
 }
 
 function LocalFile({ href, alt, children }: { href: string; alt?: string; children?: React.ReactNode }) {
   const source = useContext(LocalReply)
   const [sending, busy] = useState(false)
+  const [image, setImage] = useState<string>()
   if (!source) return <span>{alt ?? children}</span>
   const { id, message, run, connected } = source
   const action = { type: 'replyFile' as const, id, message, href }
+  const open = async () => {
+    if (/\.(png|jpe?g|gif|webp)$/i.test(href)) {
+      const url = await run({ ...action, operation: 'preview' })
+      if (url?.startsWith('data:image/')) setImage(url)
+    } else await run({ ...action, operation: 'open' })
+  }
   return (
     <span className={alt ? 'reply-local image' : 'reply-local'}>
       {alt ? <Preview action={action} alt={alt} /> :
-        <button className="reply-document" title={href} onClick={() => void run({ ...action, operation: 'open' })}>
+        <button className="reply-document" title={href} onClick={open}>
           {children}
         </button>}
+      {image && <Zoom src={image} alt="查看原图" close={() => setImage(undefined)} />}
       {connected && (
         <button className="reply-share" title="发送到 MaiChat 手机" aria-label="发送到 MaiChat 手机"
-          disabled={sending} onClick={async () => {
+          disabled={sending} onClick={async event => {
+            if (!event.isTrusted) return
             busy(true)
             try { await run({ ...action, operation: 'share' }) } finally { busy(false) }
           }}>

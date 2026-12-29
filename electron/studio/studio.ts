@@ -3,7 +3,8 @@ import { CommandDetails, type CommandTarget } from './commandDetails'
 import { randomUUID } from 'node:crypto'
 import { snapshot, textPart, toolPart } from '../conversation/steps'
 import { publicItemId } from './commentary'
-import type { Selection } from './phoneFiles'
+import { outgoingFile } from './phoneFiles'
+import { generatedImageName, studioFile } from './replyFiles'
 import { basename } from 'node:path'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Json, Respond, Server } from './codex'
@@ -210,8 +211,9 @@ export class Studio {
     private save: (s: State, writes: Writes) => void,
     private notify: () => void,
     private canSchedule: () => boolean = () => true,
-    private chooseShare?: (thread: Thread, suggestion?: string) => Promise<Selection | undefined>,
-    private preferences?: Pick<StudioPreferences, 'restore' | 'select'>
+    private chooseShare?: (thread: Thread) => Promise<string | undefined>,
+    private preferences?: Pick<StudioPreferences, 'restore' | 'select'>,
+    private codexHome?: string
   ) {
     this.box = new Mailbox(
       self,
@@ -906,15 +908,20 @@ export class Studio {
     t.status = t.prompts[0].questions ? 'question' : 'approval'
     this.persist()
   }
-  async share(t: Thread, job?: Job, name?: string) {
-    if (!this.chooseShare || !this.box.connected) throw Error('请先连接 MaiChat')
-    // The host confirms the exact workspace file. The recipient stays bound to this account.
-    const selected = await this.chooseShare(t, name)
-    if (!selected) return false
+  resolveFile(t: Thread, name: string) {
+    return studioFile(t, name, this.codexHome)
+  }
+  async share(t: Thread, name?: string, job?: Job) {
+    if (!this.box.connected) throw Error('请先连接 MaiChat')
+    // Only the manual + menu omits a name. Never fall back to a desktop
+    // dialog for an invalid model argument or an unavailable reply file.
+    const path = name === undefined ? await this.chooseShare?.(t) : await this.resolveFile(t, name)
+    if (!path) return
+    const file = await outgoingFile(this.box.addr(t.id), path, job?.origin?.id)
+    // A stop, logout or session change can race the asynchronous read.
     if (this.closed || !this.canSchedule() || (job && job !== this.data.active[t.id]))
       throw Error('请求已失效')
-    await this.box.share(t, selected, job?.origin?.id)
-    return true
+    await this.box.share(t, file)
   }
   private async tool(t: Thread, job: Job, p: Json, reply: Respond, requestId?: string | number) {
     const result = (value: unknown, success = true) =>
@@ -924,8 +931,8 @@ export class Studio {
         if (job.scheduleId || (job.origin && !same(job.origin.from, phone))) throw Error('不允许自动转发附件')
         const name = p.arguments?.name
         if (typeof name !== 'string' || !name.trim()) throw Error('缺少文件名')
-        const sent = await this.share(t, job, name)
-        return result(sent ? '已发送到 MaiChat' : '未确认发送，文件未上传', sent)
+        await this.share(t, name, job)
+        return result('已发送到 MaiChat')
       }
       if (p.tool === 'studio_session_list') return result(this.box.contacts().filter((c) => c.id !== t.id))
       if (p.tool === 'studio_session_inbox')
@@ -1105,6 +1112,19 @@ export class Studio {
     const prior = t.items.find((x) => x.id === uid)
     // Replayed starts and late deltas cannot revive an immutable completion.
     if (prior?.status && !['inProgress', 'running', 'pending'].includes(prior.status)) return
+    // An image completion is a local artifact, not an assistant answer.
+    // Store only the scoped reference, never the base64 result or prompt.
+    if (method === 'item/completed' && raw?.type === 'imageGeneration' && raw.status === 'completed') {
+      const name = generatedImageName(t.threadId, raw.savedPath, this.codexHome)
+      if (name) {
+        this.append(t, {
+          id: uid, kind: 'assistant', source: 'codex', status: 'completed',
+          text: '![生成的图片](' + name + ')', jobId: job.id, turnId: job.turn
+        })
+        this.persist()
+      }
+      return
+    }
     const origin = job.origin && same(job.origin.from, phone) ? job.origin : undefined
     // Project the native completion once. The local timeline keeps additional
     // details. Only the public part is passed to the remote consumer.

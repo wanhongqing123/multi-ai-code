@@ -58,16 +58,21 @@ it('resolves existing project files only, including on history replay', async ()
   }
 })
 
-it('preserves the suggested subdirectory and shares only the confirmed bytes with the owner', async () => {
-  const data = Buffer.from('approved')
-  const choose = vi.fn(async (): Promise<{ path: string; data: Buffer } | undefined> =>
-    ({ path: '/demo/a/report.txt', data }))
+it('sends named files directly, confines generated images and keeps the manual picker', async ({ onTestFinished }) => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-direct-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const project = join(root, 'demo')
+  const home = join(root, 'codex')
+  const data = Buffer.from('report')
+  await mkdir(join(project, 'a'), { recursive: true })
+  await writeFile(join(project, 'a/report.txt'), data)
+  const choose = vi.fn(async () => undefined)
   const h = new Studio({
     device: 'pc', owner: 'owner', im: {
       transport: 'maiim', human: 'human', self: 'studio', peers: {}, expires: Date.now() + 60000
     }
-  }, initial(), () => {}, () => {}, () => true, choose)
-  const t = h.thread(h.create('/demo', 'design'))
+  }, initial(), () => {}, () => {}, () => true, choose, undefined, home)
+  const t = h.thread(h.create(project, 'design'))
   h.attach({
     close() {},
     async call(method) {
@@ -79,17 +84,46 @@ it('preserves the suggested subdirectory and shares only the confirmed bytes wit
   h.box.onlineChanged(true)
   await h.input(t, '发送报告')
   await vi.waitFor(() => expect(h.data.active[t.id]?.turn).toBe('turn'))
-  const ask = () => new Promise(resolve => h.receive('item/tool/call', {
-    threadId: 'thread', turnId: 'turn', tool: 'studio_send_file', arguments: { name: 'a/report.txt' }
+  const ask = (name: string) => new Promise(resolve => h.receive('item/tool/call', {
+    threadId: 'thread', turnId: 'turn', tool: 'studio_send_file', arguments: { name }
   }, resolve, 4))
-  await expect(ask()).resolves.toMatchObject({ success: true })
-  expect(choose).toHaveBeenCalledWith(t, 'a/report.txt')
+  await expect(ask('a/report.txt')).resolves.toMatchObject({ success: true })
   expect(sendFile).toHaveBeenCalledWith(expect.objectContaining({
     frame: expect.objectContaining({ to: phone, kind: 'attachment' }),
     attachment: { kind: 'file', name: 'report.txt', size: data.length },
     data
   }))
-  choose.mockResolvedValueOnce(undefined)
-  await expect(ask()).resolves.toMatchObject({ success: false })
+  for (const invalid of ['', 'missing.png', '../a/report.txt', '/etc/hosts']) {
+    await expect(ask(invalid)).resolves.toMatchObject({ success: false })
+  }
+  const name = 'generated_images/thread/exec-123.png'
+  const path = join(home, name)
+  const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex')
+  await mkdir(join(home, 'generated_images/thread'), { recursive: true })
+  await writeFile(path, png)
+  const event = {
+    threadId: 'thread', turnId: 'turn',
+    item: { type: 'imageGeneration', id: 'image', savedPath: path, status: 'completed', result: 'private pixels' }
+  }
+  h.receive('item/completed', event)
+  h.receive('item/completed', event)
+  const images = t.items.filter(i => i.kind === 'assistant')
+  expect(images).toHaveLength(1)
+  expect(images[0].text).toBe('![生成的图片](' + name + ')')
+  expect(JSON.stringify(images)).not.toContain('private pixels')
+  expect(await h.resolveFile(t, replyTarget(t, images[0].id, name))).toBe(await realpath(path))
   expect(sendFile).toHaveBeenCalledTimes(1)
+  await expect(ask(path)).resolves.toMatchObject({ success: true })
+  expect(sendFile).toHaveBeenLastCalledWith(expect.objectContaining({
+    frame: expect.objectContaining({ to: phone }),
+    attachment: { kind: 'image', name: 'exec-123.png', size: png.length }, data: png
+  }))
+  const other = join(home, 'generated_images/other')
+  await mkdir(other)
+  await writeFile(join(other, 'other.png'), png)
+  await expect(ask(join(other, 'other.png'))).resolves.toMatchObject({ success: false })
+  expect(choose).not.toHaveBeenCalled()
+  await h.handle({ type: 'sharePhone', id: t.id })
+  expect(choose).toHaveBeenCalledTimes(1)
+  expect(sendFile).toHaveBeenCalledTimes(2)
 })

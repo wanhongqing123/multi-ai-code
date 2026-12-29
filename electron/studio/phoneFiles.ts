@@ -58,14 +58,11 @@ export function incomingMedia(
   }
 }
 
-// This function receives a path chosen in a host-owned file picker. There is
-// no send-by-path IPC and the model never grants permission to read a file.
-// Explicit picker paths are read once. When confirming a proposed file,
-// keep the exact bytes shown for confirmation even if the path changes.
-export type Selection = string | { path: string; data: Buffer }
-export async function outgoingFile(from: Address, selected: Selection, replyTo?: string) {
-  const data = typeof selected === 'string' ? await readRegular(selected) : selected.data
-  const name = basename(typeof selected === 'string' ? selected : selected.path)
+// The caller has selected a file via the picker or resolved it in the
+// current workspace or generation directory. Only its basename goes on wire.
+export async function outgoingFile(from: Address, path: string, replyTo?: string) {
+  const data = await readRegular(path)
+  const name = basename(path)
   const attachment: MediaDescriptor = { kind: imageMime(name) ? 'image' : 'file', name, size: data.length }
   if (!validMedia(attachment) || data.length > studioMediaLimit) throw Error('请检查文件名和大小')
   if (attachment.kind === 'image') imageInput(name, data)

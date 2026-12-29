@@ -693,10 +693,14 @@ const test = async () => {
   await page.locator('dialog.reply-zoom img').waitFor()
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '打开设计图', exact: true }).click()
+  // A normal Markdown image link must open the same in-app viewer.
+  await page.locator('dialog.reply-zoom img').waitFor()
+  assert.equal(await page.locator('dialog.reply-zoom img').getAttribute('src'), 'data:image/png;base64,' + png)
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '文档', exact: true }).click()
   await page.evaluate(() => window.studio.invoke({ type: 'snapshot' }))
   assert.deepEqual(await app.evaluate(() => globalThis.localDocuments), [
-    join(project, '.cache/design.png'), join(project, '测试 说明.md')
+    join(project, '测试 说明.md')
   ])
   const report = page.getByRole('link', { name: '崩溃报告' })
   assert.equal(await report.getAttribute('href'), reportUrl)

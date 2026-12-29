@@ -545,3 +545,71 @@ it('restores a mixed turn as interrupted and deduplicates every phone correction
   expect(restored.calls).toEqual([])
   expect(Object.values(restored.h.data.mail.seen).map(p => p.kind)).toEqual(['error', 'error'])
 })
+
+// Cover the original warning through the real mailbox, database and SDK.
+// Synthetic 409s model a server refusal without touching a live account.
+it('links a rejected desktop final to the local warning without recording its contents', async () => {
+  const { openDeliveryLog, flushDeliveryLog } = await import('../../../electron/studio/deliveryLog')
+  const { connectMaiIm } = await import('../../../electron/studio/maiim')
+  const path = folder()
+  openDeliveryLog(path, '7.1.1')
+  const { h } = start(path)
+  const t = h.thread(h.create('/repo', 'desktop'))
+  await h.input(t, 'private-start')
+  await flush()
+  finish(h, t.id, 'private-answer')
+  const im = { transport: 'maiim' as const, token: 'private-token', self: 'demo', human: 'phone',
+    peers: {}, expires: Date.now() + 60000 }
+  h.box.attach(connectMaiIm('http://127.0.0.1:19111', 'd', im, path, {
+    online: ready => h.box.onlineChanged(ready), expired() {}, profile() {}, receive() {}, roster() {}
+  }, async (url, init) => {
+    if (url.endsWith('/poll')) return Response.json({ messages: [], more: false })
+    if (url.endsWith('/roster')) return Response.json({ ...im, devices: [] })
+    const body = JSON.parse(String(init.body))
+    if (body.frame.kind === 'result') return new Response(null, { status: 409 })
+    return Response.json({ ok: true, id: 'hint' })
+  }))
+  await vi.waitFor(() => expect(h.data.mail.pending).toEqual([]))
+  expect(t.items.some(item => item.text === '回复未能同步至 MaiChat，请在本机查看')).toBe(true)
+  h.box.detach()
+  flushDeliveryLog()
+  const raw = readFileSync(join(path, 'logs', 'delivery.jsonl'), 'utf8')
+  expect(raw).not.toMatch(/private-|never-persist-this/)
+  const rows = raw.trim().split('\n').map(line => JSON.parse(line))
+  const group = rows.find(row => row.event === 'final').group
+  const events = rows.filter(row => row.group === group && row.kind === 'result')
+  expect(events.map(row => row.event)).toEqual(['queued', 'attempt', 'completion', 'sdk_failed', 'rejected', 'local_warning'])
+  expect(events[3]).toMatchObject({ status: 409, code: 'conflict' })
+  expect(new Set(events.map(row => row.frame)).size).toBe(1)
+})
+
+it('retains the same delivery tag across a lost reply, restart and successful retry', async () => {
+  const { openDeliveryLog, flushDeliveryLog } = await import('../../../electron/studio/deliveryLog')
+  const path = folder()
+  openDeliveryLog(path, '7.1.1')
+  const { h } = start(path)
+  const t = h.thread(h.create('/repo', 'desktop'))
+  await h.input(t, 'private-start')
+  await flush()
+  finish(h, t.id, 'private-answer')
+  h.box.attach({ close() {}, async send(_, wire) {
+    if (JSON.parse(wire).kind === 'result') throw Error('private-network-error')
+  } })
+  h.box.onlineChanged(true)
+  await flush()
+  expect(h.data.mail.pending).toHaveLength(1)
+  dbs.pop()!.close()
+  openDeliveryLog(path, '7.1.1')
+  const restored = start(path).h
+  restored.box.attach({ close() {}, async send() {} })
+  restored.box.onlineChanged(true)
+  await flush()
+  expect(restored.data.mail.pending).toEqual([])
+  flushDeliveryLog()
+  const raw = readFileSync(join(path, 'logs', 'delivery.jsonl'), 'utf8')
+  expect(raw).not.toContain('private-')
+  const events = raw.trim().split('\n').map(line => JSON.parse(line)).filter(e => e.kind === 'result')
+  expect(events.map(e => e.event)).toEqual(['queued', 'attempt', 'retry', 'attempt', 'accepted'])
+  expect(events[2].retry_ms).toBe(10000)
+  expect(new Set(events.map(e => e.frame)).size).toBe(1)
+})

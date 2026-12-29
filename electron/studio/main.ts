@@ -1,3 +1,4 @@
+import { openDeliveryLog, flushDeliveryLog } from './deliveryLog'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { pickLocal } from './attachments'
@@ -35,6 +36,8 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0)
 }
 mkdirSync(dir, { recursive: true, mode: 0o700 })
+openDeliveryLog(dir, app.getVersion())
+app.on('will-quit', flushDeliveryLog)
 const device = installation(dir)
 // A development-only local profile lets the connector be tested before the
 // account service ships. Packaged builds cannot opt in through renderer IPC.

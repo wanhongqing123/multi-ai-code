@@ -1,3 +1,4 @@
+import { deliveryLog } from './deliveryLog'
 // Only the main process loads the in-tree Node-API bridge. SDK handles and
 // the short-lived workstation grant never cross IPC. Files remain host-owned.
 import type { WorkstationEvents } from './workstation'
@@ -56,9 +57,18 @@ export function openMaiIM(
   const controller = new AbortController()
   const signal = controller.signal
   const media = mediaStore(origin, signal, request)
-  function call(op: Json): Json {
+  function call(op: Json, packet?: Json, stage?: string): Json {
     if (signal.aborted) throw Error('MaiIM 已关闭')
-    const reply = JSON.parse(sdk.call(handle, JSON.stringify(op)))
+    let reply: Json
+    try { reply = JSON.parse(sdk.call(handle, JSON.stringify(op))) }
+    catch (error) {
+      deliveryLog('bridge_failed', { op: stage ?? op.op, packet: packet ?? op.message?.frame ?? op.frame })
+      throw error
+    }
+    if (!reply.ok) deliveryLog('sdk_failed', {
+      op: stage ?? op.op, packet: packet ?? op.message?.frame ?? op.frame, code: reply.error,
+      unknown: reply.outcome_unknown, status: op.status
+    })
     // A roster for a different grant is rejected by the shared SDK. Stop
     // the old instance just as for a 401 response, without reusing its tickets.
     if (!reply.ok && reply.error === 'expired') expire()
@@ -96,6 +106,8 @@ export function openMaiIM(
     let received: Buffer | undefined
     while (step.request) {
       const { method, path, url, headers, body } = step.request
+      const start = performance.now()
+      const packet = op.message?.frame ?? body?.frame
       let status = 0,
         size: number | undefined,
         response: Json | undefined
@@ -107,7 +119,7 @@ export function openMaiIM(
           if (path === 'poll' && response?.detail_request && !signal.aborted) {
             const query = response.detail_request
             delete response.detail_request
-            void answer(query).catch(() => {}) // a detail timeout cannot delay normal ACKs
+            void answer(query).catch(() => deliveryLog('detail_failed')) // a detail timeout cannot delay normal ACKs
           }
         } else if (method === 'PUT' && bytes) {
           await media.put({ upload_url: url, upload_headers: headers }, bytes)
@@ -123,7 +135,10 @@ export function openMaiIM(
         status = 0
       }
       try {
-        step = call({ op: 'complete', ticket: step.ticket, status, body: response, size })
+        if (status !== 200 || (path !== 'roster' && path !== 'poll')) deliveryLog('completion', {
+          packet, op: path ?? method, status, receipt: response?.id, ms: Math.round(performance.now() - start)
+        })
+        step = call({ op: 'complete', ticket: step.ticket, status, body: response, size }, packet, path ?? method)
       } catch (error) {
         if (method === 'POST' && status === 401) expire()
         if (path === 'send' && [400, 403, 404, 409, 410, 413, 422].includes(status))

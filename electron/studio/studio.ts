@@ -1,3 +1,4 @@
+import { deliveryLog } from './deliveryLog'
 import { CommandDetails, type CommandTarget } from './commandDetails'
 import { randomUUID } from 'node:crypto'
 import { snapshot, textPart, toolPart } from '../conversation/steps'
@@ -303,7 +304,11 @@ export class Studio {
     if (audio?.length) this.writes.get(item)!.audio = audio
   }
   private commit() {
-    this.save(this.data, this.writes)
+    try { this.save(this.data, this.writes) }
+    catch (error) {
+      deliveryLog('save_failed', { depth: this.data.mail.pending.length })
+      throw error
+    }
     this.writes.clear()
   }
   private persist() {
@@ -1214,6 +1219,7 @@ export class Studio {
         // parts together, then start a new group for any subsequent output.
         // Retries use the original packets already saved in the outbox.
         const replyId = job.desktopReplyId ?? job.id
+        deliveryLog(publicText ? 'intermediate' : 'final', { job: job.id, group: 'desktop-' + replyId })
         if (!publicText) job.desktopReplyId = randomUUID()
         this.box.desktopText(t.id, replyId, reserve(), next.text, publicText ? id : undefined)
       }

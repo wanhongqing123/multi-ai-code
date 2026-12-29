@@ -1,3 +1,4 @@
+import { deliveryLog } from './deliveryLog'
 // MaiIM owns delivery IDs. The original session frame ID is stable across
 // retries and is also the key used by the local, persistent Studio mailbox.
 import { validMedia } from '../remote-im/attachment'
@@ -144,8 +145,10 @@ export class MaiIMClient {
     if (
       result.expires !== this.im.expires ||
       !validPeers(result.peers, this.device, this.im.self, this.im.human)
-    )
+    ) {
+      deliveryLog('roster_invalid')
       throw Error('设备名录无效')
+    }
     this.canDefer = Number.isInteger(result.delivery_version) && result.delivery_version >= 2
     // Apply the same directory snapshot before the mailbox discovers new peers.
     this.im.grants = result.grants
@@ -178,6 +181,8 @@ export class MaiIMClient {
   // Never convert a failed ACK into a defer: the server may already have it.
   private async receiveOne(message: Json, listeners: Listener[]) {
     const id = message.id
+    const trace = { packet: message.frame, receipt: id }
+    deliveryLog('inbound', trace)
     const item: ReceivedMessage = {
       ID: message.frame.id,
       from: message.sender,
@@ -195,6 +200,7 @@ export class MaiIMClient {
         await listener({ name: 'messageReceived', data: [item] })
       }
     } catch {
+      deliveryLog('listener_failed', { ...trace, retry_ms: this.canDefer ? 3000 : undefined })
       // Older services retain the delivery when no ACK arrives. The shared
       // SDK drives pagination and retry visibility on capable services.
       if (!this.closed && this.canDefer) await this.sdk.run({ op: 'defer', ids: [id], delay_ms: 3000 })
@@ -202,6 +208,7 @@ export class MaiIMClient {
     }
     if (this.closed || listeners.some((listener) => !this.listeners.has(listener))) return false
     await this.sdk.run({ op: 'ack', ids: [id] })
+    deliveryLog('acknowledged', trace)
     return true
   }
 
@@ -287,7 +294,9 @@ export class MaiIMClient {
       if (this.online) this.hooks.online(false)
       this.online = false
       this.refreshAt = 0
-      this.later(Math.min(30000, 1000 * 2 ** Math.min(++this.failures, 5)))
+      const delay = Math.min(30000, 1000 * 2 ** Math.min(++this.failures, 5))
+      deliveryLog('poll_retry', { count: this.failures, retry_ms: delay })
+      this.later(delay)
     } finally {
       this.draining = false
       if (this.wake) this.requestDrain()

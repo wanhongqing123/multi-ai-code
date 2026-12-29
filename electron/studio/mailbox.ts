@@ -1,3 +1,4 @@
+import { deliveryLog } from './deliveryLog'
 import type { WorkstationSubscription } from './workstation'
 import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
 import { commentaryFrames, longAnswerFrames, publicItemId } from './commentary'
@@ -73,6 +74,7 @@ export class Mailbox {
   }
   onlineChanged(online: boolean) {
     if (this.closed) return
+    deliveryLog(online ? 'online' : 'offline', { depth: this.state.pending.length })
     this.online = online
     if (this.connected) {
       for (const other of Object.keys(this.self.im?.peers ?? {})) {
@@ -83,7 +85,7 @@ export class Mailbox {
       if (this.self.im) {
         // This hint is replaceable. A failed hint must never block the durable outbox.
         const hint = frame(this.addr('catalog'), phone, 'changed', 'sessions')
-        void this.transport!.send(this.self.im.human, encode(hint)).catch(() => {})
+        void this.transport!.send(this.self.im.human, encode(hint)).catch(() => deliveryLog('hint_failed', { packet: hint }))
       }
       void this.flush()
     }
@@ -153,9 +155,11 @@ export class Mailbox {
   // no inbound request or phone ACK. Each group ends with a single result.
   desktopText(session: string, replyId: string, seq: number, text: string, intermediateId?: string) {
     const im = this.self.im
-    if (this.closed || !im || im.expires <= Date.now()) return
-    const context = { to: this.addr(session), id: 'desktop-' + replyId }
-    if (!desktopId.test(context.id)) return
+    const group = 'desktop-' + replyId
+    if (this.closed || !im || im.expires <= Date.now())
+      return deliveryLog(this.closed ? 'closed' : !im ? 'no_grant' : 'expired', { group })
+    const context = { to: this.addr(session), id: group }
+    if (!desktopId.test(context.id)) return deliveryLog('invalid_group', { group })
     let packets: Packet[]
     if (intermediateId) {
       packets = commentaryFrames(context, publicItemId(context, intermediateId), seq, text)
@@ -169,11 +173,15 @@ export class Mailbox {
       }
     }
     if (packets.length) this.enqueueRemote(packets)
-    else this.commentaryFailed(session, '回复过长，未能同步至 MaiChat')
+    else {
+      deliveryLog('oversize', { group })
+      this.commentaryFailed(session, '回复过长，未能同步至 MaiChat')
+    }
   }
-  private commentaryFailed(session: string, text: string) {
+  private commentaryFailed(session: string, text: string, packet?: Packet) {
     const thread = this.threads.find((t) => t.id === session)
-    if (!thread) return
+    if (!thread) return deliveryLog('thread_missing', { packet })
+    deliveryLog('local_warning', { packet })
     const item: Item = { id: randomUUID(), kind: 'error', source: 'system', timestamp: Date.now(), text }
     thread.items.push(item)
     this.track(thread, item)
@@ -412,6 +420,7 @@ export class Mailbox {
       })
     }
     this.persist()
+    for (const packet of packets) deliveryLog('queued', { packet, depth: this.state.pending.length })
     void this.flush()
   }
   private rejectCommentary(p: Packet) {
@@ -437,7 +446,7 @@ export class Mailbox {
         )
       }
     }
-    this.commentaryFailed(p.from.session, '回复未能完整送达手机，请在本机查看')
+    this.commentaryFailed(p.from.session, '回复未能完整送达手机，请在本机查看', p)
   }
   private async flush() {
     if (this.sending || !this.connected) return
@@ -446,6 +455,8 @@ export class Mailbox {
       while (this.connected && this.state.pending.length) {
         const { via, sourceGrant, targetGrant, ...p } = this.state.pending[0]
         const im = this.self.im!
+        const start = performance.now()
+        deliveryLog('attempt', { packet: p, depth: this.state.pending.length })
         const user = same(p.to, phone) ? im.human : im.peers[p.to.device]
         try {
           // Never replay an unresolved job over a different channel after login.
@@ -455,16 +466,27 @@ export class Mailbox {
             via !== im.transport ||
             sourceGrant !== im.grant_id ||
             targetGrant !== im.grants?.[p.to.device]
-          )
+          ) {
+            deliveryLog(!user ? 'missing_peer' : !via || via !== im.transport ? 'route_changed'
+              : sourceGrant !== im.grant_id ? 'source_changed' : 'target_changed', { packet: p })
             throw new DeliveryRejected('目标已离线或授权已变更')
+          }
           if (p.kind === 'input' && targetGrant && this.transport!.sendText)
             await this.transport!.sendText(p, targetGrant)
           else await this.transport!.send(user, encode(p))
+          // This is a relay acceptance only. The phone may still be offline.
+          deliveryLog('accepted', { packet: p, ms: Math.round(performance.now() - start) })
         } catch (error) {
           if (this.closed || !(error instanceof DeliveryRejected)) throw error
-          if (p.kind === 'progress') this.rejectCommentary(p)
-          if (p.kind === 'result' && same(p.to, phone) && desktopId.test(p.replyTo ?? ''))
-            this.commentaryFailed(p.from.session, '回复未能同步至 MaiChat，请在本机查看')
+          deliveryLog('rejected', { packet: p, ms: Math.round(performance.now() - start) })
+          if (p.kind === 'progress') {
+            const before = this.state.pending.length
+            this.rejectCommentary(p)
+            deliveryLog('discarded_parts', { packet: p, count: before - this.state.pending.length })
+          }
+          if (p.kind === 'result' && same(p.to, phone) && desktopId.test(p.replyTo ?? '')) {
+            this.commentaryFailed(p.from.session, '回复未能同步至 MaiChat，请在本机查看', p)
+          }
           if (p.kind === 'input' && Object.hasOwn(this.state.outgoing, p.id)) {
             const source = this.threads.find((t) => t.id === p.from.session)
             const item = source?.items.find((i) => i.id === p.id)
@@ -482,6 +504,7 @@ export class Mailbox {
       }
     } catch {
       if (!this.closed) {
+        deliveryLog('retry', { packet: this.state.pending[0], depth: this.state.pending.length, retry_ms: 10000 })
         clearTimeout(this.retry)
         this.retry = setTimeout(() => void this.flush(), 10000)
       }

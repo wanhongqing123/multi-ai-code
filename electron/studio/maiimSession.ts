@@ -1,3 +1,4 @@
+import { deliveryLog } from './deliveryLog'
 import { randomUUID } from 'node:crypto'
 import { rootCertificates } from 'node:tls'
 import type { Json } from './codex'
@@ -75,26 +76,34 @@ export class MaiImSession {
       })
     } catch {
       // A proxy lookup or setup failure does not invalidate a login.
-      if (generation === this.generation) this.reopen()
+      if (generation === this.generation) {
+        deliveryLog('setup_failed', { retry_ms: 2000 })
+        this.reopen()
+      }
     }
   }
 
   private event(type: number, data: string) {
-    if (type === 5) return this.reopen() // native queue limit, recover from the durable inbox
+    if (type === 5) {
+      deliveryLog('socket_overflow', { depth: this.pending.size, retry_ms: 2000 })
+      return this.reopen()
+    }
     if (type === 1) {
+      deliveryLog('socket_open')
       this.online = true
       this.notify('connected')
     } else if (type === 2 || type === 4) {
       // SDK workers reconnect automatically. No application requests are
       // replayed here: the durable mailbox owns the original frame IDs.
+      deliveryLog(type === 4 ? 'socket_error' : 'socket_closed', { depth: this.pending.size })
       this.disconnect()
     } else if (type === 3 && this.online) {
       let msg
-      try { msg = JSON.parse(data) } catch { return }
+      try { msg = JSON.parse(data) } catch { return deliveryLog('invalid_response') }
       if (msg?.type === 'studio.changed') return this.notify(msg.roster === true ? 'roster' : 'changed')
       if (msg?.type !== 'response' || typeof msg.id !== 'string') return
       const entry = this.pending.get(msg.id)
-      if (!entry) return
+      if (!entry) return deliveryLog('late_response', { request: msg.id })
       this.pending.delete(msg.id)
       clearTimeout(entry.timer)
       entry.finish(Number.isInteger(msg.status) && msg.status >= 100 && msg.status <= 599
@@ -103,16 +112,24 @@ export class MaiImSession {
   }
 
   post(path: string, body: Json): Promise<StudioReply> {
-    if (!this.online || !this.socket || this.pending.size >= 64) return Promise.resolve(failed)
+    if (!this.online || !this.socket || this.pending.size >= 64) {
+      deliveryLog(this.online && this.socket ? 'socket_busy' : 'socket_offline',
+        { op: path, packet: body.frame, depth: this.pending.size })
+      return Promise.resolve(failed)
+    }
     const id = randomUUID()
     const data = JSON.stringify({ op: 'studio.' + path, id, body })
     if (Buffer.byteLength(data) > 34 * 1024) return Promise.resolve({ status: 413 })
+    // Correlate a particular attempt even when retries share a frame ID.
+    const trace = { request: id, op: path, packet: body.frame, depth: this.pending.size }
+    if (path !== 'poll' && path !== 'roster') deliveryLog('request', trace)
     const socket = this.socket
     return new Promise(resolve => {
       // A lost response must release the SDK ticket. Reopen a stalled
       // channel so an idle workstation cannot miss all subsequent pushes.
       const timer = setTimeout(() => {
         if (!this.pending.has(id)) return
+        deliveryLog('timeout', { ...trace, ms: path === 'detail-reply' ? 6000 : 15000 })
         // Detail lookups have their own shorter deadline and must not
         // interrupt active deliveries or unrelated acknowledgements.
         if (path === 'detail-reply') {
@@ -120,10 +137,17 @@ export class MaiImSession {
           resolve(failed)
         } else this.reopen()
       }, path === 'detail-reply' ? 6000 : 15000)
-      this.pending.set(id, { timer, finish: resolve })
+      // Join the server's per-attempt tag even on a disconnect before
+      // completion. Suppress successful empty polls and roster refreshes.
+      this.pending.set(id, { timer, finish: result => {
+        if (!result.status || result.status >= 400 || (path !== 'poll' && path !== 'roster'))
+          deliveryLog(result.status ? 'response' : 'unconfirmed', { ...trace, status: result.status })
+        resolve(result)
+      } })
       try {
         if (this.binding.sessionSend(socket, data)) return
       } catch { /* fail only this request */ }
+      deliveryLog('write_failed', trace)
       clearTimeout(timer)
       this.pending.delete(id)
       resolve(failed)

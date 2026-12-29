@@ -383,6 +383,7 @@ async function invoke(a: Action): Promise<string | undefined> {
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'fork') return active.fork(active.thread(a.id), a.message)
   if (a.type === 'replyFile') {
     const thread = active.thread(a.id)
     const name = replyTarget(thread, a.message, a.href)

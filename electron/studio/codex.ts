@@ -139,7 +139,8 @@ export class CodexServer implements Server {
           reject(Error('请求超时，执行状态未知：' + method))
           // A history resume may be speculative and has not submitted a
           // turn. Its timeout must not interrupt other chats or sign out.
-          if (background || method === 'thread/resume') return
+          // Forking is also independent of running turns in other chats.
+          if (background || method === 'thread/resume' || method === 'thread/fork') return
           // A lost turn/start response must never be retried as a second turn.
           this.close()
         },

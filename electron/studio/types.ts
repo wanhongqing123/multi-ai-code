@@ -110,6 +110,8 @@ export type Thread = {
   cwd: string
   project: string
   threadId?: string
+  // Local parent and cutoff are for attribution and inherited image access.
+  forkedFrom?: { id: string; message: string }
   model?: string
   effort?: string
   fast?: boolean
@@ -192,6 +194,7 @@ export type Action =
     }
   | { type: 'openReplyLink'; url: string }
   | { type: 'replyFile'; id: string; message: string; href: string; operation: 'preview' | 'open' | 'share' }
+  | { type: 'fork'; id: string; message: string }
   | { type: 'create'; name: string; cwd: string }
   | { type: 'configure'; id: string; model: string; effort: string; fast?: boolean }
   | { type: 'approvalMode'; id: string; mode: ApprovalMode }

@@ -25,6 +25,7 @@
     "electron/preload.ts",
     "electron/util/externalUrl.ts",
     "electron/studio/types.ts",
+    "electron/studio/fork.ts",
     "electron/studio/audio.ts",
     "electron/studio/scheduleTime.ts",
     "electron/remote-im/types.ts",

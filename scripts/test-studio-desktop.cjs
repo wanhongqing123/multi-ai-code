@@ -106,6 +106,7 @@ const server = createServer(async (req, res) => {
     assert.deepEqual(tools.sort(), [
       'studio_schedule',
       'studio_send_file',
+      'studio_session_fork',
       'studio_session_inbox',
       'studio_session_list',
       'studio_session_send'
@@ -113,6 +114,11 @@ const server = createServer(async (req, res) => {
   }
   if (label === 'P') assert(JSON.stringify(p.input).includes('input_image'), 'missing drawing')
   if (label === 'D') assert(JSON.stringify(p.input).includes('OK_B'), 'resumed native thread lacks B')
+  if (label === 'Y') {
+    // Check the model input as well as the local transcript: no later turns.
+    const context = JSON.stringify(p.input)
+    assert(context.includes('OK_B') && !context.includes('CASE_D') && !context.includes('OK_D'))
+  }
   if (label === 'B') assert(!JSON.stringify(p.input).includes('CASE_A'), 'different thread leaked into B')
   const answer = async () => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -834,6 +840,9 @@ const test = async () => {
   await page.locator('.draft-badges').getByText('studio-loopback').waitFor()
   await input('S')
   await ok('S')
+  // item/completed can precede turn/completed. The goal command is
+  // available only once the native turn has actually released the chat.
+  await page.locator('header .status.completed').waitFor()
   await add('目标')
   await page.getByLabel('目标内容').fill('CASE_G')
   await page.getByText('设置并开始', { exact: true }).click()
@@ -971,6 +980,22 @@ const test = async () => {
   await input('F')
   await ok('F')
   assert.equal(readFileSync(legacy, 'utf8'), 'ignored legacy fixture')
+  // Fork an older reply, not the tip. Keep the original draft and later answer.
+  const forkParent = page.locator('.projects .session').filter({ hasText: '扫码登录', hasNotText: '分支' }).first()
+  await forkParent.click()
+  await page.locator('footer textarea').fill('原会话草稿')
+  await page.getByRole('button', { name: '更多回复操作' }).first().click()
+  await page.getByText('分支到新聊天', { exact: true }).click()
+  await page.locator('.session.selected').filter({ hasText: '扫码登录 · 分支' }).waitFor({ timeout: 90000 })
+  assert.equal(await page.locator('footer textarea').inputValue(), '')
+  await ok('B')
+  assert.equal(await page.getByText('OK_D', { exact: true }).count(), 0)
+  await input('Y')
+  await ok('Y')
+  await forkParent.click()
+  await ok('D')
+  assert.equal(await page.locator('footer textarea').inputValue(), '原会话草稿')
+  assert.equal(await page.getByText('OK_Y', { exact: true }).count(), 0)
   console.log('GUI PASS')
 }
 test()

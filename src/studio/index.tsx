@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { forkPoints } from '../../electron/studio/fork'
 import { ReplyMarkdown } from './ReplyMarkdown'
 import {
   AppsIcon,
@@ -7,6 +8,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   GitBranchIcon,
+  KebabHorizontalIcon,
   FileDirectoryIcon,
   SignOutIcon,
   MentionIcon,
@@ -200,6 +202,35 @@ function SentSketch({ id, message }: { id: string; message: string }) {
 // requests and shared file names must keep their literal text and status.
 function isPeerReply(item: Item) {
   return item.kind === 'peer' && item.link?.direction !== 'out' && item.source !== 'local'
+}
+
+// Open below the action to keep the selected reply visible, unless
+// there is too little space left at the bottom of the conversation.
+function ReplyActions({ busy, fork }: { busy: boolean; fork: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  const [below, setBelow] = useState(false)
+  return (
+    <Popup
+      title="更多回复操作"
+      className={'reply-actions' + (below ? ' below' : '')}
+      button={busy ? <i className="spinner" aria-label="正在创建分支" /> : <KebabHorizontalIcon size={16} />}
+      disabled={busy}
+      triggerRef={ref}
+      onOpen={() => {
+        const trigger = ref.current
+        if (trigger) {
+          const bottom = trigger.closest('.stream')?.getBoundingClientRect().bottom ?? window.innerHeight
+          setBelow(bottom - trigger.getBoundingClientRect().bottom >= 60)
+        }
+      }}
+    >
+      {dismiss => (
+        <button onClick={() => { dismiss(); fork() }}>
+          <GitBranchIcon size={16} />分支到新聊天
+        </button>
+      )}
+    </Popup>
+  )
 }
 
 function Transcript({ item, compact = false, thread, connected = false, run }: {
@@ -407,6 +438,26 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   }, [id, t?.status])
   const projects = Array.from(new Set(threads.map((x) => x.cwd)))
   const count = threads.filter(pending).length
+  const [forking, setForking] = useState<string>()
+  const points = t ? forkPoints(t) : new Set<string>()
+  // Creating a branch may be slow on a long thread. Do not navigate
+  // away from another session that the user opened in the meantime.
+  const currentSession = useRef(id)
+  currentSession.current = id
+  const fork = async (message: string) => {
+    if (!t || forking) return
+    setForking(message)
+    try {
+      const next = await run({ type: 'fork', id, message })
+      if (next && currentSession.current === id) {
+        setFold(old => old.filter(dir => dir !== t.cwd))
+        open(next)
+        requestAnimationFrame(() => editor.current?.focus())
+      }
+    } finally {
+      setForking(undefined)
+    }
+  }
   const open = (next: string) => {
     selectSchedule(undefined)
     select(next)
@@ -838,7 +889,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                             }}
                           />
                         ) : (
-                          <Transcript key={item.id} item={item} thread={id} connected={s.connected} run={run} />
+                          <React.Fragment key={item.id}>
+                            <Transcript item={item} thread={id} connected={s.connected} run={run} />
+                            {points.has(item.id) &&
+                              <ReplyActions busy={forking === item.id} fork={() => void fork(item.id)} />}
+                          </React.Fragment>
                         )
                       }
                     />

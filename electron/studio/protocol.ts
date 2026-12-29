@@ -158,6 +158,18 @@ export const tools = [
   },
   {
     type: 'function',
+    name: 'studio_session_fork',
+    description: 'List recent completed fork points or create an independent chat through the chosen message. ' +
+      'Only create on explicit request. Does not start a task or change files.',
+    inputSchema: {
+      type: 'object',
+      properties: { operation: { enum: ['list', 'create'], type: 'string' }, message: { type: 'string' } },
+      required: ['operation'],
+      additionalProperties: false
+    }
+  },
+  {
+    type: 'function',
     name: 'studio_session_list',
     description: 'List contactable MaiStudio sessions under this owner.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }

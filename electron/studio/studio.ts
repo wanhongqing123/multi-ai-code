@@ -1,3 +1,4 @@
+import { forkHistory, forkName, forkPoints } from './fork'
 import { deliveryLog } from './deliveryLog'
 import { CommandDetails, type CommandTarget } from './commandDetails'
 import { randomUUID } from 'node:crypto'
@@ -20,7 +21,7 @@ import { retryStatus } from './retry'
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, ApprovalSelection, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
-type Write = { sessionId: string; png?: string; images?: string[]; audio?: string[] }
+type Write = { sessionId: string; copyFrom?: string; png?: string; images?: string[]; audio?: string[] }
 export type Writes = ReadonlyMap<Item, Write>
 type Job = {
   scheduleId?: string
@@ -333,6 +334,60 @@ export class Studio {
     const t = this.data.threads.find((x) => x.id === id)
     if (!t) throw Error('会话不存在')
     return t
+  }
+  private forking = new Set<string>()
+  async fork(source: Thread, message: string) {
+    const server = this.server
+    const parent = source.threadId
+    if (!server || this.closed || !this.canSchedule()) throw Error('请先连接 Codex')
+    const anchor = source.items.find(i => i.id === message)
+    if (!parent || !anchor?.turnId || !forkPoints(source).has(message) ||
+        this.data.active[source.id]?.turn === anchor.turnId)
+      throw Error('请选择已结束轮次的最后一条回复')
+    if (this.forking.has(source.id)) throw Error('正在创建聊天分支')
+    this.forking.add(source.id)
+    try {
+      // Codex owns context and tool history. Never replay the transcript
+      // as new prompts, change the parent, or silently fork at the tip.
+      const items = forkHistory(source.items, anchor)
+      const { cwd, project, model, effort, fast } = source
+      const response = await server.call('thread/fork', {
+        threadId: parent, lastTurnId: anchor.turnId, excludeTurns: true,
+        cwd, model, sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user'
+      })
+      if (this.closed || this.server !== server || !this.canSchedule() || parent !== source.threadId)
+        throw Error('连接已变更')
+      const native = response.thread
+      if (!native || typeof native.id !== 'string' || !native.id ||
+          (native.forkedFromId && native.forkedFromId !== parent) ||
+          this.data.threads.some(t => t.threadId === native.id)) throw Error('Codex 分支会话标识不匹配')
+      const id = randomUUID()
+      const child: Thread = {
+        id, name: forkName(source, this.data.threads), cwd, project, model: model || response.model,
+        effort: effort || response.reasoningEffort, fast, threadId: native.id,
+        forkedFrom: { id: source.id, message }, updated: Date.now(), status: 'idle', task: '',
+        items, prompts: [], resetPlan: true
+      }
+      this.data.threads.unshift(child)
+      this.data.queues[id] = []
+      for (const item of items) this.writes.set(item, { sessionId: id, copyFrom: source.id })
+      try {
+        this.commit()
+      } catch (error) {
+        this.data.threads.shift()
+        delete this.data.queues[id]
+        for (const item of items) this.writes.delete(item)
+        throw error
+      }
+      // thread/fork loads the new native thread. A subsequent process will
+      // resume it normally using the persisted ID, just like a new chat.
+      this.loaded.set(id, Promise.resolve())
+      this.notify()
+      this.box.catalogChanged()
+      return id
+    } finally {
+      this.forking.delete(source.id)
+    }
   }
   create(cwd: string, name: string) {
     const id = randomUUID()
@@ -910,6 +965,19 @@ export class Studio {
     this.persist()
   }
   resolveFile(t: Thread, name: string) {
+    // Generated images stay in their original native directory. A fork
+    // can read only exact image references present in its copied prefix.
+    let owner = t
+    const visited = new Set<string>()
+    while (owner.forkedFrom && !visited.has(owner.id)) {
+      visited.add(owner.id)
+      const parent = this.data.threads.find(x => x.id === owner.forkedFrom?.id)
+      if (!parent) break
+      const image = generatedImageName(parent.threadId, name, this.codexHome)
+      if (image && t.items.some(i => i.generated?.name === image))
+        return studioFile(parent, image, this.codexHome)
+      owner = parent
+    }
     return studioFile(t, name, this.codexHome)
   }
   async share(t: Thread, name?: string, job?: Job) {
@@ -941,6 +1009,17 @@ export class Studio {
         if (sync && sync.delivery === 'accepted') return result('图片已同步至 MaiChat')
         await this.share(t, name, job)
         return result('已发送到 MaiChat')
+      }
+      if (p.tool === 'studio_session_fork') {
+        if (job.scheduleId || (job.origin && !same(job.origin.from, phone))) throw Error('协作和定时任务不可创建分支')
+        if (p.arguments?.operation === 'list') {
+          const points = forkPoints(t)
+          return result(t.items.filter(i => points.has(i.id)).slice(-20)
+            .map(i => ({ message: i.id, text: i.text.slice(0, 100) })))
+        }
+        if (p.arguments?.operation !== 'create') throw Error('请选择分支操作')
+        const id = await this.fork(t, p.arguments.message)
+        return result({ id, name: this.thread(id).name })
       }
       if (p.tool === 'studio_session_list') return result(this.box.contacts().filter((c) => c.id !== t.id))
       if (p.tool === 'studio_session_inbox')

@@ -251,7 +251,7 @@ export class StudioDatabase {
           queued.forEach((job, n) => put.run(id, n, job))
         }
       }
-      for (const [item, { sessionId, png, images, audio }] of writes) {
+      for (const [item, { sessionId, copyFrom, png, images, audio }] of writes) {
         const {
           id,
           timestamp,
@@ -290,6 +290,19 @@ export class StudioDatabase {
           scheduledFor ?? null,
           JSON.stringify(meta)
         )
+        // A fork retains message IDs in its own namespace. Copy only
+        // media of included inputs, transactionally, without decoding it.
+        if (copyFrom && kind === 'user') {
+          if (item.sketch) this.sql(`INSERT INTO attachments
+            SELECT ?,message_id,mime,data FROM attachments WHERE session_id=? AND message_id=?`)
+            .run(sessionId, copyFrom, id)
+          if (item.attachments?.length) {
+            for (const table of ['message_images', 'message_audio'])
+              this.sql(`INSERT INTO ${table}
+                SELECT ?,message_id,position,mime,data FROM ${table} WHERE session_id=? AND message_id=?`)
+                .run(sessionId, copyFrom, id)
+          }
+        }
         audio?.forEach((url, index) => {
           this.sql('INSERT INTO message_audio VALUES (?,?,?,?,?)').run(
             sessionId,

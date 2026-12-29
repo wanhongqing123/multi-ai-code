@@ -141,7 +141,7 @@ export function openMaiIM(
         step = call({ op: 'complete', ticket: step.ticket, status, body: response, size }, packet, path ?? method)
       } catch (error) {
         if (method === 'POST' && status === 401) expire()
-        if (path === 'send' && [400, 403, 404, 409, 410, 413, 422].includes(status))
+        if ((path === 'send' || path === 'upload') && [400, 403, 404, 409, 410, 413, 422].includes(status))
           throw new DeliveryRejected('消息未获接收')
         throw error
       }

@@ -48,6 +48,9 @@ export type Item = {
   link?: { device: string; session: string; direction: 'in' | 'out'; packetId: string; replyTo?: string }
   labels?: string[]
   attachments?: Attachment[]
+  // The image lives under this native thread. Only its reference and
+  // server delivery state belong in the UI snapshot, never the encoded file.
+  generated?: { name: string; delivery?: 'queued' | 'accepted' | 'failed' }
   sketch?: boolean
   id: string
   kind: 'user' | 'assistant' | 'command' | 'diff' | 'tool' | 'note' | 'error' | 'peer' | 'plan' | 'schedule'

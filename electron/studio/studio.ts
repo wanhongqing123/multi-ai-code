@@ -235,7 +235,8 @@ export class Studio {
         void result?.catch(() => {})
       },
       notify,
-      (t, item) => this.track(t, item)
+      (t, item) => this.track(t, item),
+      codexHome
     )
     // Crash recovery is deliberately at-most-once for a submitted turn. Never
     // replay shell side effects when the final receipt could have been lost.
@@ -931,6 +932,13 @@ export class Studio {
         if (job.scheduleId || (job.origin && !same(job.origin.from, phone))) throw Error('不允许自动转发附件')
         const name = p.arguments?.name
         if (typeof name !== 'string' || !name.trim()) throw Error('缺少文件名')
+        // Some models call the send tool immediately after generation.
+        // Coalesce only the exact automatic delivery in this turn. A later
+        // explicit request can resend, and pending does not mean accepted.
+        const image = generatedImageName(t.threadId, name, this.codexHome)
+        const sync = image && t.items.find(i => i.jobId === job.id && i.generated?.name === image)?.generated
+        if (sync && sync.delivery === 'queued') return result('图片已排队同步至 MaiChat，尚未确认送达')
+        if (sync && sync.delivery === 'accepted') return result('图片已同步至 MaiChat')
         await this.share(t, name, job)
         return result('已发送到 MaiChat')
       }
@@ -1117,11 +1125,16 @@ export class Studio {
     if (method === 'item/completed' && raw?.type === 'imageGeneration' && raw.status === 'completed') {
       const name = generatedImageName(t.threadId, raw.savedPath, this.codexHome)
       if (name) {
-        this.append(t, {
+        const image: Item = {
           id: uid, kind: 'assistant', source: 'codex', status: 'completed',
-          text: '![生成的图片](' + name + ')', jobId: job.id, turnId: job.turn
-        })
-        this.persist()
+          text: '![生成的图片](' + name + ')', jobId: job.id, turnId: job.turn, generated: { name }
+        }
+        this.append(t, image)
+        // Never upload arbitrary Markdown targets, a peer's output or
+        // unattended job files. Only a native generation event qualifies.
+        if (this.self.im?.transport === 'maiim' && !job.scheduleId && (!job.origin || same(job.origin.from, phone)))
+          this.box.queueImage(t, image, job.origin?.id)
+        else this.persist()
       }
       return
     }

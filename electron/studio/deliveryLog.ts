@@ -9,12 +9,16 @@ let version = ''
 let dropped = 0
 let pending: string[] = []
 let scheduled: NodeJS.Immediate | undefined
-const ops = new Set(['create', 'roster', 'poll', 'send', 'upload', 'download', 'PUT', 'GET', 'ack', 'defer', 'detail-reply'])
+const ops = new Set([
+  'create', 'roster', 'poll', 'send', 'upload', 'download', 'PUT', 'GET', 'ack', 'defer', 'detail-reply'
+])
 const codes = new Set(['invalid_message', 'invalid_attachment', 'refresh_roster', 'invalid_route', 'expired',
   'unknown_ticket', 'unauthorized', 'forbidden', 'conflict', 'throttled', 'transport', 'size_mismatch',
   'invalid_response', 'identity_mismatch', 'stale_roster', 'stale_page', 'busy', 'invalid_url',
   'invalid_headers', 'invalid_ack', 'invalid_delay', 'unsupported', 'invalid_json', 'invalid_operation'])
-const kinds = new Set(['input', 'result', 'progress', 'error', 'attachment', 'receipt', 'session', 'list', 'end', 'changed'])
+const kinds = new Set([
+  'input', 'result', 'progress', 'error', 'attachment', 'receipt', 'session', 'list', 'end', 'changed'
+])
 
 // FNV-1a matches the SDK and relay. Only use on opaque IDs, never content.
 function tag(id: unknown) {

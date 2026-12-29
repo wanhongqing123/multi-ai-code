@@ -112,7 +112,10 @@ it('sends named files directly, confines generated images and keeps the manual p
   expect(images[0].text).toBe('![生成的图片](' + name + ')')
   expect(JSON.stringify(images)).not.toContain('private pixels')
   expect(await h.resolveFile(t, replyTarget(t, images[0].id, name))).toBe(await realpath(path))
-  expect(sendFile).toHaveBeenCalledTimes(1)
+  // No send tool or desktop interaction is needed. A redundant same-turn
+  // tool call must report the existing delivery without uploading again.
+  await vi.waitFor(() => expect(images[0].generated?.delivery).toBe('accepted'))
+  expect(sendFile).toHaveBeenCalledTimes(2)
   await expect(ask(path)).resolves.toMatchObject({ success: true })
   expect(sendFile).toHaveBeenLastCalledWith(expect.objectContaining({
     frame: expect.objectContaining({ to: phone }),

@@ -214,7 +214,7 @@ function Transcript({ item, compact = false, thread, connected = false, run }: {
   const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
   if (item.kind === 'assistant') {
     const source = thread && item.source === 'codex' && item.status === 'completed'
-      ? { id: thread, message: item.id, connected } : undefined
+      ? { id: thread, message: item.id, connected, generated: item.generated } : undefined
     return <ReplyMarkdown text={item.text} run={run} source={source} />
   }
   if (item.kind === 'user')

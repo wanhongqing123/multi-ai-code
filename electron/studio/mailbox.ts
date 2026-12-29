@@ -3,7 +3,8 @@ import type { WorkstationSubscription } from './workstation'
 import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
 import { commentaryFrames, longAnswerFrames, publicItemId } from './commentary'
 import { InvalidAudio } from './audio'
-import type { IncomingFile, OutgoingFile } from './phoneFiles'
+import { outgoingFile, type IncomingFile, type OutgoingFile } from './phoneFiles'
+import { generatedImageName, studioFile } from './replyFiles'
 import type { Picked } from './types'
 import { randomUUID } from 'node:crypto'
 import type { WorkstationIdentity as Identity } from './workstation'
@@ -20,12 +21,17 @@ import {
   type Packet
 } from './protocol'
 
+// An outbox image is a local reference, never a text packet. Keep it
+// outside Packet so the text transport cannot serialize the local item ID.
+type ImageDelivery = Omit<Packet, 'kind'> & { kind: 'attachment'; imageItem: string }
+type Delivery = Packet | ImageDelivery
+
 export interface Mail {
   // Delivery IDs include the verified sender. Deduplication survives restarts.
   seen: Record<string, Packet>
   outgoing: Record<string, Packet>
   // Pre-migration rows lack a route. Never submit them to a new service.
-  pending: (Packet & { via?: string; sourceGrant?: string; targetGrant?: string })[]
+  pending: (Delivery & { via?: string; sourceGrant?: string; targetGrant?: string })[]
 }
 export function mail(): Mail {
   return { seen: {}, outgoing: {}, pending: [] }
@@ -53,7 +59,8 @@ export class Mailbox {
     private persist: () => void,
     private dispatch: (p: Packet, file?: Picked) => void,
     private notify: () => void,
-    private track: (t: Thread, item: Item) => void
+    private track: (t: Thread, item: Item) => void,
+    private codexHome?: string
   ) {}
   get connected() {
     return this.online && !this.closed && !!this.transport
@@ -85,7 +92,8 @@ export class Mailbox {
       if (this.self.im) {
         // This hint is replaceable. A failed hint must never block the durable outbox.
         const hint = frame(this.addr('catalog'), phone, 'changed', 'sessions')
-        void this.transport!.send(this.self.im.human, encode(hint)).catch(() => deliveryLog('hint_failed', { packet: hint }))
+        void this.transport!.send(this.self.im.human, encode(hint))
+          .catch(() => deliveryLog('hint_failed', { packet: hint }))
       }
       void this.flush()
     }
@@ -406,7 +414,40 @@ export class Mailbox {
     }
     this.enqueueRemote([p])
   }
-  private enqueueRemote(packets: Packet[]) {
+  // Save the outbox operation and local image in the same transaction.
+  // Only phone-originated jobs have a server input to attach to. A desktop
+  // image is a standalone share, not a reserved desktop text paragraph.
+  queueImage(thread: Thread, item: Item, replyTo?: string) {
+    if (!item.generated || this.closed || !this.self.im) return
+    item.generated.delivery = 'queued'
+    const base = frame(this.addr(thread.id), phone, 'result', '来自 MaiStudio', replyTo)
+    this.enqueueRemote([{ ...base, kind: 'attachment', imageItem: item.id }])
+  }
+  private imageItem(p: ImageDelivery) {
+    const thread = this.threads.find(t => t.id === p.from.session)
+    const item = thread?.items.find(i => i.id === p.imageItem && i.kind === 'assistant' && i.source === 'codex')
+    return { thread, item }
+  }
+  private async sendImage(p: ImageDelivery) {
+    const { thread, item } = this.imageItem(p)
+    const transport = this.transport
+    const name = generatedImageName(thread?.threadId, item?.generated?.name, this.codexHome)
+    if (!thread || !name || !transport?.sendFile || !same(p.to, phone) || p.from.device !== this.self.device)
+      throw new DeliveryRejected('图片消息不可用')
+    let file: OutgoingFile
+    try {
+      const path = await studioFile(thread, name, this.codexHome)
+      file = await outgoingFile(p.from, path, p.replyTo)
+    } catch {
+      // A missing or invalid local original must not stall other sessions.
+      throw new DeliveryRejected('生成的图片不可用')
+    }
+    if (!this.connected || this.transport !== transport) throw Error('连接已变更')
+    // Lost receipts and restart retries must use the exact same request ID.
+    file.frame.id = p.id
+    await transport.sendFile(file)
+  }
+  private enqueueRemote(packets: Delivery[]) {
     // Persist the entire batch alongside the local history before the
     // first send. Capture only public grant IDs, never bearer credentials.
     const im = this.self.im
@@ -454,6 +495,7 @@ export class Mailbox {
       while (this.connected && this.state.pending.length) {
         const { via, sourceGrant, targetGrant, ...p } = this.state.pending[0]
         const im = this.self.im!
+        let rejected = false
         const start = performance.now()
         deliveryLog('attempt', { packet: p, depth: this.state.pending.length })
         const user = same(p.to, phone) ? im.human : im.peers[p.to.device]
@@ -470,13 +512,15 @@ export class Mailbox {
               : sourceGrant !== im.grant_id ? 'source_changed' : 'target_changed', { packet: p })
             throw new DeliveryRejected('目标已离线或授权已变更')
           }
-          if (p.kind === 'input' && targetGrant && this.transport!.sendText)
+          if (p.kind === 'attachment') await this.sendImage(p)
+          else if (p.kind === 'input' && targetGrant && this.transport!.sendText)
             await this.transport!.sendText(p, targetGrant)
           else await this.transport!.send(user, encode(p))
           // This is a relay acceptance only. The phone may still be offline.
           deliveryLog('accepted', { packet: p, ms: Math.round(performance.now() - start) })
         } catch (error) {
           if (this.closed || !(error instanceof DeliveryRejected)) throw error
+          rejected = true
           deliveryLog('rejected', { packet: p, ms: Math.round(performance.now() - start) })
           if (p.kind === 'progress') {
             const before = this.state.pending.length
@@ -498,6 +542,13 @@ export class Mailbox {
           }
         }
         if (this.closed) return
+        if (p.kind === 'attachment') {
+          const { thread, item } = this.imageItem(p)
+          if (thread && item?.generated) {
+            item.generated.delivery = rejected ? 'failed' : 'accepted'
+            this.track(thread, item)
+          }
+        }
         this.state.pending.shift()
         this.persist()
       }

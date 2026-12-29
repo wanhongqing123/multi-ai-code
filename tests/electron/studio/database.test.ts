@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -36,7 +36,8 @@ function start(path: string) {
     },
     db.load(),
     (s, w) => db.save(s, w),
-    () => {}
+    () => {},
+    undefined, undefined, undefined, join(path, 'codex')
   )
   dbs.push({
     close: () => {
@@ -548,6 +549,29 @@ it('restores a mixed turn as interrupted and deduplicates every phone correction
 
 // Cover the original warning through the real mailbox, database and SDK.
 // Synthetic 409s model a server refusal without touching a live account.
+it('does not automatically upload paths from Markdown or unattended turns', async () => {
+  const path = folder()
+  const { h } = start(path)
+  const id = h.create(path, 'private')
+  const t = h.thread(id)
+  await h.input(t, 'look')
+  await flush()
+  const job = h.data.active[id]
+  const original = join(path, 'codex', 'generated_images', t.threadId!, 'exec-output.png')
+  const event = {
+    threadId: t.threadId, turnId: job.turn,
+    item: { type: 'imageGeneration', id: 'first', savedPath: original, status: 'completed' }
+  }
+  job.scheduleId = 'scheduled'
+  h.receive('item/completed', event)
+  job.scheduleId = undefined
+  job.origin = frame({ device: 'peer', session: 'delegated' }, h.box.addr(id), 'input', 'task')
+  h.receive('item/completed', { ...event, item: { ...event.item, id: 'second' } })
+  job.origin = undefined
+  finish(h, id, '![not an upload](private.png)')
+  expect(h.data.mail.pending.map(packet => packet.kind)).toEqual(['result'])
+})
+
 it('links a rejected desktop final to the local warning without recording its contents', async () => {
   const { openDeliveryLog, flushDeliveryLog } = await import('../../../electron/studio/deliveryLog')
   const { connectMaiIm } = await import('../../../electron/studio/maiim')
@@ -578,7 +602,9 @@ it('links a rejected desktop final to the local warning without recording its co
   const rows = raw.trim().split('\n').map(line => JSON.parse(line))
   const group = rows.find(row => row.event === 'final').group
   const events = rows.filter(row => row.group === group && row.kind === 'result')
-  expect(events.map(row => row.event)).toEqual(['queued', 'attempt', 'completion', 'sdk_failed', 'rejected', 'local_warning'])
+  expect(events.map(row => row.event)).toEqual([
+    'queued', 'attempt', 'completion', 'sdk_failed', 'rejected', 'local_warning'
+  ])
   expect(events[3]).toMatchObject({ status: 409, code: 'conflict' })
   expect(new Set(events.map(row => row.frame)).size).toBe(1)
 })
@@ -612,4 +638,77 @@ it('retains the same delivery tag across a lost reply, restart and successful re
   expect(events.map(e => e.event)).toEqual(['queued', 'attempt', 'retry', 'attempt', 'accepted'])
   expect(events[2].retry_ms).toBe(10000)
   expect(new Set(events.map(e => e.frame)).size).toBe(1)
+})
+
+// Generated images share the durable message outbox. A lost relay response
+// must never change the attachment ID or turn the local path into a text reply.
+it.each(['retry', 'deleted', 'reauthorized'])('recovers a queued generated image after %s', async scenario => {
+  const path = folder()
+  const { openDeliveryLog, flushDeliveryLog } = await import('../../../electron/studio/deliveryLog')
+  openDeliveryLog(path, '7.1.1')
+  const { h } = start(path)
+  const id = h.create(path, 'draw')
+  const t = h.thread(id)
+  await h.input(t, '画一张图')
+  await flush()
+  const dir = join(path, 'codex', 'generated_images', t.threadId!)
+  mkdirSync(dir, { recursive: true })
+  const savedPath = join(dir, 'exec-image.png')
+  const bytes = Buffer.from('89504e470d0a1a0a0000000d', 'hex')
+  writeFileSync(savedPath, bytes)
+  const done = {
+    threadId: t.threadId, turnId: h.data.active[id].turn,
+    item: { id: 'native-image', type: 'imageGeneration', status: 'completed', savedPath }
+  }
+  h.receive('item/completed', done)
+  h.receive('item/completed', done)
+  finish(h, id, '图片完成')
+  const pending = h.data.mail.pending
+  expect(pending.map(p => p.kind)).toEqual(['attachment', 'result'])
+  expect(JSON.stringify(pending)).not.toContain(savedPath)
+  const sent: string[] = []
+  const attach = (host: Studio, fail: boolean) => {
+    host.box.attach({
+      close() {},
+      async send(_, wire) {
+        const item = JSON.parse(wire)
+        if (item.kind !== 'changed') sent.push(item.id)
+        expect(item.kind).not.toBe('attachment')
+      },
+      async sendFile(file) {
+        sent.push(file.frame.id)
+        expect(file.data).toEqual(bytes)
+        expect(file.frame.replyTo).toBeUndefined()
+        expect(file.frame.to).toEqual(phone)
+        expect(JSON.stringify(file.frame)).not.toContain('generated_images')
+        if (fail) throw Error('lost receipt')
+      }
+    })
+    host.box.onlineChanged(true)
+  }
+  if (scenario === 'retry') {
+    attach(h, true)
+    await vi.waitFor(() => expect(sent).toEqual([pending[0].id]))
+  }
+  dbs.pop()!.close()
+  if (scenario === 'deleted') rmSync(savedPath)
+  const { h: restored, calls } = start(path)
+  if (scenario === 'reauthorized') restored.self.im!.grant_id = 'different'
+  expect(restored.data.mail.pending).toEqual(pending)
+  attach(restored, false)
+  await vi.waitFor(() => expect(restored.data.mail.pending).toEqual([]))
+  expect(calls).toHaveLength(0)
+  expect(sent).toEqual(scenario === 'retry'
+    ? [pending[0].id, pending[0].id, pending[1].id] : scenario === 'deleted' ? [pending[1].id] : [])
+  dbs.pop()!.close()
+  const again = start(path).h
+  expect(again.data.mail.pending).toEqual([])
+  const image = again.thread(id).items.find(i => i.generated)
+  expect(image?.generated?.delivery).toBe(scenario === 'retry' ? 'accepted' : 'failed')
+  flushDeliveryLog()
+  const log = readFileSync(join(path, 'logs', 'delivery.jsonl'), 'utf8')
+  expect(log).not.toMatch(/generated_images|exec-image|private pixels/)
+  const entries = log.trim().split('\n').map(line => JSON.parse(line)).filter(e => e.kind === 'attachment')
+  expect(entries.at(-1).event).toBe(scenario === 'retry' ? 'accepted' : 'rejected')
+  expect(new Set(entries.map(e => e.frame)).size).toBe(1)
 })

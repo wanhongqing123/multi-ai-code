@@ -4,11 +4,11 @@ import { DeviceMobileIcon, XIcon } from '@primer/octicons-react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { replyWebUrl } from '../../electron/util/externalUrl'
-import type { Action } from '../../electron/studio/types'
+import type { Action, Item } from '../../electron/studio/types'
 import './replyFiles.css'
 
 type Run = (a: Action) => Promise<string | undefined>
-type Source = { id: string; message: string; connected: boolean }
+type Source = { id: string; message: string; connected: boolean; generated?: Item['generated'] }
 const LocalReply = createContext<(Source & { run: Run }) | undefined>(undefined)
 
 // Preserve local absolute paths through Markdown's transform, but never emit a
@@ -67,6 +67,7 @@ function LocalFile({ href, alt, children }: { href: string; alt?: string; childr
   const [image, setImage] = useState<string>()
   if (!source) return <span>{alt ?? children}</span>
   const { id, message, run, connected } = source
+  const sync = source.generated?.delivery
   const action = { type: 'replyFile' as const, id, message, href }
   const open = async () => {
     if (/\.(png|jpe?g|gif|webp)$/i.test(href)) {
@@ -81,7 +82,10 @@ function LocalFile({ href, alt, children }: { href: string; alt?: string; childr
           {children}
         </button>}
       {image && <Zoom src={image} alt="查看原图" close={() => setImage(undefined)} />}
-      {connected && (
+      {sync && <span role="status" className="reply-delivery">
+        {sync === 'accepted' ? '已同步至 MaiChat' : sync === 'queued' ? '等待同步至 MaiChat' : '图片同步失败'}
+      </span>}
+      {connected && sync !== 'queued' && sync !== 'accepted' && (
         <button className="reply-share" title="发送到 MaiChat 手机" aria-label="发送到 MaiChat 手机"
           disabled={sending} onClick={async event => {
             if (!event.isTrusted) return

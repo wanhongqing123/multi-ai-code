@@ -233,10 +233,9 @@ function ReplyActions({ busy, fork }: { busy: boolean; fork: () => void }) {
   )
 }
 
-function Transcript({ item, compact = false, thread, connected = false, run }: {
+function Transcript({ item, thread, connected = false, run }: {
   item: Item
   connected?: boolean
-  compact?: boolean
   thread?: string
   run: Run
 }) {
@@ -267,11 +266,10 @@ function Transcript({ item, compact = false, thread, connected = false, run }: {
       </div>
     )
   if (item.kind === 'diff' || item.kind === 'plan') {
+    // Start collapsed in both views. Native details retains the reader's
+    // choice when a new snapshot updates the same message.
     return (
-      <details
-        className={item.kind === 'diff' ? 'activity patch' : 'activity'}
-        open={!compact && item.kind === 'diff'}
-      >
+      <details className={item.kind === 'diff' ? 'activity patch' : 'activity'}>
         <summary>
           {item.kind === 'diff' ? <FileDiffIcon /> : <TerminalIcon />}{' '}
           <span className="cut">{item.title}</span>
@@ -1123,7 +1121,6 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   </h3>
                   {Array.from(changes, ([path, m]) => (
                     <Transcript
-                      compact
                       run={run}
                       key={path}
                       item={{ ...m, title: m.paths?.length ? path.split(/[\\/]/).pop() : m.title }}

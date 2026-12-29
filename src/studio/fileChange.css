@@ -1,0 +1,126 @@
+/* Keep the disclosure local to the card. A wide source line must scroll
+   inside the body without moving the path, title or surrounding transcript. */
+.file-change {
+  margin: 10px 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+}
+.file-change summary {
+  padding: 10px 12px;
+  color: #475468;
+  line-height: 20px;
+  background: #f8f9fb;
+}
+.file-change summary:hover {
+  background: #f0f4fa;
+}
+.file-change summary:focus-visible,
+.file-body:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.file-change summary svg {
+  flex: none;
+}
+.file-change[open] summary svg:last-child {
+  transform: rotate(90deg);
+}
+.file-change b {
+  color: #263349;
+  font-weight: 600;
+}
+.file-info {
+  margin-left: auto;
+  display: flex;
+  gap: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.file-plus {
+  color: #117447;
+}
+.file-minus {
+  color: #bc303e;
+}
+.file-result {
+  color: #97500a;
+}
+.file-path,
+.file-hint {
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+  color: #606d81;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-body {
+  margin: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 6px 0;
+  background: white;
+  max-height: min(55vh, 560px);
+  font-family: Menlo, Consolas, monospace;
+  tab-size: 4;
+}
+.file-source {
+  display: flex;
+  align-items: flex-start;
+}
+.file-source > span {
+  flex: none;
+}
+/* Size every row to the longest one so a horizontal scroll never cuts
+   the change highlight short. Keep both number columns aligned. */
+.file-lines {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+.file-line {
+  display: block;
+  min-height: 1lh;
+  padding-right: 10px;
+}
+.file-line.meta {
+  color: #65748a;
+  background: #f3f6fa;
+}
+.file-body [data-number] {
+  display: inline-block;
+  min-width: max(4ch, var(--digits, 0ch));
+  text-align: right;
+  color: #626e7d;
+  margin-right: 1.5ch;
+  user-select: none;
+}
+.file-body [data-number]::before {
+  content: attr(data-number);
+}
+/* Put the counts on their own line in the narrow rail, reserving space
+   for file names even with large counts and a visible system scrollbar. */
+.rail .file-change summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 6px;
+  padding: 7px 8px;
+  font-size: 13px;
+}
+.rail .file-info {
+  grid-area: 2 / 2 / 3 / 4;
+  margin-left: 0;
+  flex-wrap: wrap;
+  line-height: 16px;
+}
+.rail .file-body {
+  font-size: 12px;
+}
+.rail .file-body [data-number] {
+  min-width: max(3ch, var(--digits, 0ch));
+  margin-right: 1ch;
+}

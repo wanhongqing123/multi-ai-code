@@ -45,6 +45,7 @@ import { Attachments, Sources, transferred } from './Attachments'
 import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard } from './Schedules'
+import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
 import { Timeline } from './Activity'
 import { LoginPage, CodexLogin } from './Login'
 import { RetryHint, retryLabel, retryTitle } from './RetryHint'
@@ -234,7 +235,7 @@ function ReplyActions({ busy, fork }: { busy: boolean; fork: () => void }) {
 }
 
 function Transcript({ item, thread, connected = false, run }: {
-  item: Item
+  item: TranscriptItem
   connected?: boolean
   thread?: string
   run: Run
@@ -265,6 +266,7 @@ function Transcript({ item, thread, connected = false, run }: {
         {feedback && <small>{feedback}</small>}
       </div>
     )
+  if (item.kind === 'diff' && item.file) return <FileChange item={item} />
   if (item.kind === 'diff' || item.kind === 'plan') {
     // Start collapsed in both views. Native details retains the reader's
     // choice when a new snapshot updates the same message.
@@ -634,12 +636,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       }
     } else if (await run({ type: 'rename', id: editing, name })) close()
   }
-  // List each changed path once in the rail even when several turns touched it.
-  const changes = new Map<string, Item>()
-  for (const item of t?.items ?? []) {
-    if (item.kind === 'diff')
-      for (const path of item.paths?.length ? item.paths : [item.id]) changes.set(path, item)
-  }
+  const changes = changedFiles(t?.items ?? [])
   const chats = t?.items.filter((x) => x.kind === 'peer' || (x.kind === 'user' && x.title)) || []
   const peers = () => {
     // All three entry points share the composer's anchored picker.
@@ -1120,11 +1117,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     文件变更 <span className="pill">{changes.size}</span>
                   </h3>
                   {Array.from(changes, ([path, m]) => (
-                    <Transcript
-                      run={run}
-                      key={path}
-                      item={{ ...m, title: m.paths?.length ? path.split(/[\\/]/).pop() : m.title }}
-                    />
+                    <Transcript run={run} key={JSON.stringify([t.id, path])} item={m} />
                   ))}
                 </section>
                 <section>

@@ -615,23 +615,25 @@ const test = async () => {
   await page.getByTitle('协作会话').click()
   await chooser.waitFor()
   await page.keyboard.press('Escape')
-  await page.getByTitle('发起协作').click()
+  await mention.click()
   await chooser.getByText('扫码登录').click()
   assert.equal(await composer.inputValue(), 'CASE_C')
   await composer.press('Enter')
   await page.locator('.peer-target').waitFor({ state: 'hidden' })
   assert.equal(await composer.inputValue(), '本地草稿')
   const checkPeer = async () => {
-    for (const selector of ['article .peer', '.collab-summary']) {
-      const card = page.locator(selector).filter({ hasText: 'OK_C' })
-      await card.waitFor()
-      assert.equal((await card.locator('b').innerText()).trim(), '扫码登录')
-      assert.equal(await card.locator('strong').innerText(), '构建完成')
-      assert.equal(await card.locator('td code').innerText(), 'a'.repeat(64))
-      assert.equal(await card.locator('li').count(), 2)
-      assert.equal(await card.locator('a,img').count(), 0)
-      assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-    }
+    // The rail stays available for files and tasks even with long replies.
+    assert.equal(await page.locator('.rail').count(), 1)
+    assert.equal(await page.locator('.rail').getByText('协作消息', { exact: true }).count(), 0)
+    assert.equal(await page.locator('.rail').getByText('OK_C', { exact: false }).count(), 0)
+    const card = page.locator('article .peer').filter({ hasText: 'OK_C' })
+    await card.waitFor()
+    assert.equal((await card.locator('b').innerText()).trim(), '扫码登录')
+    assert.equal(await card.locator('strong').innerText(), '构建完成')
+    assert.equal(await card.locator('td code').innerText(), 'a'.repeat(64))
+    assert.equal(await card.locator('li').count(), 2)
+    assert.equal(await card.locator('a,img').count(), 0)
+    assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
   }
   await checkPeer()
   await page.getByText('工作台', { exact: true }).first().click()
@@ -731,11 +733,12 @@ const test = async () => {
   await ok('T')
   assert(toolReceived)
   // Verify several turns, including a tool call, without repeating the session
-  // name or avatar. Keep the sender in the collaboration panel after restart.
+  // name or avatar. Keep the sender on the original bubble after restart.
   assert.equal(await page.locator('article .author, article .bot, article time').count(), 0)
-  assert.equal(await page.locator('article .bubble').filter({ hasText: 'CASE_C' }).innerText(), 'CASE_C')
-  const received = page.locator('.collab-summary').filter({ hasText: 'CASE_C' })
-  assert.equal(await received.locator('b').innerText(), '消息队列修复')
+  const received = page.locator('article .bubble').filter({ hasText: 'CASE_C' })
+  assert.equal(await received.innerText(), 'CASE_C')
+  assert.equal(await received.getAttribute('title'), '消息队列修复')
+  assert.equal(await page.locator('.rail').getByText('CASE_C', { exact: true }).count(), 0)
   // The visual title shows project context, with the session name kept for screen readers.
   const heading = page.locator('header .session-heading')
   assert.equal(await heading.getAttribute('aria-label'), '扫码登录')

@@ -109,7 +109,8 @@ export function FileChange({ item }: { item: TranscriptItem }) {
   // while open, independently in each view, without controlling details.open.
   const [expanded, setExpanded] = useState(false)
   const { file, text, status, truncated } = item
-  if (!file) return null
+  // A tool result or delivery with similar metadata is not a file edit.
+  if (item.kind !== 'diff' || !file) return null
   const { action, path, oldPath, additions, deletions } = file
   const result = outcome(status)
   const label = action === 'delete' && !result ? '已删除' : labels[action]

@@ -1,6 +1,8 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
+import { isFileShare, SharedFiles } from '../../../src/studio/Attachments'
+import { transcriptTurns } from '../../../src/studio/transcript'
 import { changedFiles, FileBody, FileChange, patchLines, type TranscriptItem } from '../../../src/studio/FileChange'
 
 const change = (path: string, action: NonNullable<TranscriptItem['file']>['action']): TranscriptItem => ({
@@ -80,4 +82,28 @@ it('uses the same numbered patch for edits and renames', () => {
     expect(html).toContain('data-number="5"')
     expect(html).toContain('data-number="6"')
   }
+})
+
+// Both send paths produce peer delivery receipts. Keep the action boundary
+// even if the name matches a real update or a formerly special report.
+it.each(['Existing.swift', 'Login.swift', 'remote-im-diff-123.html'])('keeps %s a normal file', name => {
+  const edit = change('App/Login.swift', 'update')
+  const sent: TranscriptItem = {
+    id: 'delivery', kind: 'peer', source: 'local', title: '发往 MaiChat', text: name, status: '已发送',
+    attachments: [{ kind: 'file', name, size: 512 }]
+  }
+  expect(isFileShare(sent)).toBe(true)
+  expect(isFileShare({ ...sent, source: 'codex' })).toBe(true)
+  expect(isFileShare({ ...sent, attachments: undefined })).toBe(false)
+  expect(isFileShare(edit)).toBe(false)
+  expect(card({ ...sent, file: edit.file })).toBe('')
+  expect(changedFiles([sent]).size).toBe(0)
+  expect([...changedFiles([edit, sent]).values()]).toEqual([edit])
+  expect(transcriptTurns([edit, sent]).map(t => t.id)).toEqual([edit.id, sent.id])
+  const html = renderToStaticMarkup(<SharedFiles item={sent} thread="demo" />)
+  expect(html).toContain('id="input-delivery"')
+  expect(html).toContain('class="media-file"')
+  expect(html).toContain('已发送')
+  expect(html.split(name)).toHaveLength(2)
+  expect(html).not.toContain('file-change')
 })

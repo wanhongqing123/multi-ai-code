@@ -41,7 +41,7 @@ import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { Voice } from './Voice'
 import { Sidebar } from './Sidebar'
 import { ComposerResize } from './ComposerResize'
-import { Attachments, Sources, transferred } from './Attachments'
+import { Attachments, isFileShare, SharedFiles, Sources, transferred } from './Attachments'
 import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard } from './Schedules'
@@ -266,6 +266,7 @@ function Transcript({ item, thread, connected = false, run }: {
         {feedback && <small>{feedback}</small>}
       </div>
     )
+  if (thread && isFileShare(item)) return <SharedFiles item={item} thread={thread} />
   if (item.kind === 'diff' && item.file) return <FileChange item={item} />
   if (item.kind === 'diff' || item.kind === 'plan') {
     // Start collapsed in both views. Native details retains the reader's
@@ -637,7 +638,9 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     } else if (await run({ type: 'rename', id: editing, name })) close()
   }
   const changes = changedFiles(t?.items ?? [])
-  const chats = t?.items.filter((x) => x.kind === 'peer' || (x.kind === 'user' && x.title)) || []
+  // File deliveries already have their own source links. They aren't
+  // collaboration requests, even when sent immediately after an edit.
+  const chats = t?.items.filter((x) => (x.kind === 'peer' && !isFileShare(x)) || (x.kind === 'user' && x.title)) || []
   const peers = () => {
     // All three entry points share the composer's anchored picker.
     peerTrigger.current?.focus()

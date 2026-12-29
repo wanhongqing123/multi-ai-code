@@ -262,6 +262,9 @@ export class Mailbox {
       source: 'local',
       title: '发往 MaiChat',
       text: file.attachment.name,
+      // Retain only the sent descriptor, never the original path or bytes.
+      // Image previews have separate storage and delivery handling.
+      ...(file.attachment.kind === 'file' ? { attachments: [file.attachment] } : {}),
       status: '已发送',
       timestamp: Date.now(),
       link: { ...phone, direction: 'out', packetId: file.frame.id, replyTo }

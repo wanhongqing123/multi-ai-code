@@ -88,6 +88,9 @@ it('sends named files directly, confines generated images and keeps the manual p
     threadId: 'thread', turnId: 'turn', tool: 'studio_send_file', arguments: { name }
   }, resolve, 4))
   await expect(ask('a/report.txt')).resolves.toMatchObject({ success: true })
+  expect(t.items.at(-1)).toMatchObject({
+    kind: 'peer', status: '已发送', attachments: [{ kind: 'file', name: 'report.txt', size: data.length }]
+  })
   expect(sendFile).toHaveBeenCalledWith(expect.objectContaining({
     frame: expect.objectContaining({ to: phone, kind: 'attachment' }),
     attachment: { kind: 'file', name: 'report.txt', size: data.length },
@@ -126,7 +129,22 @@ it('sends named files directly, confines generated images and keeps the manual p
   await writeFile(join(other, 'other.png'), png)
   await expect(ask(join(other, 'other.png'))).resolves.toMatchObject({ success: false })
   expect(choose).not.toHaveBeenCalled()
+  // A separate send after editing the same filename must still be an
+  // attachment. Obsolete HTML reports use exactly the same receipt.
+  h.receive('item/completed', {
+    threadId: 'thread', turnId: 'turn',
+    item: { type: 'fileChange', id: 'patch', status: 'completed',
+      changes: [{ path: 'a/report.txt', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-old\n+report' }] }
+  })
+  const legacy = 'remote-im-diff-demo-' + 'a'.repeat(64) + '.html'
+  await writeFile(join(project, legacy), data)
+  for (const name of ['a/report.txt', legacy]) {
+    await expect(ask(name)).resolves.toMatchObject({ success: true })
+    expect(t.items.at(-1)?.kind).toBe('peer')
+    expect(t.items.at(-1)?.attachments).toEqual([{ kind: 'file', name: name.split('/').at(-1), size: data.length }])
+  }
+  expect(t.items.filter(i => i.kind === 'diff')).toHaveLength(1)
   await h.handle({ type: 'sharePhone', id: t.id })
   expect(choose).toHaveBeenCalledTimes(1)
-  expect(sendFile).toHaveBeenCalledTimes(2)
+  expect(sendFile).toHaveBeenCalledTimes(4)
 })

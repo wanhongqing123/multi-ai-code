@@ -146,8 +146,9 @@ export const tools = [
     type: 'function',
     name: 'studio_send_file',
     description:
-      'Ask the local user to select and confirm one file or image to share with their MaiChat phone. ' +
-      'Suggest a workspace-relative file name. Never assume delivery before success.',
+      'Send one existing workspace image or file to the owner’s MaiChat phone after confirmation. ' +
+      'Use the exact workspace-relative path in name, including subdirectories. ' +
+      'Use this when asked to send a file. Markdown links alone do not transfer it. Wait for success.',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' } },

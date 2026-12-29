@@ -3,6 +3,7 @@ import { CommandDetails, type CommandTarget } from './commandDetails'
 import { randomUUID } from 'node:crypto'
 import { snapshot, textPart, toolPart } from '../conversation/steps'
 import { publicItemId } from './commentary'
+import type { Selection } from './phoneFiles'
 import { basename } from 'node:path'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Json, Respond, Server } from './codex'
@@ -209,7 +210,7 @@ export class Studio {
     private save: (s: State, writes: Writes) => void,
     private notify: () => void,
     private canSchedule: () => boolean = () => true,
-    private chooseShare?: (thread: Thread, suggestion?: string) => Promise<string | undefined>,
+    private chooseShare?: (thread: Thread, suggestion?: string) => Promise<Selection | undefined>,
     private preferences?: Pick<StudioPreferences, 'restore' | 'select'>
   ) {
     this.box = new Mailbox(
@@ -907,7 +908,7 @@ export class Studio {
   }
   async share(t: Thread, job?: Job, name?: string) {
     if (!this.chooseShare || !this.box.connected) throw Error('请先连接 MaiChat')
-    // A tool may suggest a basename, but cannot select a path or another recipient.
+    // The host confirms the exact workspace file. The recipient stays bound to this account.
     const selected = await this.chooseShare(t, name)
     if (!selected) return false
     if (this.closed || !this.canSchedule() || (job && job !== this.data.active[t.id]))
@@ -923,8 +924,8 @@ export class Studio {
         if (job.scheduleId || (job.origin && !same(job.origin.from, phone))) throw Error('不允许自动转发附件')
         const name = p.arguments?.name
         if (typeof name !== 'string' || !name.trim()) throw Error('缺少文件名')
-        const sent = await this.share(t, job, basename(name))
-        return result(sent ? '已发送到 MaiChat' : '用户已取消', sent)
+        const sent = await this.share(t, job, name)
+        return result(sent ? '已发送到 MaiChat' : '未确认发送，文件未上传', sent)
       }
       if (p.tool === 'studio_session_list') return result(this.box.contacts().filter((c) => c.id !== t.id))
       if (p.tool === 'studio_session_inbox')

@@ -1,13 +1,15 @@
 import { openDeliveryLog, flushDeliveryLog } from './deliveryLog'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import { pickLocal } from './attachments'
+import { imageInput, pickLocal, readRegular } from './attachments'
+import { canOpenDocument, replyTarget, workspaceFile } from './replyFiles'
+import { imageMime } from '../remote-im/attachment'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, safeStorage, shell } from 'electron'
 import { replyWebUrl } from '../util/externalUrl'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { homedir, hostname } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { StudioLogin, installation, type Identity } from './auth'
 import { StudioPreferences } from './preferences'
@@ -184,10 +186,28 @@ function activate(identity: Identity) {
       // A login recheck can temporarily close the gate without disconnecting the server.
       () => studio === active && access?.phase === 'ready',
       async (thread, name) => {
+        // An assistant suggestion is not a grant to upload. Freeze its
+        // bytes before asking, so consent never applies to a replacement.
+        if (name !== undefined) {
+          const path = await workspaceFile(thread.cwd, name)
+          const data = await readRegular(path)
+          if (active !== studio || access?.phase !== 'ready') throw Error('请求已失效')
+          const answer = await dialog.showMessageBox(win, {
+            type: 'question',
+            message: '发送到本人 MaiChat 手机？',
+            detail: [thread.name, path, data.length.toLocaleString() + ' 字节'].join('\n'),
+            buttons: ['取消', '发送到手机'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true
+          })
+          if (answer.response === 1 && active === studio && access?.phase === 'ready') return { path, data }
+          return
+        }
         const result = await dialog.showOpenDialog(win, {
           title: '发送到 MaiChat 手机 · ' + thread.name,
           buttonLabel: '发送到手机',
-          message: '将所选文件发送至当前账号的 MaiChat 手机会话。' + (name ? '建议文件：' + name : ''),
+          message: '将所选文件发送至当前账号的 MaiChat 手机会话。',
           defaultPath: thread.cwd,
           properties: ['openFile']
         })
@@ -379,6 +399,24 @@ async function invoke(a: Action): Promise<string | undefined> {
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  if (a.type === 'replyFile') {
+    const thread = active.thread(a.id)
+    const name = replyTarget(thread, a.message, a.href)
+    if (a.operation === 'share') return (await active.share(thread, undefined, name)) ? 'sent' : 'cancelled'
+    const path = await workspaceFile(thread.cwd, name)
+    if (a.operation === 'preview') {
+      // Only validated raster images become data URLs. Neither file URLs
+      // nor signed object addresses are exposed to the renderer.
+      if (!imageMime(basename(path))) throw Error('不支持的图片类型')
+      const image = imageInput(basename(path), await readRegular(path))
+      if (studio === active && access?.phase === 'ready') return image.url
+      return
+    }
+    if (a.operation !== 'open' || studio !== active || access?.phase !== 'ready') throw Error('请求已失效')
+    if (!canOpenDocument(path)) shell.showItemInFolder(path)
+    else if (await shell.openPath(path)) throw Error('无法打开该文件')
+    return
+  }
   if (a.type === 'openReplyLink') {
     // Recheck IPC input here before handing it to the OS. Keep private URLs
     // out of error messages and never navigate the conversation window.

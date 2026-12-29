@@ -15,6 +15,7 @@ const replyLinks = [
   '| 文件 | 职责 |\n| --- | --- |\n| `electron/studio/studio.ts` | **会话管理、任务执行、事件分发、审批** |',
   '**[崩溃报告](' + reportUrl + ')**',
   'https://example.invalid/help',
+  '![协作消息设计图](.cache/design.png) [打开设计图](.cache/design.png) [文档](测试%20说明.md)',
   '[本地文件](file:///tmp/a) [脚本](javascript:alert) ![外部图片](https://example.invalid/pixel)'
 ].join('\n\n')
 const output = join(__dirname, '..', '.cache', 'maistudio')
@@ -670,15 +671,33 @@ const test = async () => {
   // browser, load remote images, or navigate away from the active thread.
   await app.evaluate(({ shell }) => {
     globalThis.reportLinks = []
+    globalThis.localDocuments = []
+    shell.openPath = async path => { globalThis.localDocuments.push(path); return '' }
     shell.openExternal = async url => { globalThis.reportLinks.push(url) }
   })
+  mkdirSync(join(project, '.cache'), { recursive: true })
+  writeFileSync(join(project, '.cache/design.png'), Buffer.from(png, 'base64'))
+  writeFileSync(join(project, '测试 说明.md'), 'hello')
   const chatUrl = page.url()
   const opened = () => app.evaluate(() => globalThis.reportLinks)
   await input('D')
   await ok('D')
   const links = page.locator('article .prose a')
   assert.equal(await links.count(), 2)
-  assert.equal(await page.locator('article .prose img').count(), 0)
+  // The local PNG renders and zooms, while the external pixel stays inert.
+  const design = page.locator('article .prose img')
+  await design.waitFor()
+  assert.equal(await design.count(), 1)
+  assert.equal(await design.getAttribute('src'), 'data:image/png;base64,' + png)
+  await design.click()
+  await page.locator('dialog.reply-zoom img').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '打开设计图', exact: true }).click()
+  await page.getByRole('button', { name: '文档', exact: true }).click()
+  await page.evaluate(() => window.studio.invoke({ type: 'snapshot' }))
+  assert.deepEqual(await app.evaluate(() => globalThis.localDocuments), [
+    join(project, '.cache/design.png'), join(project, '测试 说明.md')
+  ])
   const report = page.getByRole('link', { name: '崩溃报告' })
   assert.equal(await report.getAttribute('href'), reportUrl)
   await report.evaluate(node => node.click())

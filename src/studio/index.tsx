@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import { replyWebUrl } from '../../electron/util/externalUrl'
+import { ReplyMarkdown } from './ReplyMarkdown'
 import {
   AppsIcon,
   ArrowUpIcon,
@@ -198,43 +196,15 @@ function SentSketch({ id, message }: { id: string; message: string }) {
     </>
   )
 }
-// Keep component identity stable across task snapshots. Remounting each
-// anchor on every update breaks focus and can interrupt a pointer click.
-const replyComponents = {
-  img: ({ alt }: { alt?: string }) => <span>{alt}</span>,
-  a: ({ children, href }: { children?: React.ReactNode; href?: string }) => {
-    const url = replyWebUrl(href)
-    return url ? <a href={url} title={url}>{children}</a> : <span>{children}</span>
-  }
-}
-
 // Only incoming collaboration replies are generated Markdown. Outgoing
 // requests and shared file names must keep their literal text and status.
 function isPeerReply(item: Item) {
   return item.kind === 'peer' && item.link?.direction !== 'out' && item.source !== 'local'
 }
 
-function ReplyMarkdown({ text, run }: { text: string; run: Run }) {
-  // Delegate clicks so links can contain bold text or inline code. Never
-  // navigate the workspace or load remote images while rendering a reply.
-  const open = (event: React.MouseEvent<HTMLDivElement>) => {
-    const link = event.target instanceof Element ? event.target.closest('a') : null
-    if (!link) return
-    event.preventDefault()
-    if (event.isTrusted && (event.button === 0 || event.button === 1))
-      void run({ type: 'openReplyLink', url: link.href })
-  }
-  return (
-    <div className="prose" onClick={open} onAuxClick={open}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={replyComponents}>
-        {text}
-      </ReactMarkdown>
-    </div>
-  )
-}
-
-function Transcript({ item, compact = false, thread, run }: {
+function Transcript({ item, compact = false, thread, connected = false, run }: {
   item: Item
+  connected?: boolean
   compact?: boolean
   thread?: string
   run: Run
@@ -242,7 +212,11 @@ function Transcript({ item, compact = false, thread, run }: {
   // Queue progress belongs to the session header. Preserve failure notices
   // and final peer receipts, including when replaying older saved messages.
   const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
-  if (item.kind === 'assistant') return <ReplyMarkdown text={item.text} run={run} />
+  if (item.kind === 'assistant') {
+    const source = thread && item.source === 'codex' && item.status === 'completed'
+      ? { id: thread, message: item.id, connected } : undefined
+    return <ReplyMarkdown text={item.text} run={run} source={source} />
+  }
   if (item.kind === 'user')
     return (
       <div
@@ -476,6 +450,18 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   useEffect(() => {
     if (stick.current && stream.current) stream.current.scrollTop = stream.current.scrollHeight
   }, [id, t?.items.length, t?.items.at(-1)?.text, t?.prompts.length])
+  // Lazy reply images change layout after the message snapshot. Follow
+  // that growth only while the reader is already at the bottom.
+  useEffect(() => {
+    const panel = stream.current
+    const article = panel?.querySelector('article')
+    if (!panel || !article) return
+    const observer = new ResizeObserver(() => {
+      if (stick.current) panel.scrollTop = panel.scrollHeight
+    })
+    observer.observe(article)
+    return () => observer.disconnect()
+  }, [id])
   const currentModel = s.models?.find((m) => (t?.model ? m.id === t.model : m.isDefault))
   // A peer draft belongs to both endpoints. Never redirect an unsent message
   // to the local model if a remote contact goes offline or a session changes.
@@ -852,7 +838,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                             }}
                           />
                         ) : (
-                          <Transcript key={item.id} item={item} thread={id} run={run} />
+                          <Transcript key={item.id} item={item} thread={id} connected={s.connected} run={run} />
                         )
                       }
                     />

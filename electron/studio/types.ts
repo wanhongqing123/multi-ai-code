@@ -188,6 +188,7 @@ export type Action =
         | 'refreshQuota'
     }
   | { type: 'openReplyLink'; url: string }
+  | { type: 'replyFile'; id: string; message: string; href: string; operation: 'preview' | 'open' | 'share' }
   | { type: 'create'; name: string; cwd: string }
   | { type: 'configure'; id: string; model: string; effort: string; fast?: boolean }
   | { type: 'approvalMode'; id: string; mode: ApprovalMode }

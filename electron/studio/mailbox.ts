@@ -3,7 +3,7 @@ import type { WorkstationSubscription } from './workstation'
 import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
 import { commentaryFrames, longAnswerFrames, publicItemId } from './commentary'
 import { InvalidAudio } from './audio'
-import { outgoingFile, type IncomingFile } from './phoneFiles'
+import { outgoingFile, type IncomingFile, type Selection } from './phoneFiles'
 import type { Picked } from './types'
 import { randomUUID } from 'node:crypto'
 import type { WorkstationIdentity as Identity } from './workstation'
@@ -230,9 +230,9 @@ export class Mailbox {
     if (same(a, phone)) return 'MaiChat'
     return this.contacts().find((c) => same(contactAddress(c), a))?.name ?? a.session
   }
-  async share(source: Thread, path: string, replyTo?: string) {
+  async share(source: Thread, selected: Selection, replyTo?: string) {
     if (!this.connected || !this.transport?.sendFile) throw Error('请先连接 MaiChat')
-    const file = await outgoingFile(this.addr(source.id), path, replyTo)
+    const file = await outgoingFile(this.addr(source.id), selected, replyTo)
     if (!this.connected) throw Error('手机连接已断开')
     await this.transport.sendFile(file)
     if (this.closed) return

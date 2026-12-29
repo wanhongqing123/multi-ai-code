@@ -167,7 +167,7 @@ export class Mailbox {
     if (this.closed || !im || im.expires <= Date.now() || !desktopId.test(step.turnId) ||
         !step.seq || step.seq > 1000000 || step.active || step.role !== 'assistant' ||
         step.parts.length !== 1 || step.id !== part.id || part.kind !== 'tool' ||
-        part.tool !== 'fileChange' || !part.file || part.state === 'pending' || part.state === 'running') return
+        part.state === 'pending' || part.state === 'running' || part.tool !== 'fileChange' || !part.file) return
     const packet = frame(this.addr(step.sessionId), phone, 'progress', JSON.stringify(step), step.turnId)
     encode(packet)
     this.enqueueRemote([packet])

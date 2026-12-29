@@ -1,8 +1,10 @@
-// Live, read-only details are not IPC state, history or model input. Only commands
-// published for the owner's original request can be looked up during this grant.
-export type CommandTarget = { device: string; grant: string; session: string; turn: string; item: string }
+import type { StudioDetailKey, StudioFileDetail } from '../conversation/MaiConversationWire'
+
+// Commands and published file snapshots share the owner's detail address.
+// The response body remains specific to the originally published tool.
+export type CommandTarget = StudioDetailKey
 export type CommandDetail = { command: string; output: string; truncated: boolean }
-export type ToolDetail = CommandDetail | { content: string; truncated: boolean }
+export type ToolDetail = CommandDetail | StudioFileDetail
 const key = (t: CommandTarget) => JSON.stringify([t.device, t.grant, t.session, t.turn, t.item])
 
 // Budget escaped UTF-8 bytes, without slicing a code point or a JSON escape.

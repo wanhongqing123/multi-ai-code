@@ -64,7 +64,7 @@ export type Item = {
   paths?: string[]
   // Structured patches store the immutable body in text. Legacy diff rows
   // have no file field and retain their original path-prefixed presentation.
-  file?: import('../conversation/MaiConversationWire').FileChangeSummary
+  file?: import('../conversation/MaiConversationWire').StudioFileChange
   truncated?: boolean
   // Opaque binding of a published file to its original detail query.
   fileRef?: string

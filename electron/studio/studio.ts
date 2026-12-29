@@ -1353,7 +1353,10 @@ export class Studio {
           turn: origin.id, item: part.id }, next.title ?? '', raw.aggregatedOutput ?? next.text)
       }
       // Publish one immutable step per completed native item, never a delta.
-      if (patch?.publishable && seq && part?.kind === 'tool' && (origin || localEdit)) {
+      // A premature completion with an active status cannot produce a file
+      // snapshot. The shared wire declaration permits only terminal states.
+      if (patch?.publishable && seq && part?.kind === 'tool' &&
+          part.state !== 'pending' && part.state !== 'running' && (origin || localEdit)) {
         const turn = origin?.id ?? 'desktop-' + (job.desktopReplyId ?? job.id)
         const item = publicItemId({ to: this.box.addr(t.id), id: turn }, id)
         // FC1 does not carry command-only attributes such as exitCode.

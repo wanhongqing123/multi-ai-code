@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import { posix, win32 } from 'node:path'
-import type { FileChangeSummary } from '../conversation/MaiConversationWire'
+import type { StudioFileChange } from '../conversation/MaiConversationWire'
 import type { Json } from './codex'
 import type { CommandTarget } from './commandDetails'
 
 export type Patch = {
   key: string
-  file: FileChangeSummary
+  file: StudioFileChange
   publishable: boolean
   text: string
   truncated: boolean
@@ -20,7 +20,7 @@ export function fileRef({ device, grant, session, turn, item }: CommandTarget) {
 
 // Codex supplies full bodies for add/delete. A leading '+' in a new source
 // file is literal code. Only count diff marks inside a unified hunk.
-function counts(action: FileChangeSummary['action'], text: string) {
+function counts(action: StudioFileChange['action'], text: string) {
   let additions = 0, deletions = 0
   if (action === 'add' || action === 'delete') {
     let lines = text && !text.endsWith('\n') ? 1 : 0
@@ -68,7 +68,7 @@ export function patches(cwd: string, changes: Json[]): Patch[] {
     // Remove just that suffix to avoid exposing an absolute local path.
     const suffix = move && '\n\nMoved to: ' + move
     const body = suffix && diff.endsWith(suffix) ? diff.slice(0, -suffix.length) : diff
-    const file: FileChangeSummary = {
+    const file: StudioFileChange = {
       path: to ?? move ?? path, action, ...counts(action, body),
       ...(move ? { oldPath: from ?? path } : {})
     }

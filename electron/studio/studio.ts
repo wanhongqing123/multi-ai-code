@@ -18,6 +18,7 @@ import { checkText, contactAddress, phone, same, tools, type Packet } from './pr
 import type { StudioPreferences } from './preferences'
 import type { ModelChange, RetryStatus } from './types'
 import { retryStatus } from './retry'
+import { usageLimitNotice } from './quota'
 import type { Thread, Status, Prompt, Item, Action, Model, ApprovalMode, ApprovalSelection, Extras } from './types'
 
 // Item identity stays stable while commands stream and receipts change.
@@ -886,7 +887,7 @@ export class Studio {
     }
     return changed
   }
-  private finish(t: Thread, status: Status, reason?: string) {
+  private finish(t: Thread, status: Status, reason?: string, errorCode?: unknown) {
     const job = this.data.active[t.id]
     if (!job) return
     this.retrying.delete(t.id)
@@ -930,15 +931,21 @@ export class Studio {
       if (pending.origin) replies.push({ packet: pending.origin, text: '追加未确认，请核对执行结果', error: true })
     }
     const failed = status !== 'completed'
-    for (const packet of job.joined ?? [])
-      replies.push({ packet, text: failed ? '任务未完成' : '已合并到本轮处理', error: failed })
-    const text = failed ? '任务未完成' : job.answer || '已完成'
+    // Owner follow-ups can share a turn with a collaborator. Select the
+    // receipt per recipient, including joined inputs retained for replay.
+    const quota = status === 'failed' ? usageLimitNotice(reason, errorCode) : undefined
+    const terminal = (packet: Packet, success: string, seq?: number) => {
+      const failure = quota && same(packet.from, phone) ? quota : '任务未完成'
+      replies.push({ packet, text: failed ? failure : success, error: failed, seq })
+    }
+    for (const packet of job.joined ?? []) terminal(packet, '已合并到本轮处理')
+    const text = job.answer || '已完成'
     const owner = phoneFor(job)
-    if (owner) replies.push({ packet: owner, text, error: failed, seq: (job.commentarySeq ?? 0) + 1 })
+    if (owner) terminal(owner, text, (job.commentarySeq ?? 0) + 1)
     if (job.origin && !same(job.origin.from, phone)) {
       // A mixed turn has no reliable per-author output boundaries.
       const receipt = '本轮有用户追加，已完成处理，完整回复保留在原会话'
-      replies.push({ packet: job.origin, text: job.ownerIntervened && !failed ? receipt : text, error: failed })
+      terminal(job.origin, job.ownerIntervened ? receipt : text)
     }
     this.box.finishBatch(replies)
     const resume = this.accessStops.get(job) === 'resume'
@@ -1268,7 +1275,7 @@ export class Studio {
           : p.turn.status === 'interrupted'
             ? 'interrupted'
             : 'failed'
-      this.finish(t, status, p.turn.error?.message)
+      this.finish(t, status, p.turn.error?.message, p.turn.error?.codexErrorInfo)
       return
     }
     if (method === 'turn/plan/updated') {

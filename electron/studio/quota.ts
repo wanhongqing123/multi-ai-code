@@ -1,6 +1,28 @@
 import type { Json, Server } from './codex'
 import type { WeeklyQuota } from './types'
 
+// Only the owner receives an account-level failure. Never forward raw error
+// details, URLs or arbitrary retry suffixes through the workstation mailbox.
+export function usageLimitNotice(reason?: string, code?: unknown): string | undefined {
+  const message = typeof reason === 'string' ? reason.trim() : ''
+  if (code !== 'usageLimitExceeded' && !/^You['’]ve hit your usage limit(?:[.]| for |$)/i.test(message)) return
+
+  // The pinned Codex formats this in the workstation's local clock, omitting
+  // the date for same-day retries. Do not infer a time zone or a weekly reset.
+  const fallback = '用量已达上限，请稍后重试。'
+  const retry = /\btry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(1[0-2]|[1-9]):([0-5]\d) (AM|PM)\.?$/i.exec(message)
+  if (!retry) return fallback
+  const [, month, day, year, hour, minute, period] = retry
+  let date = ''
+  if (month) {
+    const index = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').indexOf(month)
+    if (index < 0 || new Date(Date.UTC(+year, index, +day)).getUTCMonth() !== index) return fallback
+    date = `${year}年${index + 1}月${+day}日 `
+  }
+  const hours = (+hour % 12) + (period.toUpperCase() === 'PM' ? 12 : 0)
+  return `用量已达上限，请于工作站当地时间 ${date}${String(hours).padStart(2, '0')}:${minute} 后重试。`
+}
+
 // The primary and secondary windows can trade places. Follow the pinned
 // Codex TUI's ±5% tolerance and never substitute a short window or credits.
 export function readWeek(bucket: Json | undefined, now = Date.now()): WeeklyQuota | undefined {

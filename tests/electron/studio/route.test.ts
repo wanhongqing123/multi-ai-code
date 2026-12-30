@@ -83,6 +83,76 @@ describe('MaiStudio device and session routing', () => {
     expect(messages.filter((p) => p.kind === 'result')).toEqual([answer, answer])
     expect(calls).toHaveLength(2)
   })
+  it('returns the usage limit and workstation retry time to each confirmed phone input and its replay', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/work', 'limit')
+    const inputs = ['first', 'second'].map(text => frame(phone, h.box.addr(id), 'input', text))
+    for (const input of inputs) h.box.receive('A', encode(input))
+    await tick()
+    const message = 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Jan 5th, 2027 9:01 AM.'
+    h.receive('turn/completed', { threadId: h.thread(id).threadId, turn: {
+      id: h.data.active[id].turn, status: 'failed', error: { message, codexErrorInfo: 'usageLimitExceeded' }
+    } })
+    await tick()
+    expect(h.thread(id).items.at(-1)).toMatchObject({ kind: 'error', text: message })
+    const errors = messages.filter(p => p.kind === 'error')
+    expect(errors.map(p => p.replyTo).sort()).toEqual(inputs.map(p => p.id).sort())
+    for (const packet of errors) expect(packet).toMatchObject({
+      to: phone, text: '用量已达上限，请于工作站当地时间 2027年1月5日 09:01 后重试。'
+    })
+    h.box.receive('A', encode(inputs[0]))
+    await tick()
+    expect(messages.filter(p => p.kind === 'error').at(-1)).toEqual(errors.find(p => p.replyTo === inputs[0].id))
+    h.close()
+  })
+
+  it.each([
+    ['usageLimitExceeded', 'private details', '用量已达上限，请稍后重试。'],
+    [null, "You've hit your usage limit. Try again at 12:06 AM.", '用量已达上限，请于工作站当地时间 00:06 后重试。'],
+    [null, 'You’ve hit your usage limit. Try again at 1:02 PM.', '用量已达上限，请于工作站当地时间 13:02 后重试。'],
+    [null, 'You’ve hit your usage limit. Try again at /private/log.', '用量已达上限，请稍后重试。'],
+    [null, 'You’ve hit your usage limit. Try again at Feb 30th, 2027 9:01 AM.', '用量已达上限，请稍后重试。'],
+    ['serverOverloaded', 'unrelated failure with a private URL', '任务未完成']
+  ])('limits owner error text to a safe summary (%s, %s)', async (codexErrorInfo, message, expected) => {
+    const h = start()
+    observe(h)
+    const id = h.create('/work', 'owner')
+    const input = frame(phone, h.box.addr(id), 'input', 'question')
+    h.box.receive('A', encode(input))
+    await tick()
+    const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+    h.receive('error', { ...ids, willRetry: true, error: { codexErrorInfo: 'usageLimitExceeded' } })
+    expect(messages.filter(p => p.kind === 'error')).toHaveLength(0)
+    h.receive('turn/completed', { threadId: ids.threadId, turn: {
+      id: ids.turnId, status: 'failed', error: { message, codexErrorInfo }
+    } })
+    await tick()
+    expect(messages.find(p => p.kind === 'error')).toMatchObject({ replyTo: input.id, text: expected })
+    h.close()
+  })
+
+  it('shares the usage limit only with the owner when a peer turn has an owner follow-up', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/work', 'peer')
+    const input = frame({ device: 'C', session: 'other' }, h.box.addr(id), 'input', 'question')
+    h.box.receive('im-C', encode(input))
+    await tick()
+    const mobile = frame(phone, h.box.addr(id), 'input', 'follow-up')
+    h.box.receive('A', encode(mobile))
+    await tick()
+    h.receive('turn/completed', { threadId: h.thread(id).threadId, turn: {
+      id: h.data.active[id].turn, status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' }
+    } })
+    await tick()
+    const errors = messages.filter(p => p.kind === 'error')
+    expect(errors).toHaveLength(2)
+    expect(errors.find(p => p.replyTo === input.id)).toMatchObject({ to: input.from, text: '任务未完成' })
+    expect(errors.find(p => p.replyTo === mobile.id)).toMatchObject({ to: phone, text: '用量已达上限，请稍后重试。' })
+    h.close()
+  })
+
   it('publishes one running event when turn/start resolves before the turn/started notification', async () => {
     const h = start()
     observe(h)

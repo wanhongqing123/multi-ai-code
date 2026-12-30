@@ -1,4 +1,20 @@
-import type { Item } from '../../electron/studio/types'
+import type { Item, Thread } from '../../electron/studio/types'
+
+// A transient wait between visible events, never a stored transcript item.
+// A steer can follow a final answer in the same run. Parallel tools that
+// started before the steer still own their existing activity indicators.
+export function showThinking(t: Thread, retrying = false) {
+  if (t.status !== 'running' || retrying || t.prompts.length || !t.run || t.run.durationMs != null) return false
+  let answered = false
+  for (const item of t.items) {
+    if (item.jobId !== t.run.jobId) continue
+    if (item.status === 'inProgress' && ['command', 'tool', 'diff'].includes(item.kind)) return false
+    if (item.kind === 'user') answered = false
+    if (item.kind === 'assistant' && !item.generated && (!item.phase || item.phase === 'final_answer'))
+      answered = true
+  }
+  return !answered
+}
 
 // Older builds persisted drafts as jobId/itemId, sometimes without a status
 // when the first event was a delta. Only hide a draft followed by a completed

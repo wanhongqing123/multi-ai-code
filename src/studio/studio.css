@@ -600,6 +600,27 @@ article {
   line-height: 1.8;
   overflow-wrap: anywhere;
 }
+/* Keep the highlight confined to the four glyphs. No JS animation or
+   changing text widths while the reader scrolls through earlier replies. */
+.thinking {
+  width: fit-content;
+  margin-top: 18px;
+  color: #81858b;
+  font-size: 14px;
+  font-weight: 500;
+  user-select: none;
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .thinking {
+    background: linear-gradient(105deg, #81858b 36%, #ced1d6 50%, #81858b 64%) 100% 0 / 250% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: thinking-sweep 1.9s linear infinite;
+  }
+}
+@keyframes thinking-sweep {
+  to { background-position: 0 0; }
+}
 .bubble {
   white-space: pre-wrap;
   background: #edf3ff;

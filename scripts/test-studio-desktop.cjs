@@ -559,6 +559,17 @@ const test = async () => {
   // active-menu assertions below require a held inference, not just a bubble.
   await Promise.race([began, page.waitForTimeout(90000)])
   if (!releaseA) throw Error('A not started')
+  // Hold the actual inference open. The hint belongs to the current
+  // transcript only, never to an idle tab or a saved assistant reply.
+  const thinking = page.locator('article > .thinking')
+  await thinking.waitFor()
+  assert.equal(await thinking.innerText(), '正在思考')
+  assert(await thinking.evaluate(el => {
+    const article = el.parentElement
+    const left = article.getBoundingClientRect().left + parseFloat(getComputedStyle(article).paddingLeft)
+    return Math.abs(el.getBoundingClientRect().left - left) < 1
+  }))
+  await shot('thinking')
   // Cancel in the active dialog. The held turn must never be interrupted.
   await prompt(false, '中断生效')
   await page.locator('header .status.running').waitFor()
@@ -578,10 +589,12 @@ const test = async () => {
   assert.equal(await approval.innerText(), '帮我批准')
   await open('扫码登录')
   assert.equal(await approval.innerText(), '请求批准')
+  assert.equal(await thinking.count(), 0)
   await input('B')
   await Promise.race([partial, page.waitForTimeout(35000)])
   await page.waitForTimeout(250)
   assert.equal(await page.locator('article .prose').count(), 0)
+  assert.equal(await thinking.count(), 1)
   // Both turns are still in flight. Only the background row needs a spinner.
   await page.locator('header .status.running').waitFor()
   // Task status belongs in the header. The footer can still host approvals.
@@ -592,6 +605,7 @@ const test = async () => {
   finishMessage()
   await ok('B')
   await page.locator('header .status.completed').waitFor()
+  assert.equal(await thinking.count(), 0)
   assert.equal(await footerProgress.count(), 0)
   assert(!(await page.locator('footer').innerText()).includes('任务总耗时'))
   assert.deepEqual(await page.locator('article .prose').allTextContents(), ['OK_B'])

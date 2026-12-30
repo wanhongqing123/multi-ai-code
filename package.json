@@ -1,6 +1,6 @@
 {
   "name": "maistudio",
-  "version": "7.1.1",
+  "version": "7.1.4",
   "description": "MaiStudio — AI 开发工作室",
   "main": "out/main/main.js",
   "type": "module",

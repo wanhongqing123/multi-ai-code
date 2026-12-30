@@ -169,6 +169,8 @@ export type Snapshot = {
   fullScreen: boolean
   codexHome?: string
   weekly?: WeeklyQuota
+  // Order and eligible target are computed from live jobs, not message dates.
+  queues?: Record<string, { message: string; target?: string }[]>
   approvals?: Record<string, ApprovalSelection>
   modelChanges?: Record<string, ModelChange | undefined>
   deviceName: string
@@ -218,6 +220,7 @@ export type Action =
   | { type: 'reference'; id: string; folder?: boolean }
   | { type: 'prepare'; id: string }
   | { type: 'branch'; id: string }
+  | { type: 'queue'; id: string; message: string; operation: 'up' | 'down' | 'steer' | 'cancel'; target?: string }
   | { type: 'stop'; id: string }
   | { type: 'reply'; id: string; prompt: string; allow: boolean; answers?: Record<string, string> }
   | { type: 'send'; id: string; contact: Contact; text: string }

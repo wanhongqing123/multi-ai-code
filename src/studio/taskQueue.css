@@ -1,0 +1,48 @@
+/* Keep the queue below the draggable title bar and above both panes. */
+.task-origin {
+  max-width: min(22vw, 210px);
+  color: #65728a;
+  font-size: 13px;
+}
+.task-queue {
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.task-queue > button {
+  background: #eef3fc;
+  color: #315eab;
+  font-size: 12px;
+}
+.task-queue .popover {
+  top: calc(100% + 8px);
+  bottom: auto;
+  width: min(330px, 66vw);
+  max-height: min(470px, 65vh);
+}
+.waiting-job {
+  padding: 8px 9px 5px;
+  font-size: 13px;
+  line-height: 23px;
+}
+.waiting-job + .waiting-job {
+  border-top: 1px solid var(--line);
+}
+.waiting-job .row {
+  gap: 4px;
+}
+.waiting-job button {
+  font-size: 12px;
+  padding: 4px 6px;
+}
+.waiting-job .join-turn {
+  color: var(--blue);
+}
+.delivery-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+@container (max-width: 540px) {
+  .task-origin { max-width: 80px; }
+}

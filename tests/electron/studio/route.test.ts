@@ -83,6 +83,77 @@ describe('MaiStudio device and session routing', () => {
     expect(messages.filter((p) => p.kind === 'result')).toEqual([answer, answer])
     expect(calls).toHaveLength(2)
   })
+  it('returns the usage limit and workstation retry time to each confirmed phone input and its replay', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/work', 'limit')
+    const inputs = ['first', 'second'].map(text => frame(phone, h.box.addr(id), 'input', text))
+    for (const input of inputs) h.box.receive('A', encode(input))
+    await tick()
+    const message = 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage ' +
+      'to purchase more credits or try again at Jan 5th, 2027 9:01 AM.'
+    h.receive('turn/completed', { threadId: h.thread(id).threadId, turn: {
+      id: h.data.active[id].turn, status: 'failed', error: { message, codexErrorInfo: 'usageLimitExceeded' }
+    } })
+    await tick()
+    expect(h.thread(id).items.at(-1)).toMatchObject({ kind: 'error', text: message })
+    const errors = messages.filter(p => p.kind === 'error')
+    expect(errors.map(p => p.replyTo).sort()).toEqual(inputs.map(p => p.id).sort())
+    for (const packet of errors) expect(packet).toMatchObject({
+      to: phone, text: '用量已达上限，请于工作站当地时间 2027年1月5日 09:01 后重试。'
+    })
+    h.box.receive('A', encode(inputs[0]))
+    await tick()
+    expect(messages.filter(p => p.kind === 'error').at(-1)).toEqual(errors.find(p => p.replyTo === inputs[0].id))
+    h.close()
+  })
+
+  it.each([
+    ['usageLimitExceeded', 'private details', '用量已达上限，请稍后重试。'],
+    [null, "You've hit your usage limit. Try again at 12:06 AM.", '用量已达上限，请于工作站当地时间 00:06 后重试。'],
+    [null, 'You’ve hit your usage limit. Try again at 1:02 PM.', '用量已达上限，请于工作站当地时间 13:02 后重试。'],
+    [null, 'You’ve hit your usage limit. Try again at /private/log.', '用量已达上限，请稍后重试。'],
+    [null, 'You’ve hit your usage limit. Try again at Feb 30th, 2027 9:01 AM.', '用量已达上限，请稍后重试。'],
+    ['serverOverloaded', 'unrelated failure with a private URL', '任务未完成']
+  ])('limits owner error text to a safe summary (%s, %s)', async (codexErrorInfo, message, expected) => {
+    const h = start()
+    observe(h)
+    const id = h.create('/work', 'owner')
+    const input = frame(phone, h.box.addr(id), 'input', 'question')
+    h.box.receive('A', encode(input))
+    await tick()
+    const ids = { threadId: h.thread(id).threadId, turnId: h.data.active[id].turn }
+    h.receive('error', { ...ids, willRetry: true, error: { codexErrorInfo: 'usageLimitExceeded' } })
+    expect(messages.filter(p => p.kind === 'error')).toHaveLength(0)
+    h.receive('turn/completed', { threadId: ids.threadId, turn: {
+      id: ids.turnId, status: 'failed', error: { message, codexErrorInfo }
+    } })
+    await tick()
+    expect(messages.find(p => p.kind === 'error')).toMatchObject({ replyTo: input.id, text: expected })
+    h.close()
+  })
+
+  it('shares the usage limit only with the owner when a peer turn has an owner follow-up', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/work', 'peer')
+    const input = frame({ device: 'C', session: 'other' }, h.box.addr(id), 'input', 'question')
+    h.box.receive('im-C', encode(input))
+    await tick()
+    const mobile = frame(phone, h.box.addr(id), 'input', 'follow-up')
+    h.box.receive('A', encode(mobile))
+    await tick()
+    h.receive('turn/completed', { threadId: h.thread(id).threadId, turn: {
+      id: h.data.active[id].turn, status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' }
+    } })
+    await tick()
+    const errors = messages.filter(p => p.kind === 'error')
+    expect(errors).toHaveLength(2)
+    expect(errors.find(p => p.replyTo === input.id)).toMatchObject({ to: input.from, text: '任务未完成' })
+    expect(errors.find(p => p.replyTo === mobile.id)).toMatchObject({ to: phone, text: '用量已达上限，请稍后重试。' })
+    h.close()
+  })
+
   it('publishes one running event when turn/start resolves before the turn/started notification', async () => {
     const h = start()
     observe(h)
@@ -1257,5 +1328,144 @@ it('binds idle confirmation to the displayed state and never interrupts a new ta
   await h.fullAccessChange(t).confirm()
   expect(h.approvalFor(t.id).mode).toBe('full')
   expect(calls.some(c => c.method === 'turn/interrupt')).toBe(false)
+  h.close()
+})
+
+// Reproduce the Mac incident: a peer request arrived during an owner's
+// turn, then desktop and phone corrections were stranded behind it.
+it.each([true, false])('lets owner corrections bypass unrelated jobs (startup=%s)', async startup => {
+  const h = start()
+  const id = h.create('/work', 'owner')
+  const t = h.thread(id)
+  const target = h.box.addr(id)
+  const peer = frame({ device: 'C', session: 'other' }, target, 'input', 'later')
+  const begin = h.input(t, 'first')
+  if (!startup) await tick()
+  h.box.receive('im-C', encode(peer))
+  h.box.receive('A', encode(frame(phone, target, 'input', 'mobile')))
+  await h.input(t, 'local')
+  await begin
+  await tick()
+  expect(calls.filter(c => c.method === 'turn/steer').map(c => c.p.input[0].text)).toEqual(['mobile', 'local'])
+  expect(h.data.queues[id].map(q => q.text)).toEqual(['later'])
+  done(h, id, 'result')
+  await tick()
+  expect(h.data.active[id].origin?.id).toBe(peer.id)
+  h.close()
+})
+
+it('steers a peer turn by exact address and keeps owner replies out of peer receipts', async () => {
+  const h = start()
+  observe(h)
+  const id = h.create('/work', 'receiver')
+  const peer = { device: 'C', session: 'caller' }
+  const ask = (session: string, text: string) => {
+    const packet = frame({ ...peer, session }, h.box.addr(id), 'input', text)
+    h.box.receive('im-C', encode(packet))
+    return packet
+  }
+  const initial = ask('caller', 'first')
+  ask('another', 'wait')
+  const extra = ask('caller', 'second')
+  await tick()
+  await h.input(h.thread(id), 'owner')
+  const mobile = frame(phone, h.box.addr(id), 'input', 'mobile')
+  for (let i = 0; i < 2; i++) h.box.receive('A', encode(mobile))
+  await tick()
+  const steers = calls.filter(c => c.method === 'turn/steer')
+  expect(steers).toHaveLength(3)
+  expect(steers[0].p.input[0].text).toContain('[协作消息 · C/caller]')
+  expect(h.data.queues[id].map(q => q.text)).toEqual(['wait'])
+  expect(h.data.active[id].origin).toMatchObject({ id: initial.id })
+  expect(h.thread(id).items.find(i => i.link?.packetId === extra.id)?.source).toBe('peer')
+  done(h, id, 'private reply')
+  await tick()
+  const results = messages.filter(m => m.kind === 'result')
+  expect(results.filter(m => m.text === 'private reply')).toEqual([expect.objectContaining({ replyTo: mobile.id })])
+  expect(results.filter(m => m.to.device === 'C').map(m => m.replyTo).sort()).toEqual([initial.id, extra.id].sort())
+  h.close()
+})
+
+// A rendered menu can outlive an approval or even a native turn. Revalidate
+// the actor and the displayed target, not just the message's queue position.
+it('manages waiting rows without bypassing approval, origin or target checks', async () => {
+  const h = start()
+  const id = h.create('/work', 'owner')
+  const t = h.thread(id)
+  await h.input(t, 'first')
+  await tick()
+  const { id: target, turn: turnId } = h.data.active[id]
+  h.receive('item/commandExecution/requestApproval', { threadId: t.threadId, turnId }, vi.fn(), 0)
+  const peer = frame({ device: 'C', session: 'other' }, h.box.addr(id), 'input', 'peer')
+  h.box.receive('im-C', encode(peer))
+  await h.input(t, 'owner')
+  const [foreign, local] = h.queueFor(t)
+  expect(local.target).toBeUndefined()
+  const action = { type: 'queue', id, message: local.message, target, operation: 'steer' } as const
+  await expect(h.handle(action)).rejects.toThrow('无法追加')
+  await h.handle({ type: 'reply', id, prompt: t.prompts[0].id, allow: false })
+  await expect(h.handle({ ...action, message: foreign.message })).rejects.toThrow('无法追加')
+  await expect(h.handle({ ...action, target: 'stale' })).rejects.toThrow('无法追加')
+  await h.handle({ ...action, operation: 'up' })
+  expect(h.queueFor(t)).toEqual([{ ...local, target }, foreign])
+  await h.handle({ ...action, operation: 'down' })
+  expect(h.queueFor(t)[0]).toEqual(foreign)
+  await h.handle(action)
+  expect(calls.filter(c => c.method === 'turn/steer')).toHaveLength(1)
+  expect(t.items.find(i => i.id === local.message)).toMatchObject({ turnId, jobId: target, status: '' })
+  await h.handle({ ...action, message: foreign.message, operation: 'cancel' })
+  expect(h.queueFor(t)).toEqual([])
+  expect(Object.values(h.data.mail.seen).find(p => p.replyTo === peer.id)?.kind).toBe('error')
+  await expect(h.handle(action)).rejects.toThrow('等待任务已变化')
+  h.close()
+})
+
+it('routes each local peer receipt once and returns the full peer-only answer once', async () => {
+  const h = start()
+  const id = h.create('/work', 'recipient')
+  const caller = h.thread(h.create('/work', 'caller'))
+  await h.box.send(caller, h.box.addr(id), 'one')
+  await tick()
+  await h.box.send(caller, h.box.addr(id), 'two')
+  await tick()
+  done(h, id, 'full reply')
+  const receipts = caller.items.filter(i => i.link?.direction === 'in')
+  expect(receipts.map(i => i.text).sort()).toEqual(['full reply', '已合并到本轮处理'].sort())
+  expect(Object.keys(h.data.mail.outgoing)).toHaveLength(0)
+  h.close()
+})
+
+// A completion can beat the asynchronous steer acknowledgement. Neither
+// retry the correction nor deliver a potentially mixed answer to its caller.
+it('keeps an unconfirmed owner correction visible without replaying it', async () => {
+  const h = start()
+  const t = h.thread(h.create('/work', 'recipient'))
+  const caller = h.thread(h.create('/work', 'caller'))
+  await h.box.send(caller, h.box.addr(t.id), 'first')
+  await tick()
+  const pending = h.input(t, 'private')
+  done(h, t.id, 'mixed answer')
+  await pending
+  expect(t.items.find(i => i.text === 'private')?.status).toBe('未确认')
+  expect(caller.items.some(i => i.text === 'mixed answer')).toBe(false)
+  expect(h.data.queues[t.id]).toEqual([])
+  expect(calls.filter(c => c.method === 'turn/start')).toHaveLength(1)
+  h.close()
+})
+
+it('holds owner inputs between interrupt and native completion', async () => {
+  const h = start()
+  const t = h.thread(h.create('/work', 'stop'))
+  await h.input(t, 'first')
+  await tick()
+  const turn = h.data.active[t.id].turn
+  await h.handle({ type: 'stop', id: t.id })
+  await h.input(t, 'next')
+  expect(h.queueFor(t)).toEqual([{ message: t.items.at(-1)!.id }])
+  expect(calls.some(c => c.method === 'turn/steer')).toBe(false)
+  h.receive('turn/completed', { threadId: t.threadId, turn: { id: turn, status: 'interrupted' } })
+  await tick()
+  expect(h.data.active[t.id].text).toBe('next')
+  expect(h.data.active[t.id].turn).not.toBe(turn)
   h.close()
 })

@@ -131,6 +131,7 @@ function update() {
     models: ready?.models,
     weekly: ready ? quota.value : undefined,
     modelChanges: ready && Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.modelChange(id)])),
+    queues: ready && Object.fromEntries(ready.data.threads.map(t => [t.id, ready.queueFor(t)])),
     approvals: ready
       ? Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.approvalFor(id)]))
       : undefined,

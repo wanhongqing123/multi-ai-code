@@ -234,10 +234,9 @@ export function ApprovalPicker({
 }) {
   // Keep the button focused on the current mode. Describe any deferred
   // change only inside the menu, next to the saved choice.
-  const { mode = 'ask', source, next, switching } = selection ?? {}
+  const { mode = 'ask', next, switching } = selection ?? {}
   const selected = next ?? mode
   const label = (key: ApprovalMode) => key === 'full' ? '完全访问' : modes[key][0]
-  const origin = source && { im: '手机', peer: '协作', schedule: '定时' }[source]
   return (
     <Popup
       title="审批方式"
@@ -245,7 +244,6 @@ export function ApprovalPicker({
       button={
         <>
           <ShieldCheckIcon size={15} />
-          {origin && origin + ' · '}
           {label(mode)}
         </>
       }

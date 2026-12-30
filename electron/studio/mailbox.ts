@@ -339,7 +339,7 @@ export class Mailbox {
     }
     this.route(p)
   }
-  private route(p: Packet, file?: Picked) {
+  private route(p: Packet, file?: Picked, batch = false) {
     const target = this.threads.find((t) => t.id === p.to.session)
     if (p.kind === 'input') {
       const prior = this.state.seen[key(p)]
@@ -385,7 +385,8 @@ export class Mailbox {
         target.items.push(incoming)
         this.track(target, incoming)
       }
-      this.persist()
+      // finishBatch commits every loopback and remote receipt together.
+      if (!batch) this.persist()
     }
   }
   finish(p: Packet, text: string, error = false, seq = 1) {
@@ -394,13 +395,20 @@ export class Mailbox {
     if (packets.length === 1) this.deliver(packets[0])
     else this.enqueueRemote(packets)
   }
-  // Store all phone terminal markers and clear the shared active job in
+  // Store remote and same-device receipts and clear the shared active job in
   // one SQLite commit. A crash between individual replies would strand
   // later packet IDs at their original "received" receipt.
-  finishPhone(replies: { packet: Packet; text: string; error: boolean; seq?: number }[]) {
+  finishBatch(replies: { packet: Packet; text: string; error: boolean; seq?: number }[]) {
     if (this.closed || !replies.length) return
-    this.enqueueRemote(replies.flatMap(({ packet, text, error, seq }) =>
-      this.terminal(packet, text, error, seq ?? 1)))
+    const remote: Packet[] = []
+    for (const { packet, text, error, seq } of replies) {
+      for (const result of this.terminal(packet, text, error, seq ?? 1)) {
+        if (result.to.device === this.self.device) this.route(result, undefined, true)
+        else remote.push(result)
+      }
+    }
+    if (remote.length) this.enqueueRemote(remote)
+    else this.persist()
   }
   private terminal(p: Packet, text: string, error: boolean, seq: number): Packet[] {
     let reply = frame(p.to, p.from, error ? 'error' : 'result', text || '任务已完成', p.id)

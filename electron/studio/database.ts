@@ -267,13 +267,14 @@ export class StudioDatabase {
           scheduledFor,
           ...meta
         } = item
+        // A queued input can join an existing job when its turn ID becomes known.
         this.sql(
           `INSERT INTO messages
           (session_id,id,created_at_ms,kind,source,text,status,title,job_id,turn_id,phase,
            schedule_id,scheduled_for_ms,meta_json)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(session_id,id) DO UPDATE SET text=excluded.text,status=excluded.status,
-          title=excluded.title,turn_id=excluded.turn_id,meta_json=excluded.meta_json`
+          title=excluded.title,job_id=excluded.job_id,turn_id=excluded.turn_id,meta_json=excluded.meta_json`
         ).run(
           sessionId,
           id,

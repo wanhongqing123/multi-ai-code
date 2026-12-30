@@ -21,6 +21,11 @@ let live
 let desktopHttp = 0
 const channel = process.argv.find(arg => arg.startsWith('--session='))?.split('=')[1]
 const c2c = process.argv.includes('--tencent') ? require('./studio-c2c-fixture.cjs') : undefined
+// Feed the bundled Codex a real usage-limit response via the local provider.
+const usageLimit = process.argv.includes('--usage-limit')
+const retryAt = new Date()
+retryAt.setDate(retryAt.getDate() + 2)
+retryAt.setHours(9, 1, 0, 0)
 // Optional audio probe uses a generated silent AAC file and a virtual
 // microphone. No system microphone, remote account or live model is needed.
 const voice = process.argv.includes('--voice')
@@ -60,6 +65,12 @@ const model = createServer(async (req, res) => {
       assert(lines[0].startsWith('@'))
       assert.equal(readFileSync(JSON.parse(lines[0].slice(1)), 'utf8'), '备注')
     } else assert.deepEqual(lines, [])
+  }
+  if (usageLimit) {
+    calls++
+    const resets_at = Math.floor(retryAt.getTime() / 1000)
+    res.writeHead(429, { 'Content-Type': 'application/json' })
+    return res.end(JSON.stringify({ error: { type: 'usage_limit_reached', plan_type: 'pro', resets_at } }))
   }
   if (calls === 1) assert(input.content.some((x) => x.type === 'input_image'))
   if (calls === 2) assert(input.content.some((x) => x.text?.includes('笔记.md')))
@@ -269,6 +280,18 @@ async function test() {
   const target = sessions.find((p) => p.text === '收件测试').from.session
   const wire = codec(['input', device, target], text),
     request = JSON.parse(wire)
+  // Exercise the same Swift input and decoded reply as the successful path.
+  if (usageLimit) {
+    await receive(wire)
+    const result = await until('error', request.id)
+    assert.equal(result.from.session, target)
+    const date = `${retryAt.getFullYear()}年${retryAt.getMonth() + 1}月${retryAt.getDate()}日`
+    assert.equal(result.text, `用量已达上限，请于工作站当地时间 ${date} 09:01 后重试。`)
+    assert(!outgoing.some(p => p.replyTo === request.id && p.kind === 'result'))
+    assert.equal(calls, 1)
+    console.log('Codex quota error reached the Swift decoder with its retry time')
+    return
+  }
   // Interrupt a desktop ack after its input was accepted. The real service
   // redelivers the pending envelope. The local job must execute only once.
   let missedAck = false

@@ -22,7 +22,7 @@ export async function transferred(data: DataTransfer) {
       if (!path) throw Error('请先保存该文件，再通过加号添加')
       result.push({ path, name, kind: folders[i] ? 'folder' : 'file', size })
     } else {
-      if ((total += size) > studioMediaLimit) throw Error('图片和语音总大小不能超过 20 MB')
+      if ((total += size) > studioMediaLimit) throw Error('图片和语音总大小不能超过 28 MB')
       const url = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result))

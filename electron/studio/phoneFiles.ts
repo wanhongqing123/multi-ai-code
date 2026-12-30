@@ -48,7 +48,8 @@ export function incomingMedia(
       if (kind === 'image') return imageInput(name, data)
       // Both workstation providers already carry original audio as a file.
       // Decode only after the mailbox has verified the sender and target.
-      if (audioMime(name)) return audioInput(name, data)
+      // A larger audio document stays a file, not an inline voice input.
+      if (audioMime(name) && size <= studioMediaLimit) return audioInput(name, data)
       const folder = join(root, 'inbox')
       await mkdir(folder, { recursive: true, mode: 0o700 })
       const path = join(await mkdtemp(join(folder, 'item-')), name)
@@ -64,7 +65,7 @@ export async function outgoingFile(from: Address, path: string, replyTo?: string
   const data = await readRegular(path)
   const name = basename(path)
   const attachment: MediaDescriptor = { kind: imageMime(name) ? 'image' : 'file', name, size: data.length }
-  if (!validMedia(attachment) || data.length > studioMediaLimit) throw Error('请检查文件名和大小')
+  if (!validMedia(attachment)) throw Error('请检查文件名和大小')
   if (attachment.kind === 'image') imageInput(name, data)
   const message = { ...frame(from, phone, 'result', '来自 MaiStudio', replyTo), kind: 'attachment' as const }
   return { frame: message, attachment, data }

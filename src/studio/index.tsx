@@ -597,7 +597,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     const files = [...(draft.files ?? []), ...added]
     if (files.length > 12) throw Error('每条消息最多添加 12 个附件')
     const size = files.reduce((n, f) => n + (f.kind === 'image' || f.kind === 'audio' ? f.size || 0 : 0), 0)
-    if (size > studioMediaLimit) throw Error('图片和语音总大小不能超过 20 MB')
+    if (size > studioMediaLimit) throw Error('图片和语音总大小不能超过 28 MB')
     change({ files })
   }
   const attach = async (data?: DataTransfer, folder = false, capture = false) => {

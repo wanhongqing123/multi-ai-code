@@ -273,8 +273,9 @@ export class Mailbox {
     this.track(source, item)
     this.persist()
   }
-  // Queue downloads per conversation. A second text instruction must not
-  // overtake the file it refers to. Catalog queries stay independent.
+  // Serialize downloads within a conversation, but never chain plain
+  // text to an unfinished transfer. A file and its own caption remain one
+  // input, accepted only after verification and persistence.
   private loading = new Map<string, Promise<void>>()
   receive(sender: string, wire: string, file?: IncomingFile) {
     // Recheck the same envelope after queueing and downloading. The roster
@@ -282,7 +283,7 @@ export class Mailbox {
     const authorized = () => !this.closed && parse(wire, sender, this.self, file)
     const p = authorized()
     if (!p) return
-    if (p.kind === 'input' && (file || this.loading.has(p.to.session))) {
+    if (p.kind === 'input' && file) {
       const prior = this.loading.get(p.to.session) ?? Promise.resolve()
       const task = prior
         // The caller of the previous delivery observes its own failure. Keep
@@ -290,7 +291,7 @@ export class Mailbox {
         .catch(() => {})
         .then(async () => {
           if (!authorized()) return
-          if (!file || this.state.seen[key(p)] || !this.threads.some((t) => t.id === p.to.session))
+          if (this.state.seen[key(p)] || !this.threads.some((t) => t.id === p.to.session))
             return this.route(p)
           // Download and disk failures are not terminal job results. Reject
           // this delivery without writing a receipt, so redelivery can load it.

@@ -167,3 +167,26 @@ it('requires an exact empty string and a matching phone attachment', async () =>
     h.close()
   }
 })
+
+it('delivers a new text input in the same session before a slow file settles', async () => {
+  const h = new Studio({
+    owner: 'owner', device: 'pc',
+    im: { transport: 'maiim', self: 'pc-im', human: 'phone', peers: {}, expires: Date.now() + 60000 }
+  }, initial(), () => {}, () => {})
+  const target = h.create(await folder(), 'same room')
+  const wire = JSON.stringify(frame(phone, h.box.addr(target), 'input', ''))
+  let fail!: (error: Error) => void
+  const load = vi.fn(() => new Promise<never>((_, reject) => { fail = reject }))
+  const pending = h.box.receive('phone', wire, { wire, load })
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+  const text = JSON.stringify(frame(phone, h.box.addr(target), 'input', 'new text'))
+  const next = h.box.receive('phone', text)
+  try {
+    expect(h.thread(target).items.map(item => item.text)).toEqual(['new text'])
+  } finally {
+    fail(Error('temporary file failure'))
+    await expect(pending).rejects.toThrow()
+    await next
+    h.close()
+  }
+})

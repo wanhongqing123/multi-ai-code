@@ -441,3 +441,76 @@ it('keeps progress available when only the delivery acknowledgement fails', asyn
   expect(hooks.online.mock.calls).toEqual([[true]])
   transport.close()
 })
+
+it('receives next-page text while a prior attachment is stalled without ACKing or starting it twice', async () => {
+  const file = {
+    ...event, frame: frame(phone, here, 'input', ''),
+    attachment: { kind: 'file', name: 'slow.txt', size: 3 }, file_id: 'file-id'
+  }
+  const text = { id: 'new-text', sender: 'phone', frame: frame(phone, { device: 'pc', session: 'other' }, 'input', 'now') }
+  let release!: () => void
+  let polls = 0
+  const slow = new Promise<void>(resolve => { release = resolve })
+  const { transport, calls, hooks } = setup(op => {
+    if (op === 'roster') return { delivery_version: 2 }
+    if (op === 'poll') return { delivery_version: 2, messages: ++polls === 1 ? [file] : [file, text], more: false }
+    return { ok: true }
+  }, vi.fn().mockImplementationOnce(() => slow))
+  try {
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(hooks.receive).toHaveBeenCalledTimes(2)
+    const acks = () => calls.filter(c => c.op === 'ack').flatMap(c => c.body.ids)
+    expect(acks()).toEqual(['new-text'])
+    release()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(acks()).toEqual(['new-text', file.id])
+  } finally { release(); transport.close() }
+})
+
+it('backs off repeated failed attachment reads without acknowledging them', async () => {
+  const file = {
+    ...event, frame: frame(phone, here, 'input', ''),
+    attachment: { kind: 'file', name: 'retry.txt', size: 3 }, file_id: 'file-id'
+  }
+  let polls = 0
+  const { transport, calls } = setup(op => {
+    if (op === 'roster') return { delivery_version: 2 }
+    if (op === 'poll') return { delivery_version: 2, messages: ++polls <= 7 ? [file] : [], more: false }
+    return { ok: true }
+  }, vi.fn().mockRejectedValue(Error('storage unavailable')))
+  try {
+    await vi.advanceTimersByTimeAsync(13000)
+    expect(calls.filter(c => c.op === 'defer').map(c => c.body.delay_ms)).toEqual(
+      [3000, 6000, 12000, 24000, 48000, 60000, 60000]
+    )
+    expect(calls.some(c => c.op === 'ack')).toBe(false)
+  } finally { transport.close() }
+})
+
+it('enforces per-object limits on Studio descriptors and the linked native SDK', async () => {
+  const { validMedia } = await import('../../../electron/remote-im/attachment')
+  const files = [
+    { name: 'a.png', kind: 'image', size: 28 * 1024 * 1024 },
+    { name: 'studio-voice-2s.m4a', kind: 'file', size: 28 * 1024 * 1024 },
+    { name: 'movie.mp4', kind: 'file', size: 100 * 1024 * 1024 },
+    { name: 'doc.pdf', kind: 'file', size: 100 * 1024 * 1024 }
+  ]
+  const poll = files.flatMap((attachment, index) => [0,1].map(extra => ({
+    id: 'receipt-' + index + '-' + extra, sender: 'phone', file_id: 'file-' + index + '-' + extra,
+    frame: frame(phone, here, 'input', ''), attachment: { ...attachment, size: attachment.size + extra }
+  })))
+  for (const file of files) {
+    expect(validMedia(file)).toBe(true)
+    expect(validMedia({ ...file, size: file.size + 1 })).toBe(false)
+  }
+  // The SDK rejects a malformed page atomically, so send the positive
+  // descriptors together and each one-byte-over case on its own page.
+  const pages = [poll.filter((_, i) => i % 2 === 0), ...poll.filter((_, i) => i % 2 === 1).map(row => [row])]
+  for (const messages of pages) {
+    const { transport, hooks } = setup(op => op === 'poll' ? { messages, more: false } : {})
+    try {
+      await vi.advanceTimersByTimeAsync(10)
+      expect(hooks.receive).toHaveBeenCalledTimes(messages.length === 4 ? 4 : 0)
+    } finally { transport.close() }
+  }
+})

@@ -1,7 +1,7 @@
 import { deliveryLog } from './deliveryLog'
 // MaiIM owns delivery IDs. The original session frame ID is stable across
 // retries and is also the key used by the local, persistent Studio mailbox.
-import { validMedia } from '../remote-im/attachment'
+import { studioFileLimit, validMedia } from '../remote-im/attachment'
 import { validId, validPeers, type MaiGrant } from './auth'
 import type { Json } from './codex'
 import { openMaiIM, type Request, type SessionRoute } from './maiimNative'
@@ -55,6 +55,13 @@ export class MaiIMClient {
   private failures = 0
   private refreshAt = 0
   private canDefer = false
+  // The native cursor serializes polling. Only file receipts may outlive
+  // their page. Keep them in flight until their own ACK/defer finishes.
+  private readonly delivering = new Set<string>()
+  private activeFileBytes = 0
+  private readonly retryDue = new Map<string, number>()
+  private readonly fileDelays = new Map<string, number>()
+  private deliveryTimer?: NodeJS.Timeout
 
   constructor(
     origin: string,
@@ -168,6 +175,9 @@ export class MaiIMClient {
     this.generation++
     clearTimeout(this.timer)
     clearTimeout(this.retryTimer)
+    clearTimeout(this.deliveryTimer)
+    this.retryDue.clear()
+    this.fileDelays.clear()
     this.listeners.clear()
     this.sdk.close()
   }
@@ -179,7 +189,9 @@ export class MaiIMClient {
 
   // Notify in page order, but let each local commit finish independently.
   // Never convert a failed ACK into a defer: the server may already have it.
-  private async receiveOne(message: Json, listeners: Listener[]) {
+  // Zero means acknowledged. Other return values are the minimum delay
+  // before the server can make this receipt visible again.
+  private async receiveOne(message: Json, listeners: Listener[]): Promise<number> {
     const id = message.id
     const trace = { packet: message.frame, receipt: id }
     deliveryLog('inbound', trace)
@@ -196,20 +208,59 @@ export class MaiIMClient {
     }
     try {
       for (const listener of listeners) {
-        if (this.closed || !this.listeners.has(listener)) return false
+        if (this.closed || !this.listeners.has(listener)) return 3000
         await listener({ name: 'messageReceived', data: [item] })
       }
     } catch {
-      deliveryLog('listener_failed', { ...trace, retry_ms: this.canDefer ? 3000 : undefined })
+      // A series of slow GET failures can otherwise take longer than
+      // the defer interval and immediately fill every new page again.
+      const delay = message.attachment ? this.fileDelays.get(id) ?? 3000 : 3000
+      if (message.attachment && this.canDefer && !this.closed) {
+        if (this.fileDelays.size >= 512) this.fileDelays.delete(this.fileDelays.keys().next().value!)
+        this.fileDelays.set(id, Math.min(60000, delay * 2))
+      }
+      deliveryLog('listener_failed', { ...trace, retry_ms: this.canDefer ? delay : undefined })
       // Older services retain the delivery when no ACK arrives. The shared
       // SDK drives pagination and retry visibility on capable services.
-      if (!this.closed && this.canDefer) await this.sdk.run({ op: 'defer', ids: [id], delay_ms: 3000 })
-      return false
+      if (!this.closed && this.canDefer) await this.sdk.run({ op: 'defer', ids: [id], delay_ms: delay })
+      return delay
     }
-    if (this.closed || listeners.some((listener) => !this.listeners.has(listener))) return false
+    if (this.closed || listeners.some((listener) => !this.listeners.has(listener))) return 3000
     await this.sdk.run({ op: 'ack', ids: [id] })
+    this.fileDelays.delete(id)
     deliveryLog('acknowledged', trace)
-    return true
+    return 0
+  }
+
+  // Deferred items can become visible without a new wake. Keep one
+  // timer for the earliest retry so later completions cannot postpone it.
+  private armDeliveryTimer() {
+    clearTimeout(this.deliveryTimer)
+    if (this.closed || !this.ready || !this.retryDue.size || !this.sdk.session) return
+    const due = Math.min(...this.retryDue.values())
+    this.deliveryTimer = setTimeout(() => {
+      for (const [id, time] of this.retryDue) if (time <= Date.now()) this.retryDue.delete(id)
+      this.armDeliveryTimer()
+      this.requestDrain()
+    }, Math.max(0, due - Date.now()))
+  }
+
+  private deliverFile(message: Json, listeners: Listener[]) {
+    const id: string = message.id
+    const size = message.attachment.size as number
+    this.delivering.add(id)
+    this.activeFileBytes += size
+    this.retryDue.delete(id)
+    // Only verified, durable local acceptance permits an ACK. An interrupted
+    // ACK must remain unconfirmed, even if the attachment already exists.
+    void this.receiveOne(message, listeners).catch(() => 3000).then(delay => {
+      this.delivering.delete(id)
+      this.activeFileBytes -= size
+      if (!this.closed && delay && this.sdk.session) {
+        this.retryDue.set(id, Date.now() + delay + 100)
+        this.armDeliveryTimer()
+      }
+    })
   }
 
   private sessionEvent(event: SessionEvent) {
@@ -218,6 +269,7 @@ export class MaiIMClient {
     if (event === 'connected' || event === 'disconnected') {
       this.generation++
       this.ready = event === 'connected'
+      this.armDeliveryTimer()
       this.refreshAt = 0
       this.failures = 0
       clearTimeout(this.timer)
@@ -269,12 +321,28 @@ export class MaiIMClient {
       let retry = !!needs_roster
       if (messages.length && this.listeners.size) {
         const listeners = [...this.listeners]
-        const results = await Promise.allSettled(
-          messages.map((message: Json) => this.receiveOne(message, listeners))
-        )
+        const immediate: Promise<number>[] = []
+        const excess: string[] = []
+        for (const message of messages) {
+          if (this.delivering.has(message.id)) continue
+          if (message.attachment && this.canDefer && result.delivery_version >= 2) {
+            // Reserve SDK capacity for the next wake, roster and text even
+            // when a page consists entirely of unavailable attachments.
+            if (this.delivering.size < 6 && this.activeFileBytes + message.attachment.size <= studioFileLimit)
+              this.deliverFile(message, listeners)
+            else excess.push(message.id)
+          } else {
+            immediate.push(this.receiveOne(message, listeners))
+          }
+        }
+        if (excess.length) {
+          retry = true
+          immediate.push(this.sdk.run({ op: 'defer', ids: excess, delay_ms: 3000 }).then(() => 3000))
+        }
+        const results = await Promise.allSettled(immediate)
         if (this.closed || generation !== this.generation) return
-        delivered = results.some(r => r.status === 'fulfilled' && r.value)
-        retry ||= results.some(r => r.status === 'rejected' || !r.value)
+        delivered = results.some(r => r.status === 'fulfilled' && r.value === 0)
+        retry ||= results.some(r => r.status === 'rejected' || r.value > 0)
       }
       this.failures = 0
       if (more && (result.delivery_version >= 2 || delivered)) this.wake = true

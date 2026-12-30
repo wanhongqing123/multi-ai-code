@@ -1,7 +1,7 @@
 import { audioMime, InvalidAudio } from './audio'
 import { open, stat } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
-import { imageMime, studioMediaLimit } from '../remote-im/attachment'
+import { imageMime, studioMediaLimit, studioLimit } from '../remote-im/attachment'
 import type { Attachment, Picked } from './types'
 import type { Json } from './codex'
 
@@ -11,8 +11,10 @@ export async function readRegular(path: string) {
   const handle = await open(path, 'r')
   try {
     const meta = await handle.stat()
-    if (!meta.isFile() || !meta.size || meta.size > studioMediaLimit)
-      throw Error('请选择非空且不超过 20 MB 的文件')
+    const name = basename(path)
+    const limit = studioLimit(imageMime(name) ? 'image' : 'file', name)
+    if (!meta.isFile() || !meta.size || meta.size > limit)
+      throw Error('请选择非空附件。图片和语音上限 28 MB，文件和短视频上限 100 MB')
     const data = Buffer.alloc(meta.size)
     let offset = 0
     while (offset < meta.size) {
@@ -74,7 +76,7 @@ export async function pickLocal(paths: string[]) {
     if (info.isDirectory()) files.push({ kind: 'folder', name: name || path, path })
     else if (!info.isFile()) throw Error('请选择普通文件或文件夹')
     else if (imageMime(name) || audioMime(name)) {
-      if ((total += info.size) > studioMediaLimit) throw Error('图片和语音总大小不能超过 20 MB')
+      if ((total += info.size) > studioMediaLimit) throw Error('图片和语音总大小不能超过 28 MB')
       const data = await readRegular(path)
       files.push(audioMime(name) ? audioInput(name, data) : imageInput(name, data))
     } else files.push({ kind: 'file', path, name, size: info.size })
@@ -94,14 +96,14 @@ export function addMedia(files: Picked[], parts: Json[]) {
     if (f.kind === 'audio') {
       if (typeof f.url !== 'string' || f.url.length > 28000000 || !audioMime(f.name)) throw new InvalidAudio()
       const data = Buffer.from(f.url.slice(f.url.indexOf(',') + 1), 'base64')
-      if ((total += data.length) > studioMediaLimit) throw Error('图片和语音总大小不能超过 20 MB')
+      if ((total += data.length) > studioMediaLimit) throw Error('图片和语音总大小不能超过 28 MB')
       if (audioInput(f.name, data).url !== f.url) throw new InvalidAudio()
       parts.push({ type: 'audio', url: f.url })
       attachments.push({ kind: 'audio', name: f.name, size: data.length })
     } else if (f.kind === 'image') {
       if (typeof f.url !== 'string' || f.url.length > 28000000) throw Error('图片过大')
       const data = Buffer.from(f.url.slice(f.url.indexOf(',') + 1), 'base64')
-      if ((total += data.length) > studioMediaLimit) throw Error('图片和语音总大小不能超过 20 MB')
+      if ((total += data.length) > studioMediaLimit) throw Error('图片和语音总大小不能超过 28 MB')
       if (imageInput(f.name, data).url !== f.url) throw Error('图片格式无效')
       parts.push({ type: 'image', url: f.url })
       attachments.push({ kind: 'image', name: f.name, size: data.length })

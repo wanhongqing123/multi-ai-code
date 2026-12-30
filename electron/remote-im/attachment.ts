@@ -1,7 +1,13 @@
 // Shared by both desktops and the Swift codec. Tencent carries bytes in its
 // native element. Never put local paths, download URLs or credentials here.
 export type MediaDescriptor = { kind: 'image' | 'file'; name: string; size: number }
-export const studioMediaLimit = 20 * 1024 * 1024
+// Studio voice holds have a reserved v1 file name. Other documents and
+// short video share the larger file limit. Match the MaiIM SDK byte checks.
+export const studioMediaLimit = 28 * 1024 * 1024
+export const studioFileLimit = 100 * 1024 * 1024
+export function studioLimit(kind: MediaDescriptor['kind'], name: string) {
+  return kind === 'image' || /^studio-voice-[1-9][0-9]{0,3}s[.]m4a$/.test(name) ? studioMediaLimit : studioFileLimit
+}
 export const imageMime = (name: string) => {
   const ext = name.split('.').pop()?.toLowerCase()
   if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
@@ -20,7 +26,7 @@ export function validMedia(value: unknown): value is MediaDescriptor {
     new TextEncoder().encode(m.name).length <= 180 &&
     Number.isSafeInteger(m.size) &&
     m.size > 0 &&
-    m.size <= studioMediaLimit &&
+    m.size <= studioLimit(m.kind, m.name) &&
     (m.kind === 'file' || (m.kind === 'image' && !!imageMime(m.name)))
   )
 }

@@ -94,9 +94,10 @@ import { startRemoteImCliServer } from './imcliServer.js'
 import { exportTimeCapsule } from './timeCapsule.js'
 import { addAicliStructuredOutputListener, addAicliToolEventListener } from '../aicli/structuredOutputBridge.js'
 import {
-  createRemoteImToolForwardingQueue, encodeRemoteImToolFrames, resolveRemoteImToolRoute,
+  createRemoteImToolForwardingQueue, resolveRemoteImToolRoute,
   type RemoteImToolDeliveryIdentity
 } from './toolForwarding.js'
+import { encodeTaskToolFrames } from './fileChangeFrames.js'
 import { getRemoteImPeerRelation } from './rolePermissions.js'
 import { executeRemoteImControlCommand } from './controlBridge.js'
 import { RemoteImApprovalCoordinator } from './approvalCoordinator.js'
@@ -194,6 +195,8 @@ type RemoteImStructuredTaskState = RemoteImAccountBoundOutputSessionState & {
   activityEventIds?: Set<string>
   // A single routed task can span several native turns.
   currentTurn?: string
+  // Order file steps within this bound task, independently of native chunk sequences.
+  fileSeq?: number
 }
 const structuredOutputTasks = new RemoteImStructuredTaskRegistry<RemoteImStructuredTaskState>()
 const MACHINE_ACTIVITY_TTL_MS = 12_000
@@ -2370,11 +2373,15 @@ function ensureSessionListeners(): void {
     deliver: async (event, securityGeneration) => {
       const route = await resolveBoundToolRoute(event.sessionId, event, securityGeneration)
       if (!route) return
+      // Project only after the task and peer have been checked. A local TUI
+      // or a taken-over task must not publish workspace content to a guessed peer.
+      const frames = encodeTaskToolFrames(event, getSessionRuntimeInfo(event.sessionId)?.targetRepo, route.state)
+      if (!frames.length) return
       broadcast('remote-im:outgoing-tool', {
         projectId: route.state.projectId, toUserId: route.state.toUserId,
         sourceSessionId: event.sessionId, taskId: route.state.taskId, replyId: route.state.replyId,
         securityGeneration: route.state.securityGeneration, runtimeIdentity: route.runtimeIdentity,
-        kind: event.kind, frames: encodeRemoteImToolFrames(event, randomUUID())
+        kind: event.kind, frames
       })
     },
     onFailure: event => {

@@ -1,4 +1,4 @@
-import { remoteEvent } from '../conversation/remote.js'
+import { messageEvent, remoteEvent } from '../conversation/remote.js'
 import { snapshot, toolPart } from '../conversation/steps.js'
 import type { AicliToolEvent } from '../aicli/toolEvents.js'
 import type { RemoteImConfig, RemoteImRuntimeIdentity } from './types.js'
@@ -70,17 +70,18 @@ export function completedToolStep(event: AicliToolEvent) {
 }
 
 /** Raw UTF-8 bytes may split a codepoint; receivers concatenate bytes before UTF-8 decoding. */
-export function encodeRemoteImToolFrames(event: AicliToolEvent, nonce: string): string[] {
+export function encodeRemoteImToolFrames(
+  event: AicliToolEvent, nonce: string, step = completedToolStep(event)
+): string[] {
   // Native deltas are detail traffic only. Keep their per-call sequence;
   // it is not the turn's display order. The existing IM detail carrier owns
   // arguments and output, never the public snapshot.
-  const step = completedToolStep(event)
-  const part = step?.parts[0]
-  const state = part?.kind === 'tool' ? part.state : 'running'
-  // Every transfer keeps the original detail stream. A native chunk's
-  // sequence is scoped to that one call, not the whole conversation.
-  const conversation = remoteEvent(event.kind === 'tool_output_delta' ? 'tool.delta' : 'tool',
-    event.sessionId,event.turnId,event.itemId,state)
+  // Only completed projections own a public step. TIM keeps the details
+  // in item, including FC1's file and content, never in the routing header.
+  const conversation = step ? messageEvent(step) : remoteEvent(
+    event.kind === 'tool_output_delta' ? 'tool.delta' : 'tool',
+    event.sessionId, event.turnId, event.itemId, 'running'
+  )
   const json = JSON.stringify({ ...event, conversation })
   if (!withinToolJsonDepthBudget(json)) {
     throw new Error('Remote IM tool event exceeds the 64-level JSON nesting budget')

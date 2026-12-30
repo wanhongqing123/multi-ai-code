@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Item, Thread } from '../../../electron/studio/types'
-import { foldedCalls, transcriptTurns } from '../../../src/studio/transcript'
+import { foldedCalls, showThinking, transcriptTurns } from '../../../src/studio/transcript'
 import { taskProgress } from '../../../src/studio/taskSummary'
 
 const thread = (): Thread => ({
@@ -10,6 +10,32 @@ const thread = (): Thread => ({
 })
 const item = (id: string, kind: Item['kind'], status = 'completed'): Item => ({
   id: 'active/' + id, kind, jobId: 'active', timestamp: 3000, status, text: 'private output'
+})
+
+it('shows a wait hint between operations, scoped to the current job and latest input', () => {
+  const t = thread()
+  t.items = [{ ...item('old', 'command', 'inProgress'), jobId: 'old' }, item('input', 'user')]
+  expect(showThinking(t)).toBe(true)
+  t.items.push({ ...item('progress', 'assistant'), phase: 'commentary' })
+  expect(showThinking(t)).toBe(true)
+  const command = item('cmd', 'command', 'inProgress')
+  t.items.push(command, { ...item('queued', 'user'), jobId: 'next' })
+  expect(showThinking(t)).toBe(false)
+  command.status = 'completed'
+  expect(showThinking(t)).toBe(true)
+  t.items.push({ ...item('answer', 'assistant'), phase: 'final_answer' })
+  expect(showThinking(t)).toBe(false)
+  t.items.push(item('steer', 'user'))
+  expect(showThinking(t)).toBe(true)
+})
+
+it('keeps thinking out of retry, decision and terminal states', () => {
+  const t = thread()
+  expect(showThinking(t, true)).toBe(false)
+  for (const status of ['idle', 'starting', 'approval', 'question', 'completed', 'failed', 'interrupted'] as const)
+    expect(showThinking({ ...t, status })).toBe(false)
+  t.prompts.push({ id: 'a', label: 'confirm' })
+  expect(showThinking(t)).toBe(false)
 })
 
 it('isolates tool counts by job and counts a compound command only once', () => {

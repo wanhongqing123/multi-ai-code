@@ -48,6 +48,7 @@ import { Schedules, ScheduleCard } from './Schedules'
 import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
 import { DeliveryStatus, TaskOrigin, TaskQueue } from './TaskQueue'
 import { Timeline } from './Activity'
+import { showThinking } from './transcript'
 import { LoginPage, CodexLogin } from './Login'
 import { RetryHint, retryLabel, retryTitle } from './RetryHint'
 
@@ -901,6 +902,9 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         )
                       }
                     />
+                    {showThinking(t, !!s.retrying?.[id]) && (
+                      <div className="thinking" role="status">正在思考</div>
+                    )}
                     {t.prompts
                       .filter((p) => !p.approval)
                       .map((p) => (

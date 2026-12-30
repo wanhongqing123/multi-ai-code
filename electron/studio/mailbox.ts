@@ -363,7 +363,9 @@ export class Mailbox {
         delete this.state.seen[key(p)]
         throw error
       }
-      this.deliver(receipt)
+      // An inline owner decision can have already committed its terminal
+      // result. Do not overwrite it with a late acceptance on the client.
+      if (this.state.seen[key(p)] === receipt) this.deliver(receipt)
     } else if (target && p.replyTo && Object.hasOwn(this.state.outgoing, p.replyTo)) {
       const sent = this.state.outgoing[p.replyTo]
       if (!same(sent.to, p.from) || !same(sent.from, p.to)) return

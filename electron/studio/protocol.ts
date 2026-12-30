@@ -197,8 +197,10 @@ export const tools = [
     description:
       'List or manage recurring local tasks for this session. Use when the user requests a schedule. ' +
       'Changes require user confirmation. Never claim success before confirmation. ' +
-      'Use operation=list first to find existing tasks. For create/update include name, prompt, days, time and ' +
-      'timeZone. Use scheduleId for existing tasks. Daily means days [1,2,3,4,5,6,7].',
+      'Use operation=list first. For create/update include name, prompt and one recurrence: intervalMinutes ' +
+      '(elapsed from confirmation or resume), monthDay + time (skip missing dates), or days + time. ' +
+      'Include timeZone for calendar schedules. Daily is days [1,2,3,4,5,6,7]. Use scheduleId for existing tasks. ' +
+      'Runs always continue in this chat. The user may edit a proposal before accepting. Report the saved result.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -214,6 +216,8 @@ export const tools = [
           type: 'string',
           description: 'The task instruction to repeat, not a request to schedule another task.'
         },
+        intervalMinutes: { type: 'integer', minimum: 1, maximum: 525600 },
+        monthDay: { type: 'integer', minimum: 1, maximum: 31 },
         days: {
           type: 'array',
           items: { type: 'integer', minimum: 1, maximum: 7 },

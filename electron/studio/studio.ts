@@ -2,7 +2,7 @@ import { forkHistory, forkName, forkPoints } from './fork'
 import { deliveryLog } from './deliveryLog'
 import { CommandDetails, fileDetail, type CommandTarget } from './commandDetails'
 import { fileRef, patches, type Patch } from './fileChanges'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { snapshot, textPart, toolPart } from '../conversation/steps'
 import { publicItemId } from './commentary'
 import { outgoingFile } from './phoneFiles'
@@ -11,7 +11,7 @@ import { basename } from 'node:path'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Json, Respond, Server } from './codex'
 import { listAdditions, prepareExtras, type NativeEntry } from './additions'
-import { prepareSchedule, describeSchedule } from './schedules'
+import { prepareSchedule, describeSchedule, scheduleHelp, scheduleToolRequest, specification } from './schedules'
 import { nextOccurrence, scheduleLabel } from './scheduleTime'
 import type { Schedule, ScheduleRequest } from './types'
 import { Mailbox, mail, type Mail } from './mailbox'
@@ -225,7 +225,14 @@ export class Studio {
   // One pending or completed initialization per session and connection.
   // A send can arrive while the renderer is still opening the history.
   private loaded = new Map<string, Promise<void>>()
-  private callbacks = new Map<string, { thread: Thread; reply: Respond; prompt: Prompt }>()
+  private callbacks = new Map<string, {
+    thread: Thread
+    reply: Respond
+    prompt: Prompt
+    // Only an explicit owner-originated schedule can be decided in MaiChat.
+    // Never expose the token to the model or restore a pending decision.
+    scheduleReply?: { code: string; until: number; grant: string }
+  }>()
   private starting = new Set<string>()
   private closed = false
   private scheduled?: NodeJS.Timeout
@@ -249,6 +256,7 @@ export class Studio {
       () => this.persist(),
       (p, file) => {
         const t = this.thread(p.to.session)
+        if (!file && same(p.from, phone) && this.scheduleReply(t, p)) return
         // The authenticated owner can correct a live turn from either device.
         // Only the initiating peer may correct its own delegation.
         const result = this.submit(t, {
@@ -441,7 +449,7 @@ export class Studio {
       for (const task of t.schedules ?? []) {
         if (task.nextRun == null || task.nextRun > now) continue
         const due = task.nextRun
-        task.nextRun = nextOccurrence(task, now)
+        task.nextRun = nextOccurrence(task, now, due)
         if (this.hasScheduledJob(t, task.id)) this.persist()
         else this.queueSchedule(t, task, due)
       }
@@ -1056,11 +1064,35 @@ export class Studio {
             questions.map((q) => [q.id, { answers: [action.answers?.[q.id] ?? ''] }])
           )
           ref.reply({ answers: action.allow ? answers : {} })
+        } else if (ref.prompt.approval?.schedule && action.allow && action.schedule) {
+          // Keep the prompt open on invalid edits. Never forward form data
+          // to unrelated approval handlers or allow changing the operation.
+          ref.reply({ decision: 'accept', schedule: specification(action.schedule) })
         } else ref.reply({ decision: action.allow ? 'accept' : 'decline' })
         this.removePrompt(t, ref.prompt.id)
         this.persist()
       }
     }
+  }
+  // Consume only a complete, unquoted reply in the authenticated owner
+  // channel. A stale or replayed decision must never become a model task.
+  private scheduleReply(t: Thread, input: Packet) {
+    const match = /^(确认|拒绝)定时任务\s+([a-f0-9]{12})$/i.exec(input.text.trim())
+    if (!match) return false
+    const ref = [...this.callbacks.values()].find(c =>
+      c.thread === t && c.scheduleReply?.code === match[2].toLowerCase())
+    const decision = ref?.scheduleReply
+    if (!ref || !decision || decision.until <= Date.now() || decision.grant !== this.self.im?.grant_id) {
+      this.box.finish(input, '定时任务确认已失效，请核对当前会话和任务状态', true)
+      return true
+    }
+    this.removePrompt(t, ref.prompt.id)
+    // The original tool response carries the actual outcome. This receipt
+    // only acknowledges the decision, including when the task changed meanwhile.
+    const accept = match[1] === '确认'
+    ref.reply({ decision: accept ? 'accept' : 'decline' })
+    this.box.finish(input, accept ? '已收到确认，请查看原请求的执行结果' : '已拒绝定时任务操作')
+    return true
   }
   private removePrompt(t: Thread, id: string) {
     if (this.callbacks.get(id)?.thread !== t) return
@@ -1141,8 +1173,14 @@ export class Studio {
         // unattended run cannot grant itself a persistent background task.
         if (job.scheduleId || (job.origin && !same(job.origin.from, phone)))
           throw Error('协作和定时任务不可管理定时任务')
-        const request = p.arguments
-        if (request?.operation === 'list') return result(t.schedules ?? [])
+        if (p.arguments?.operation === 'list') {
+          // Preserve the first JSON result for callers on older tool schemas.
+          return reply({ success: true, contentItems: [
+            { type: 'inputText', text: JSON.stringify(t.schedules ?? []) },
+            { type: 'inputText', text: scheduleHelp }
+          ] })
+        }
+        const request = scheduleToolRequest(p.arguments)
         const proposed = prepareSchedule(t, request, Date.now())
         const prior = t.schedules?.find((x) => x.id === proposed.id)
         const description = describeSchedule(request.operation, proposed)
@@ -1150,20 +1188,40 @@ export class Studio {
         const prompt: Prompt = {
           id,
           label: description.label,
-          approval: { reason: description.reason, confirmLabel: description.confirmLabel }
+          approval: {
+            reason: description.reason, confirmLabel: description.confirmLabel,
+            schedule: request.operation === 'create' || request.operation === 'update'
+              ? specification(proposed) : undefined
+          }
         }
         const decide: Respond = (value) => {
           if ((value as Json)?.decision !== 'accept') return result('用户已拒绝', false)
           try {
             if (this.data.active[t.id] !== job || (prior && !t.schedules?.includes(prior)))
               throw Error('请求已过期')
-            const task = this.schedule(t, request, 'codex')
+            const edit = (value as Json).schedule
+            const task = this.schedule(t, edit ? { ...request, ...edit } : request, 'codex')
             result({ operation: request.operation, ...task, display: scheduleLabel(task) })
           } catch (e) {
             result(errorMessage(e), false)
           }
         }
         this.addPrompt(t, job, prompt, decide)
+        const owner = phoneFor(job)
+        const im = this.self.im
+        const ref = this.callbacks.get(id)
+        if (owner && ref && im?.transport === 'maiim' && im.grant_id && im.expires > Date.now()) {
+          // Reuse normal owner commentary, including multipart delivery. Keep
+          // the proposed instructions literal even when they include Markdown.
+          const code = randomBytes(6).toString('hex')
+          const fence = '`'.repeat(Math.max(3, ...(description.reason.match(/`+/g) ?? []).map(s => s.length + 1)))
+          const text = [description.label, fence, description.reason, fence, '',
+            '仅在当前会话运行。10 分钟内回复以下任一项，或在 MaiStudio 编辑并确认。',
+            '', '`确认定时任务 ' + code + '`', '', '`拒绝定时任务 ' + code + '`'].join('\n')
+          ref.scheduleReply = { code, until: Date.now() + 600000, grant: im.grant_id }
+          job.commentarySeq = (job.commentarySeq ?? 0) + 1
+          this.box.publish(owner, snapshot(t.id, owner.id, textPart(publicItemId(owner, id), text), job.commentarySeq))
+        }
         return
       }
       if (p.tool !== 'studio_session_send' || job.scheduleId || (job.origin && !same(job.origin.from, phone)))

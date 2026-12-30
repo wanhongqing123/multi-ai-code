@@ -23,6 +23,10 @@ export type ScheduleSpec = {
   name: string
   prompt: string
   time: string
+  // Fixed elapsed intervals and calendar dates are mutually exclusive.
+  // Old definitions have neither field and continue to use ISO weekdays.
+  intervalMinutes?: number
+  monthDay?: number
   // ISO weekdays (Monday = 1). The timezone belongs to the schedule, not the viewer.
   days: number[]
   timeZone: string
@@ -83,6 +87,7 @@ export type Prompt = {
   label: string
   questions?: Question[]
   approval?: {
+    schedule?: ScheduleSpec
     confirmLabel?: string
     command?: string
     cwd?: string
@@ -222,7 +227,7 @@ export type Action =
   | { type: 'branch'; id: string }
   | { type: 'queue'; id: string; message: string; operation: 'up' | 'down' | 'steer' | 'cancel'; target?: string }
   | { type: 'stop'; id: string }
-  | { type: 'reply'; id: string; prompt: string; allow: boolean; answers?: Record<string, string> }
+  | { type: 'reply'; id: string; prompt: string; allow: boolean; schedule?: ScheduleSpec; answers?: Record<string, string> }
   | { type: 'send'; id: string; contact: Contact; text: string }
 export interface StudioApi {
   filePath(file: File): string

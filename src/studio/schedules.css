@@ -51,6 +51,7 @@
   margin: 6px 0;
   font-size: 12px;
 }
+.schedule-editor select,
 .schedule-editor input,
 .schedule-editor textarea {
   background: #f6f7fa;
@@ -104,4 +105,51 @@
 }
 .schedule-controls .remove {
   color: #b32234;
+}
+
+/* Allow the same fields to fit a narrow workspace or a chat confirmation. */
+.schedule-editor label,
+.schedule-editor select,
+.schedule-editor input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.schedule-interval {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.schedule-proposal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  align-items: center;
+  border: 0;
+  padding: 0;
+}
+.schedule-proposal > * {
+  flex: 1 1 125px;
+  min-width: 0;
+}
+.schedule-proposal label:first-child {
+  flex-basis: 26%;
+}
+.schedule-proposal label:nth-child(2) {
+  flex-basis: 65%;
+}
+.schedule-proposal .schedule-days {
+  flex-basis: 200px;
+}
+.schedule-proposal label {
+  margin: 1px 0;
+}
+.approval-card:has(.schedule-proposal) .approval-actions {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  padding-block: 6px;
+}
+.schedule-proposal textarea {
+  height: 52px;
 }

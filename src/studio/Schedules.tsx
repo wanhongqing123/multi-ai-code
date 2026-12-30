@@ -111,6 +111,8 @@ function ScheduleEditor({
     name: task?.name ?? '',
     prompt: task?.prompt ?? '',
     days: task?.days ?? [1, 2, 3, 4, 5, 6, 7],
+    monthDay: task?.monthDay,
+    intervalMinutes: task?.intervalMinutes,
     time: task?.time ?? '09:00',
     timeZone: task?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   }))
@@ -121,6 +123,8 @@ function ScheduleEditor({
     !task ||
     draft.name !== task.name ||
     draft.prompt !== task.prompt ||
+    draft.monthDay !== task.monthDay ||
+    draft.intervalMinutes !== task.intervalMinutes ||
     draft.time !== task.time ||
     draft.timeZone !== task.timeZone ||
     draft.days.join() !== task.days.join()
@@ -142,54 +146,8 @@ function ScheduleEditor({
           <XIcon size={14} />
         </button>
       </div>
-      <label>
-        名称
-        <input
-          value={draft.name}
-          maxLength={80}
-          placeholder="任务名称"
-          onChange={(e) => set({ ...draft, name: e.target.value })}
-        />
-      </label>
-      <label>
-        执行内容
-        <textarea
-          rows={4}
-          value={draft.prompt}
-          placeholder="希望每次执行什么？"
-          onChange={(e) => set({ ...draft, prompt: e.target.value })}
-        />
-      </label>
-      <div role="group" aria-label="执行日期" className="schedule-days">
-        {weekdays.map((label, i) => {
-          const day = i + 1,
-            on = draft.days.includes(day)
-          return (
-            <button
-              key={day}
-              aria-label={'周' + label}
-              aria-pressed={on}
-              onClick={() =>
-                set({
-                  ...draft,
-                  days: on ? draft.days.filter((d) => d !== day) : [...draft.days, day].sort()
-                })
-              }
-            >
-              {label}
-            </button>
-          )
-        })}
-      </div>
-      <label>
-        执行时间
-        <input type="time" value={draft.time} onChange={(e) => set({ ...draft, time: e.target.value })} />
-      </label>
-      <label>
-        时区
-        <input value={draft.timeZone} onChange={(e) => set({ ...draft, timeZone: e.target.value })} />
-      </label>
-      {task?.nextRun != null && <small>下次运行 {date(task.nextRun, task.timeZone)}</small>}
+      <ScheduleFields draft={draft} set={set} />
+      {!changed && task?.nextRun != null && <small>下次运行 {date(task.nextRun, task.timeZone)}</small>}
       {task?.lastStatus && (
         <small>
           {task.lastRun && task.lastStatus !== 'queued' ? date(task.lastRun, task.timeZone) + ' · ' : ''}
@@ -200,15 +158,7 @@ function ScheduleEditor({
       {changed && (
         <button
           className="primary"
-          disabled={
-            busy ||
-            running ||
-            !draft.name.trim() ||
-            !draft.prompt.trim() ||
-            !draft.days.length ||
-            !draft.time ||
-            !draft.timeZone.trim()
-          }
+          disabled={busy || running || !validDraft(draft)}
           onClick={() =>
             apply(
               task
@@ -257,5 +207,138 @@ function ScheduleEditor({
         </div>
       )}
     </div>
+  )
+}
+
+// Proposals and existing tasks use the same inputs. The host validates
+// all fields again, keeping the session, task id and operation immutable.
+export function validDraft(draft: ScheduleSpec) {
+  if (!draft.name.trim() || !draft.prompt.trim()) return false
+  const minutes = draft.intervalMinutes
+  if (minutes !== undefined) return Number.isInteger(minutes) && minutes >= 1 && minutes <= 525600
+  return !!draft.time && !!draft.timeZone.trim() && (!!draft.monthDay || draft.days.length > 0)
+}
+
+export function ScheduleFields({ draft, set }: { draft: ScheduleSpec; set: (spec: ScheduleSpec) => void }) {
+  const [hours, setHours] = useState((draft.intervalMinutes ?? 60) % 60 === 0)
+  const unit = hours ? 60 : 1
+  const mode = draft.intervalMinutes !== undefined ? 'interval' : draft.monthDay ? 'monthly' : 'weekly'
+  return (
+    <>
+      <label>
+        名称
+        <input
+          value={draft.name}
+          maxLength={80}
+          placeholder="任务名称"
+          onChange={(e) => set({ ...draft, name: e.target.value })}
+        />
+      </label>
+      <label>
+        执行内容
+        <textarea
+          rows={4}
+          value={draft.prompt}
+          placeholder="希望每次执行什么？"
+          onChange={(e) => set({ ...draft, prompt: e.target.value })}
+        />
+      </label>
+      <label>
+        重复方式
+        <select
+          value={mode}
+          onChange={(e) => {
+            const choice = e.target.value
+            set({
+              ...draft,
+              monthDay: choice === 'monthly' ? 1 : undefined,
+              intervalMinutes: choice === 'interval' ? 60 : undefined,
+              days: draft.days.length ? draft.days : [1, 2, 3, 4, 5, 6, 7]
+            })
+            setHours(true)
+          }}
+        >
+          <option value="weekly">每天或每周</option>
+          <option value="monthly">每月</option>
+          <option value="interval">固定间隔</option>
+        </select>
+      </label>
+      {mode === 'interval' ? (
+        <>
+          <div className="schedule-interval">
+            <input
+              type="number"
+              aria-label="间隔数值"
+              min={1}
+              max={hours ? 8760 : 525600}
+              value={(draft.intervalMinutes || 0) / unit || ''}
+              onChange={(e) => set({ ...draft, intervalMinutes: Number(e.target.value) * unit })}
+            />
+            <select
+              aria-label="间隔单位"
+              value={hours ? 'hour' : 'minute'}
+              onChange={(e) => {
+                const hour = e.target.value === 'hour'
+                setHours(hour)
+                set({ ...draft, intervalMinutes: ((draft.intervalMinutes ?? 0) / unit) * (hour ? 60 : 1) })
+              }}
+            >
+              <option value="minute">分钟</option>
+              <option value="hour">小时</option>
+            </select>
+          </div>
+          <small>从启用时开始计时，按固定间隔在本会话运行。</small>
+        </>
+      ) : mode === 'monthly' ? (
+        <label>
+          每月日期
+          <select
+            value={draft.monthDay}
+            onChange={(e) => set({ ...draft, monthDay: Number(e.target.value) })}
+          >
+            {Array.from({ length: 31 }, (_, i) => (
+              <option key={i} value={i + 1}>
+                {i + 1} 日
+              </option>
+            ))}
+          </select>
+          {(draft.monthDay ?? 0) > 28 && <small>没有该日期的月份将跳过。</small>}
+        </label>
+      ) : (
+        <div role="group" aria-label="执行日期" className="schedule-days">
+          {weekdays.map((label, i) => {
+            const day = i + 1,
+              on = draft.days.includes(day)
+            return (
+              <button
+                key={day}
+                aria-label={'周' + label}
+                aria-pressed={on}
+                onClick={() =>
+                  set({
+                    ...draft,
+                    days: on ? draft.days.filter((d) => d !== day) : [...draft.days, day].sort()
+                  })
+                }
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {mode !== 'interval' && (
+        <>
+          <label>
+            执行时间
+            <input type="time" value={draft.time} onChange={(e) => set({ ...draft, time: e.target.value })} />
+          </label>
+          <label>
+            时区
+            <input value={draft.timeZone} onChange={(e) => set({ ...draft, timeZone: e.target.value })} />
+          </label>
+        </>
+      )}
+    </>
   )
 }

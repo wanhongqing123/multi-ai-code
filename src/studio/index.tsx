@@ -44,7 +44,7 @@ import { ComposerResize } from './ComposerResize'
 import { Attachments, isFileShare, SharedFiles, Sources, transferred } from './Attachments'
 import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
-import { Schedules, ScheduleCard } from './Schedules'
+import { Schedules, ScheduleCard, ScheduleFields, validDraft } from './Schedules'
 import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
 import { DeviceIndicator } from './DeviceIndicator'
 import { DeliveryStatus, TaskOrigin, TaskQueue } from './TaskQueue'
@@ -322,7 +322,12 @@ const Transcript = React.memo(function Transcript({ item, thread, connected = fa
 
 function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run }) {
   const [answers, set] = useState<Record<string, string>>({})
-  const reply = (allow: boolean) => run({ type: 'reply', id: t.id, prompt: p.id, allow, answers })
+  const [editing, edit] = useState(false)
+  const [draft, setDraft] = useState(p.approval?.schedule)
+  const reply = (allow: boolean) => run({
+    type: 'reply', id: t.id, prompt: p.id, allow, answers,
+    schedule: allow && editing ? draft : undefined
+  })
   // The model's reason is explanatory text, separate from the exact host command.
   if (p.approval) {
     const { command, cwd, reason, networkHost, grantRoot } = p.approval
@@ -332,7 +337,12 @@ function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run
           <ShieldCheckIcon size={16} />
           <b>{p.label}</b>
         </div>
-        {reason && <p>{reason}</p>}
+        {editing && draft ? (
+          <div className="schedule-editor schedule-proposal">
+            <ScheduleFields draft={draft} set={setDraft} />
+          </div>
+        ) : reason && <p>{reason}</p>}
+        {draft && <small>仅在当前会话中执行，需保持 MaiStudio 运行并登录。</small>}
         {command && <pre aria-label="待审批命令">{command}</pre>}
         {networkHost && <div>网络目标　{networkHost}</div>}
         {grantRoot && <div>写入范围　{grantRoot}</div>}
@@ -347,10 +357,14 @@ function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run
               <div>{cwd}</div>
             </details>
           )}
+          {draft && <button onClick={() => {
+            if (editing) setDraft(p.approval?.schedule)
+            edit(!editing)
+          }}>{editing ? '撤销编辑' : '编辑任务'}</button>}
           <button className="push" onClick={() => reply(false)}>
             拒绝
           </button>
-          <button className="approve-once" onClick={() => reply(true)}>
+          <button className="approve-once" disabled={editing && !!draft && !validDraft(draft)} onClick={() => reply(true)}>
             {p.approval.confirmLabel || '允许一次'}
           </button>
         </div>

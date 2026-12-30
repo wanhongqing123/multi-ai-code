@@ -22,7 +22,7 @@ function setup() {
     close() {},
     async call(method, params) {
       calls.push({ method, params })
-      return method === 'thread/start'
+      return method === 'thread/start' || method === 'thread/resume'
         ? { thread: { id: 'test' } }
         : { turn: { id: 'turn-' + calls.length } }
     }
@@ -115,7 +115,8 @@ it('coalesces missed occurrences and uses the session mode when the queued sched
   await h.input(t, 'follow up')
   expect(h.data.queues[t.id]).toHaveLength(0)
   expect(calls.at(-1)).toMatchObject({
-    method: 'turn/steer', params: { expectedTurnId: h.data.active[t.id].turn }
+    method: 'turn/steer',
+    params: { expectedTurnId: h.data.active[t.id].turn }
   })
   expect(tool({ operation: 'create', ...spec })[0].success).toBe(false)
   done()
@@ -143,5 +144,79 @@ it('applies a model proposal only after the local approval for that request', as
   expect(accepted[0].success).toBe(true)
   expect(t.schedules).toHaveLength(1)
   expect(t.items.filter((m) => m.kind === 'schedule')).toHaveLength(1)
+  h.close()
+})
+
+it('keeps interval runs anchored in the original chat after sleeping and waiting behind a turn', async () => {
+  const { h, t, calls, done } = setup()
+  const task = h.schedule(t, { operation: 'create', ...spec, intervalMinutes: 90 })
+  const first = task.nextRun!
+  expect(scheduleLabel(task)).toBe('每隔 90 分钟')
+  expect(first - Date.now()).toBeGreaterThan(89 * 60000)
+  await h.input(t, 'interactive')
+  await flush()
+  h.tick(first + 185 * 60000)
+  expect(task.nextRun).toBe(first + 270 * 60000)
+  expect(h.data.queues[t.id]).toHaveLength(1)
+  done()
+  await flush()
+  expect(calls.filter((c) => c.method === 'thread/start')).toHaveLength(1)
+  expect(calls.at(-1)).toMatchObject({ method: 'turn/start', params: { threadId: 'test' } })
+  expect(h.data.threads).toHaveLength(1)
+  h.close()
+})
+
+it('skips months without the selected date and clears the previous cadence on edit', () => {
+  const { h, t } = setup()
+  const monthly = { ...spec, monthDay: 31 }
+  expect(nextOccurrence(monthly, Date.parse('2027-01-31T01:00Z'))).toBe(Date.parse('2027-03-31T01:00Z'))
+  const task = h.schedule(t, { operation: 'create', ...monthly })
+  expect(scheduleLabel(task)).toBe('每月 31 日 09:00')
+  const updated = h.schedule(t, { operation: 'update', ...spec, scheduleId: task.id })
+  expect(scheduleLabel(updated)).toBe('每天 09:00')
+  for (const invalid of [
+    { intervalMinutes: 0 },
+    { intervalMinutes: 1.5 },
+    { monthDay: 32 },
+    { monthDay: 1, intervalMinutes: 60 }
+  ]) {
+    expect(() => h.schedule(t, { operation: 'create', ...spec, ...invalid })).toThrow()
+  }
+  h.close()
+})
+
+it('validates the edited proposal without letting a draft change the confirmed operation', async () => {
+  const { h, t, tool } = setup()
+  await h.input(t, 'schedule')
+  await flush()
+  const replies = tool({ operation: 'create', ...spec })
+  const prompt = t.prompts[0]
+  expect(prompt.approval?.schedule?.name).toBe(spec.name)
+  const action = { type: 'reply' as const, id: t.id, prompt: prompt.id, allow: true }
+  await expect(h.handle({ ...action, schedule: { ...spec, monthDay: 0 } })).rejects.toThrow()
+  expect(t.prompts).toHaveLength(1)
+  const draft = { ...spec, name: '复查', operation: 'delete', intervalMinutes: 120 }
+  await h.handle({ ...action, schedule: draft })
+  expect(t.schedules?.[0]).toMatchObject({ name: '复查', intervalMinutes: 120 })
+  expect(replies[0].success).toBe(true)
+  expect(t.prompts).toHaveLength(0)
+  h.close()
+})
+
+it('resumes an older native thread and accepts new periods through its existing tool fields', async () => {
+  const { h, t, tool, calls } = setup()
+  t.threadId = 'test'
+  await h.input(t, 'interval')
+  await flush()
+  expect(calls[0].method).toBe('thread/resume')
+  const list = tool({ operation: 'list' })[0].contentItems
+  expect(JSON.parse(list[0].text)).toEqual([])
+  expect(list[1].text).toContain('PT15M')
+  for (const time of ['PT15M', 'PT2H', '31@09:00']) {
+    tool({ operation: 'create', ...spec, time })
+    await h.handle({ type: 'reply', id: t.id, prompt: t.prompts[0].id, allow: true })
+  }
+  expect(t.schedules?.map(scheduleLabel)).toEqual(['每隔 15 分钟', '每隔 2 小时', '每月 31 日 09:00'])
+  expect(calls.some((c) => c.method === 'thread/start')).toBe(false)
   h.close()
 })

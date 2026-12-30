@@ -1469,3 +1469,70 @@ it('holds owner inputs between interrupt and native completion', async () => {
   expect(h.data.active[t.id].turn).not.toBe(turn)
   h.close()
 })
+
+// Use normal progress and input frames, never require a separate task thread.
+it('accepts a MaiChat schedule decision once, scoped to the owner, grant and original chat', async () => {
+  const h = start()
+  observe(h)
+  const grant = h.self.im!
+  grant.grant_id = 'grant'
+  const id = h.create('/project', 'schedule')
+  const other = h.create('/project', 'other')
+  const t = h.thread(id)
+  const input = frame(phone, h.box.addr(id), 'input', '每隔两小时检查')
+  h.box.receive('A', encode(input))
+  await tick()
+  const replies: Json[] = []
+  const propose = async (request: number) => {
+    h.receive('item/tool/call', {
+      threadId: t.threadId, turnId: h.data.active[id].turn, tool: 'studio_schedule',
+      arguments: { operation: 'create', name: '检查', prompt: 'check', intervalMinutes: 120 }
+    }, r => replies.push(r as Json), request)
+    await tick()
+    const parts = messages.filter(m => m.kind === 'progress' && m.replyTo === input.id)
+      .map(m => JSON.parse(m.text).parts?.[0]?.text).filter(Boolean)
+    const text = parts.at(-1)
+    expect(text).toContain('每隔 2 小时')
+    return text.match(/确认定时任务 [a-f0-9]{12}/)[0] as string
+  }
+  const confirm = await propose(10)
+  const send = (room: string, body: string) =>
+    h.box.receive('A', encode(frame(phone, h.box.addr(room), 'input', body)))
+  send(other, confirm)
+  grant.grant_id = 'replaced'
+  send(id, confirm)
+  expect(t.schedules).toBeUndefined()
+  expect(t.prompts).toHaveLength(1)
+  grant.grant_id = 'grant'
+  const packet = frame(phone, h.box.addr(id), 'input', confirm)
+  h.box.receive('A', encode(packet))
+  h.box.receive('A', encode(packet))
+  send(id, confirm)
+  await tick()
+  expect(replies.map(r => r.success)).toEqual([true])
+  expect(t.schedules).toHaveLength(1)
+  expect(t.prompts).toHaveLength(0)
+  expect(messages.filter(m => m.replyTo === packet.id).map(m => m.kind)).toEqual(['result', 'result'])
+  const decline = await propose(11)
+  send(id, decline.replace('确认', '拒绝'))
+  expect(replies.map(r => r.success)).toEqual([true, false])
+  const stale = await propose(12)
+  // An expired code cannot confirm the proposal, even when the original
+  // session and grant remain live. The local card can still be declined.
+  grant.expires = Date.now() + 3600000
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601000)
+  try {
+    send(id, stale)
+    expect(t.prompts).toHaveLength(1)
+    expect(t.schedules).toHaveLength(1)
+  } finally {
+    clock.mockRestore()
+  }
+  await h.handle({ type: 'reply', id, prompt: t.prompts[0].id, allow: false })
+  send(id, stale)
+  expect(replies.map(r => r.success)).toEqual([true, false, false])
+  expect(t.schedules).toHaveLength(1)
+  expect(h.data.queues[id]).toEqual([])
+  expect(calls.map(c => c.method)).toEqual(['thread/start', 'turn/start'])
+  h.close()
+})

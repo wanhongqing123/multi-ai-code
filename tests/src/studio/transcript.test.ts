@@ -1,12 +1,22 @@
 import { expect, it } from 'vitest'
 import type { Item } from '../../../electron/studio/types'
-import { activitySummary, elapsed, transcriptItems, transcriptTurns } from '../../../src/studio/transcript'
+import { activitySummary, elapsed, sameItem, transcriptItems, transcriptTurns } from '../../../src/studio/transcript'
 
 const reply = (id: string, status?: string, text = 'same'): Item => ({
   kind: 'assistant',
   id,
   status,
   text
+})
+
+it('reuses cloned text rows without hiding status, content or attachment updates', () => {
+  const row = reply('job/msg', 'inProgress')
+  expect(sameItem(row, structuredClone(row))).toBe(true)
+  expect(sameItem(row, { ...row, status: 'completed' })).toBe(false)
+  expect(sameItem(row, { ...row, text: 'new' })).toBe(false)
+  expect(sameItem(row, { ...row, generated: { name: 'image.png' } })).toBe(false)
+  const image = { ...row, generated: { name: 'image.png' } }
+  expect(sameItem(image, { ...row, generated: { name: 'image.png', delivery: 'accepted' } })).toBe(false)
 })
 
 it('hides only superseded legacy drafts without editing the stored conversation', () => {

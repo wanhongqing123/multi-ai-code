@@ -114,6 +114,18 @@ const components: Components = {
   }
 }
 
+// IPC snapshots clone every item, even when only one tool changes.
+// Cache parsing by text while keeping link permissions and delivery state live
+// through LocalReply context. The cache is released with the mounted reply.
+const MarkdownBody = React.memo(function MarkdownBody({ text }: { text: string }) {
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
+      urlTransform={url => localAbsolute.test(url) ? url : defaultUrlTransform(url)}>
+      {text}
+    </ReactMarkdown>
+  )
+})
+
 export function ReplyMarkdown({ text, run, source }: { text: string; run: Run; source?: Source }) {
   // Peer replies never receive access to this machine's workspace.
   const open = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -126,10 +138,7 @@ export function ReplyMarkdown({ text, run, source }: { text: string; run: Run; s
   return (
     <LocalReply.Provider value={source && { ...source, run }}>
       <div className="prose" onClick={open} onAuxClick={open}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
-          urlTransform={url => localAbsolute.test(url) ? url : defaultUrlTransform(url)}>
-          {text}
-        </ReactMarkdown>
+        <MarkdownBody text={text} />
       </div>
     </LocalReply.Provider>
   )

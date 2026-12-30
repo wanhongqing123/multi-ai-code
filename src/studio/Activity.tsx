@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, memo, type ReactNode } from 'react'
 import {
   BookIcon,
   ChevronRightIcon,
@@ -8,7 +8,7 @@ import {
   ToolsIcon
 } from '@primer/octicons-react'
 import type { Item } from '../../electron/studio/types'
-import { activitySummary, elapsed, foldedCalls, transcriptTurns, type TranscriptBlock } from './transcript'
+import { activitySummary, elapsed, foldedCalls, sameItem, transcriptTurns, type TranscriptBlock } from './transcript'
 
 // Only shorten a shell wrapper in the preview. The expanded record always
 // shows the original command, including quotes, flags and redirections.
@@ -87,7 +87,7 @@ function ActivityRow({ item }: { item: Item }) {
   )
 }
 
-function ActivityGroup({ items }: { items: Item[] }) {
+const ActivityGroup = memo(function ActivityGroup({ items }: { items: Item[] }) {
   const first = items[0]
   if (items.length === 1 && !first.step) return <ActivityRow item={first} />
   const summary = activitySummary(items)
@@ -111,7 +111,7 @@ function ActivityGroup({ items }: { items: Item[] }) {
       </div>
     </details>
   )
-}
+}, (a, b) => a.items.length === b.items.length && a.items.every((item, i) => sameItem(item, b.items[i])))
 
 export function Timeline({ items, render }: { items: Item[]; render: (item: Item) => ReactNode }) {
   function row(block: TranscriptBlock) {

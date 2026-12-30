@@ -48,7 +48,7 @@ import { Schedules, ScheduleCard } from './Schedules'
 import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
 import { DeliveryStatus, TaskOrigin, TaskQueue } from './TaskQueue'
 import { Timeline } from './Activity'
-import { showThinking } from './transcript'
+import { sameItem, showThinking } from './transcript'
 import { LoginPage, CodexLogin } from './Login'
 import { RetryHint, retryLabel, retryTitle } from './RetryHint'
 
@@ -209,7 +209,11 @@ function isPeerReply(item: Item) {
 
 // Open below the action to keep the selected reply visible, unless
 // there is too little space left at the bottom of the conversation.
-function ReplyActions({ busy, fork }: { busy: boolean; fork: () => void }) {
+const ReplyActions = React.memo(function ReplyActions({ message, busy, fork }: {
+  message: string
+  busy: boolean
+  fork: (message: string) => void
+}) {
   const ref = useRef<HTMLButtonElement>(null)
   const [below, setBelow] = useState(false)
   return (
@@ -228,15 +232,15 @@ function ReplyActions({ busy, fork }: { busy: boolean; fork: () => void }) {
       }}
     >
       {dismiss => (
-        <button onClick={() => { dismiss(); fork() }}>
+        <button onClick={() => { dismiss(); fork(message) }}>
           <GitBranchIcon size={16} />分支到新聊天
         </button>
       )}
     </Popup>
   )
-}
+})
 
-function Transcript({ item, thread, connected = false, run, position }: {
+const Transcript = React.memo(function Transcript({ item, thread, connected = false, run, position }: {
   position?: number
   item: TranscriptItem
   connected?: boolean
@@ -311,7 +315,9 @@ function Transcript({ item, thread, connected = false, run, position }: {
       {feedback && <small>{feedback}</small>}
     </div>
   )
-}
+}, (a, b) => a.thread === b.thread && a.connected === b.connected && a.run === b.run &&
+  a.position === b.position && sameItem(a.item, b.item))
+
 function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run }) {
   const [answers, set] = useState<Record<string, string>>({})
   const reply = (allow: boolean) => run({ type: 'reply', id: t.id, prompt: p.id, allow, answers })
@@ -444,30 +450,15 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const projects = Array.from(new Set(threads.map((x) => x.cwd)))
   const count = threads.filter(pending).length
   const [forking, setForking] = useState<string>()
-  const points = t ? forkPoints(t) : new Set<string>()
   // Creating a branch may be slow on a long thread. Do not navigate
   // away from another session that the user opened in the meantime.
   const currentSession = useRef(id)
   currentSession.current = id
-  const fork = async (message: string) => {
-    if (!t || forking) return
-    setForking(message)
-    try {
-      const next = await run({ type: 'fork', id, message })
-      if (next && currentSession.current === id) {
-        setFold(old => old.filter(dir => dir !== t.cwd))
-        open(next)
-        requestAnimationFrame(() => editor.current?.focus())
-      }
-    } finally {
-      setForking(undefined)
-    }
-  }
-  const open = (next: string) => {
+  const open = React.useCallback((next: string) => {
     selectSchedule(undefined)
     select(next)
     show('')
-  }
+  }, [])
   const close = () => show('')
   const create = (dir = '') => {
     setName('')
@@ -641,9 +632,86 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       }
     } else if (await run({ type: 'rename', id: editing, name })) close()
   }
-  const changes = changedFiles(t?.items ?? [])
+  const changes = React.useMemo(() => changedFiles(t?.items ?? []), [t?.items])
   const waiting = s.queues?.[id] ?? []
-  const positions = new Map(waiting.map((job, i) => [job.message, i + 1]))
+  const folder = t?.cwd
+  const fork = React.useCallback(async (message: string) => {
+    if (!folder || forking) return
+    setForking(message)
+    try {
+      const next = await run({ type: 'fork', id, message })
+      if (next && currentSession.current === id) {
+        setFold(old => old.filter(dir => dir !== folder))
+        open(next)
+        requestAnimationFrame(() => editor.current?.focus())
+      }
+    } finally {
+      setForking(undefined)
+    }
+  }, [id, folder, forking, run, open])
+  // Draft edits, selection and drag events must not rebuild the conversation.
+  // All model data (including queue positions and retry state) belongs to s.
+  const history = React.useMemo(() => {
+    if (!t) return null
+    const points = forkPoints(t)
+    const positions = new Map(s.queues?.[id]?.map((job, i) => [job.message, i + 1]))
+    return (
+      <div className="scroll-wrap">
+        <MessageRail items={t.items} stream={stream} />
+        <div
+          ref={stream}
+          className="scroll stream"
+          onScroll={(e) => {
+            const el = e.currentTarget
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72
+          }}
+        >
+          <article>
+            {t.items.length === 0 && (
+              <div className="empty">
+                <Avatar id={id} />
+                <h2>{t.name}</h2>
+                <small title={t.cwd}>{t.project}</small>
+              </div>
+            )}
+            <Timeline
+              items={t.items}
+              render={(item) =>
+                item.kind === 'schedule' ? (
+                  <ScheduleCard
+                    key={item.id}
+                    item={item}
+                    task={t.schedules?.find((x) => x.id === item.scheduleId)}
+                    open={() => {
+                      rail(true)
+                      selectSchedule(item.scheduleId)
+                    }}
+                  />
+                ) : (
+                  <React.Fragment key={item.id}>
+                    <Transcript
+                      item={item} thread={id} connected={s.connected} run={run}
+                      position={positions.get(item.id)}
+                    />
+                    {points.has(item.id) &&
+                      <ReplyActions busy={forking === item.id} message={item.id} fork={fork} />}
+                  </React.Fragment>
+                )
+              }
+            />
+            {showThinking(t, !!s.retrying?.[id]) && (
+              <div className="thinking" role="status">正在思考</div>
+            )}
+            {t.prompts
+              .filter((p) => !p.approval)
+              .map((p) => (
+                <PromptView key={p.id} prompt={p} t={t} run={run} />
+              ))}
+          </article>
+        </div>
+      </div>
+    )
+  }, [s, t, id, run, forking, fork])
   const peers = () => {
     // The header opens the same contact picker as the composer’s @ button.
     peerTrigger.current?.focus()
@@ -859,60 +927,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         ) : (
           <div className="pane">
             <div className="chat" key={id}>
-              <div className="scroll-wrap">
-                <MessageRail items={t.items} stream={stream} />
-                <div
-                  ref={stream}
-                  className="scroll stream"
-                  onScroll={(e) => {
-                    const el = e.currentTarget
-                    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72
-                  }}
-                >
-                  <article>
-                    {t.items.length === 0 && (
-                      <div className="empty">
-                        <Avatar id={id} />
-                        <h2>{t.name}</h2>
-                        <small title={t.cwd}>{t.project}</small>
-                      </div>
-                    )}
-                    <Timeline
-                      items={t.items}
-                      render={(item) =>
-                        item.kind === 'schedule' ? (
-                          <ScheduleCard
-                            key={item.id}
-                            item={item}
-                            task={t.schedules?.find((x) => x.id === item.scheduleId)}
-                            open={() => {
-                              rail(true)
-                              selectSchedule(item.scheduleId)
-                            }}
-                          />
-                        ) : (
-                          <React.Fragment key={item.id}>
-                            <Transcript
-                              item={item} thread={id} connected={s.connected} run={run}
-                              position={positions.get(item.id)}
-                            />
-                            {points.has(item.id) &&
-                              <ReplyActions busy={forking === item.id} fork={() => void fork(item.id)} />}
-                          </React.Fragment>
-                        )
-                      }
-                    />
-                    {showThinking(t, !!s.retrying?.[id]) && (
-                      <div className="thinking" role="status">正在思考</div>
-                    )}
-                    {t.prompts
-                      .filter((p) => !p.approval)
-                      .map((p) => (
-                        <PromptView key={p.id} prompt={p} t={t} run={run} />
-                      ))}
-                  </article>
-                </div>
-              </div>
+              {history}
               <footer>
                 {/* Decisions stay reachable even with the transcript folded or scrolled up. */}
                 {t.prompts.some((p) => p.approval) && (
@@ -1202,7 +1217,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
 function App() {
   const [snapshot, set] = useState<Snapshot>()
   const [err, warn] = useState('')
-  const run: Run = async (a) => {
+  const run = React.useCallback<Run>(async (a) => {
     try {
       warn('')
       return (
@@ -1213,7 +1228,7 @@ function App() {
       warn(String(e))
       return undefined
     }
-  }
+  }, [])
   useEffect(() => {
     const stop = window.studio.watch(set)
     void run({ type: 'snapshot' })

@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useState, type RefObject } from 'react'
 import type { Item } from '../../electron/studio/types'
 
 // One stop per user input, independent of how many tool items each turn emits.
@@ -7,26 +7,36 @@ export function MessageRail({ items, stream }: { items: Item[]; stream: RefObjec
   const [index, setIndex] = useState(0)
   const [height, setHeight] = useState(0)
   const [hover, setHover] = useState<number>()
-  const messages = items.filter((m) => m.kind === 'user')
+  const messages = useMemo(() => items.filter((m) => m.kind === 'user'), [items])
   useEffect(() => {
     const el = stream.current
     if (!el || messages.length < 2) return
+    // The live collection follows keyed replacements. Bubble order is
+    // monotonic even when images load or a collapsed tool changes height.
+    const anchors = el.getElementsByClassName('bubble')
     const measure = () => {
-      const anchors = el.querySelectorAll<HTMLElement>('article .bubble')
-      const top = el.getBoundingClientRect().top
-      let active = 0
-      anchors.forEach((a, i) => {
-        if (a.getBoundingClientRect().top <= top + el.clientHeight * 0.33) active = i
-      })
-      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 2) active = anchors.length - 1
-      setHeight(el.scrollHeight > el.clientHeight + 2 ? el.clientHeight : 0)
-      setIndex(active)
+      const { clientHeight, scrollHeight, scrollTop } = el
+      setHeight(scrollHeight > clientHeight + 2 ? clientHeight : 0)
+      if (scrollTop + clientHeight >= scrollHeight - 2) {
+        setIndex(Math.max(0, anchors.length - 1))
+        return
+      }
+      // Read only the positions needed to find the last visible stop above
+      // the one-third line. Never scan the full transcript on every scroll.
+      const line = el.getBoundingClientRect().top + clientHeight * 0.33
+      let lo = 0, hi = anchors.length
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        if (anchors[mid].getBoundingClientRect().top <= line) lo = mid + 1
+        else hi = mid
+      }
+      setIndex(Math.max(0, lo - 1))
     }
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     const article = el.querySelector('article')
     if (article) observer.observe(article)
-    el.addEventListener('scroll', measure)
+    el.addEventListener('scroll', measure, { passive: true })
     measure()
     return () => {
       observer.disconnect()
@@ -52,7 +62,7 @@ export function MessageRail({ items, stream }: { items: Item[]; stream: RefObjec
             onBlur={() => setHover(undefined)}
             onClick={() => {
               const el = stream.current,
-                anchor = el?.querySelectorAll<HTMLElement>('article .bubble')[n]
+                anchor = el?.getElementsByClassName('bubble')[n]
               if (!el || !anchor) return
               el.scrollTo({
                 top: el.scrollTop + anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - 18,

@@ -247,7 +247,7 @@ export function SharedFiles({ item, thread }: { item: Item; thread: string }) {
 
 // Source links return to the exact input. Never execute an attachment or
 // reinterpret a path from model output as a local link.
-export function Sources({ items }: { items: Item[] }) {
+export const Sources = React.memo(function Sources({ items }: { items: Item[] }) {
   const [all, expand] = useState(false)
   const sources = items
     .flatMap((item) => {
@@ -283,4 +283,4 @@ export function Sources({ items }: { items: Item[] }) {
       {sources.length > 4 && <button onClick={() => expand(!all)}>{all ? '收起' : '查看全部'}</button>}
     </section>
   )
-}
+})

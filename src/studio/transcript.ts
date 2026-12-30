@@ -1,5 +1,15 @@
 import type { Item, Thread } from '../../electron/studio/types'
 
+// IPC clones plain items on every update. Compare all own fields so a
+// status-only change is visible. Nested metadata conservatively rerenders
+// rather than serializing attachments or large command outputs.
+export function sameItem(a: Item, b: Item) {
+  if (a === b) return true
+  const fields = Object.keys(a) as (keyof Item)[]
+  return fields.length === Object.keys(b).length &&
+    fields.every(key => Object.hasOwn(b, key) && a[key] === b[key])
+}
+
 // A transient wait between visible events, never a stored transcript item.
 // A steer can follow a final answer in the same run. Parallel tools that
 // started before the steer still own their existing activity indicators.

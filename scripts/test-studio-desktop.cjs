@@ -552,7 +552,7 @@ const test = async () => {
   await input('A')
   const firstBubble = page.locator('article .bubble').first()
   await firstBubble.waitFor()
-  // Delivery status is transient and separate from the submitted text.
+  // A queued message can have a position. Normal delivery adds no receipt.
   await firstBubble.locator('.delivery-status').waitFor({ state: 'hidden', timeout: 90000 })
   assert.equal(await firstBubble.innerText(), 'CASE_A')
   // Wait for actual model dispatch, including a cold thread/start. The
@@ -645,7 +645,12 @@ const test = async () => {
   await mention.click()
   assert.equal(await page.locator('dialog[open]').count(), 0)
   assert.equal(await chooser.locator('.session').count(), 1)
+  // The device is discoverable without adding another label to the name.
+  assert.equal(await chooser.locator('.session').innerText(), '扫码登录')
+  assert.equal(await chooser.getByRole('img', { name: '本机' }).count(), 1)
   await chooser.getByText('扫码登录').click()
+  assert.equal(await page.locator('.peer-target').innerText(), '@扫码登录')
+  assert.equal(await page.locator('.peer-target [title="本机"]').count(), 1)
   assert(await composer.evaluate((el) => el === document.activeElement))
   assert.equal(await composer.inputValue(), '')
   await composer.fill('CASE_C')

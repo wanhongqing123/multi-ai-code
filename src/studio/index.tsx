@@ -46,6 +46,7 @@ import { studioMediaLimit } from '../../electron/remote-im/attachment'
 import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard } from './Schedules'
 import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
+import { DeviceIndicator } from './DeviceIndicator'
 import { DeliveryStatus, TaskOrigin, TaskQueue } from './TaskQueue'
 import { Timeline } from './Activity'
 import { sameItem, showThinking } from './transcript'
@@ -97,6 +98,7 @@ function PanelIcon({ right = false }: { right?: boolean }) {
     </svg>
   )
 }
+
 function Avatar({ id }: { id: string }) {
   // Stable accents distinguish sessions even after a rename or reorder.
   const hue = [214, 256, 163, 28, 326, 198][Array.from(id).reduce((n, c) => n + c.charCodeAt(0), 0) % 6]
@@ -998,9 +1000,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       >
                         <Avatar id={recipient.id} />
                         <strong className="cut">@{recipient.name}</strong>
-                        <small className="cut">
-                          {!contact ? '不可用' : recipient.device === s.device ? '本机' : recipient.device}
-                        </small>
+                        <DeviceIndicator
+                          device={recipient.device}
+                          localDevice={s.device}
+                          unavailable={!contact}
+                        />
                         <XIcon size={13} />
                       </button>
                     </div>
@@ -1069,8 +1073,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                             >
                               <Avatar id={c.id} />
                               <span className="cut">{c.name}</span>
+                              <DeviceIndicator device={c.device} localDevice={s.device} />
                               {matches(c) && <CheckIcon size={14} />}
-                              <small className="push cut">{c.device === s.device ? '本机' : c.device}</small>
                             </button>
                           ))}
                           {!contacts.length && <div className="empty-plugin">暂无其他会话</div>}

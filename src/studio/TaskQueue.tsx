@@ -1,32 +1,20 @@
-import { useEffect, useState } from 'react'
 import { ArrowDownIcon, ArrowUpIcon, XIcon } from '@primer/octicons-react'
 import type { Action, Item, Snapshot, Thread } from '../../electron/studio/types'
 import { Popup } from './ComposerControls'
+import { DeviceIndicator } from './DeviceIndicator'
 import './taskQueue.css'
 
 type Waiting = NonNullable<Snapshot['queues']>[string]
 type QueueAction = Extract<Action, { type: 'queue' }>
 
-// Only show acknowledgement on a live transition, never when opening
-// history. An accepted RPC does not establish when the model read it.
+// RPC acknowledgements cannot confirm model consumption. Keep normal sends
+// at a stable height. Only the independent queue supplies a visible position.
 export function DeliveryStatus({ status, position }: { status?: string; position?: number }) {
-  const [last, remember] = useState(status)
-  useEffect(() => {
-    if (last === '提交中' && status === '') {
-      const timer = setTimeout(() => remember(status), 1400)
-      return () => clearTimeout(timer)
-    }
-    remember(status)
-  }, [status, last])
   const label = position ? '等待中 · 第 ' + position + ' 位'
     : status === '未确认' ? '追加未确认，请核对执行结果后再重试'
-    : status || (last === '提交中' && status === '' ? '已提交' : '')
+    : status === '排队中' || status === '提交中' || status === '已提交' ? '' : status
   if (!label) return null
-  return (
-    <small className={'delivery-status' + (status === '未确认' ? ' failed' : '')}>
-      {status === '提交中' && <i className="spinner" />}{label}
-    </small>
-  )
+  return <small className={'delivery-status' + (status === '未确认' ? ' failed' : '')}>{label}</small>
 }
 
 function source(item?: Item) {
@@ -57,13 +45,15 @@ export function TaskQueue({ thread, waiting, run }: {
           <div className="picker-label">等待队列</div>
           {waiting.map(({ message, target }, index) => {
             const row = thread.items.find(i => i.id === message)
+            const origin = source(row)
             const preview = row?.text || row?.attachments?.map(f => f.name).join('、') || '草图'
             const apply = (operation: QueueAction['operation']) =>
               void run({ type: 'queue', id: thread.id, message, operation, target })
             return (
               <div className="waiting-job" key={message}>
                 <div className="row muted">
-                  <span className="cut">{index + 1} · {source(row) || '本地'}</span>
+                  <span>{index + 1} ·</span>
+                  {origin ? <span className="cut">{origin}</span> : <DeviceIndicator />}
                   {row?.timestamp && <time className="push">{new Date(row.timestamp).toLocaleTimeString()}</time>}
                 </div>
                 <div className="cut" title={preview}>{preview}</div>

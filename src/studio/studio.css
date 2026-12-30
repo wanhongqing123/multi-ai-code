@@ -1476,18 +1476,21 @@ article .patch pre span {
 .toolbar .peer-send {
   margin-left: auto;
 }
-.peer-picker small {
-  margin-top: 0;
-  max-width: 40%;
-}
 .peer-target .bot {
   width: 18px;
   height: 18px;
 }
-.peer-target small {
-  margin: 0;
-  max-width: 40%;
-  color: #50668c;
+/* Truncate the name first so the device remains visible in narrow windows. */
+.peer-device {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+}
+.peer-device.remote {
+  color: var(--blue);
+}
+.peer-device.offline {
+  color: #b45309;
 }
 .draft-badges .recording {
   color: #bb3743;

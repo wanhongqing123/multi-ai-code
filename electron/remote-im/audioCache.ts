@@ -41,7 +41,10 @@ export async function cacheRemoteImAudio(
     url.username ||
     url.password ||
     url.port ||
-    !/\.(myqcloud\.com|qcloud\.com|tencentcos\.cn|tencentcloudapi\.com|tencentcloud\.com)$/.test(url.hostname)
+    // lite-chat's rich-media endpoint can also serve TIMSoundElem. Keep
+    // this exact host separate from the existing Tencent suffix list.
+    (url.hostname !== 'rich.my-imcloud.com' &&
+      !/\.(myqcloud\.com|qcloud\.com|tencentcos\.cn|tencentcloudapi\.com|tencentcloud\.com)$/.test(url.hostname))
   )
     throw Error('语音下载地址无效')
 

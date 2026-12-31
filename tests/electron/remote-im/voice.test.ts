@@ -135,10 +135,22 @@ it('downloads a signed original without cookies, checks bytes and never follows 
       message.audioUrl,
       expect.objectContaining({ redirect: 'error', credentials: 'omit' })
     )
-    for (const audioUrl of ['https://example.myqcloud.com.invalid/a', 'file:///file', 'http://127.0.0.1/a']) {
+    // lite-chat lists both of these rich-media hosts. Reject lookalikes
+    // before invoking the downloader and never follow a redirect.
+    for (const host of ['rich.my-imcloud.com', 'imrich.qcloud.com']) {
+      const audioUrl = `https://${host}/voice.m4a?test=1`
+      const cached = await cacheRemoteImAudio(dir, { ...message, audioUrl }, fetcher)
+      expect(await readFile(cached.localPath)).toEqual(raw)
+    }
+    const calls = fetcher.mock.calls.length
+    for (const audioUrl of [
+      'https://example.myqcloud.com.invalid/a', 'file:///file', 'http://127.0.0.1/a',
+      'https://rich.my-imcloud.com.invalid/a', 'https://other.my-imcloud.com/a',
+      'http://rich.my-imcloud.com/a', 'https://user@rich.my-imcloud.com/a', 'https://rich.my-imcloud.com:8443/a'
+    ]) {
       await expect(cacheRemoteImAudio(dir, { ...message, audioUrl }, fetcher)).rejects.toThrow('地址')
     }
-    expect(fetcher).toHaveBeenCalledOnce()
+    expect(fetcher).toHaveBeenCalledTimes(calls)
     await expect(cacheRemoteImAudio(dir, { ...message, sizeBytes: 19 }, fetcher)).rejects.toThrow('完整')
     await expect(cacheRemoteImAudio(dir, message, async () => new Response('not audio'))).rejects.toThrow(
       '格式'

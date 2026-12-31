@@ -19,6 +19,8 @@ import { Popup } from './ComposerControls'
 
 export type DraftTools = Extras & { label?: string; recordFrom?: number }
 type Props = {
+  plans?: boolean
+  goals?: boolean
   thread: Thread
   draft: DraftTools
   change: (delta: Partial<DraftTools>) => void
@@ -49,7 +51,9 @@ function Editor({ title, children, close }: { title: string; children: ReactNode
 }
 
 const mac = navigator.platform.startsWith('Mac')
-export function AddMenu({ thread: t, draft, change, run, reference, share, capture }: Props) {
+export function AddMenu({
+  thread: t, draft, change, run, reference, share, capture, plans = true, goals = true
+}: Props) {
   const [form, setForm] = useState<Form>()
   const [catalog, setCatalog] = useState<Catalog>()
   const [objective, setObjective] = useState('')
@@ -154,19 +158,25 @@ export function AddMenu({ thread: t, draft, change, run, reference, share, captu
                   附加窗口截图
                 </button>
               )}
-              <button onClick={act(goal)}>
-                <GoalIcon />
-                目标 <small>{t.goal ? '管理当前目标' : '设置持续目标'}</small>
-              </button>
-              <button aria-pressed={!!draft.plan} onClick={act(() => change({ plan: !draft.plan }))}>
-                <LightBulbIcon />
-                计划<small>先制定计划</small>
-                {draft.plan && <CheckIcon className="push" />}
-              </button>
-              <button onClick={act(record)}>
-                {recording ? <StopIcon /> : <IssueDraftIcon />}
-                {recording ? '结束录制' : '录制技能'}
-              </button>
+              {goals && (
+                <button onClick={act(goal)}>
+                  <GoalIcon />
+                  目标 <small>{t.goal ? '管理当前目标' : '设置持续目标'}</small>
+                </button>
+              )}
+              {plans && (
+                <button aria-pressed={!!draft.plan} onClick={act(() => change({ plan: !draft.plan }))}>
+                  <LightBulbIcon />
+                  计划<small>先制定计划</small>
+                  {draft.plan && <CheckIcon className="push" />}
+                </button>
+              )}
+              {(!t.agent || t.agent === 'codex') && (
+                <button onClick={act(record)}>
+                  {recording ? <StopIcon /> : <IssueDraftIcon />}
+                  {recording ? '结束录制' : '录制技能'}
+                </button>
+              )}
               <button onClick={act(() => setForm('sketch'))}>
                 <PencilIcon />
                 绘图 <small>绘制草图</small>

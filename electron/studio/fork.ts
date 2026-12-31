@@ -1,3 +1,4 @@
+import { agentOf } from './types'
 import type { Item, Thread } from './types'
 
 // The native boundary is an inclusive turn, not a message offset. A steer
@@ -13,7 +14,7 @@ export function forkPoints(t: Thread) {
     if (!item.turnId || seen.has(item.turnId)) continue
     if (item.kind !== 'assistant' && item.kind !== 'user') continue
     seen.add(item.turnId)
-    if (item.kind === 'assistant' && item.source === 'codex' && item.status === 'completed' &&
+    if (item.kind === 'assistant' && item.source === agentOf(t) && item.status === 'completed' &&
         (!current || item.jobId !== current) && (!item.phase || item.phase === 'final_answer'))
       points.add(item.id)
   }

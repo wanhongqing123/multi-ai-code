@@ -1,3 +1,5 @@
+import type { AgentEvent } from './agent'
+import { agentOf } from './types'
 import { openDeliveryLog, flushDeliveryLog } from './deliveryLog'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
@@ -14,7 +16,8 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { StudioLogin, installation, type Identity } from './auth'
 import { StudioPreferences } from './preferences'
 import { StudioRenewal } from './renewal'
-import { CodexServer, type Json } from './codex'
+import { CodexServer } from './codex'
+import { codexAgent, codexModels } from './codexAgent'
 import { QuotaMonitor } from './quota'
 import { CodexAccess } from './access'
 import { startupRoute, workstation } from './workstationFactory'
@@ -110,17 +113,19 @@ function refreshWorkspace(identity: Identity) {
   active.box.detach()
   current.expires = identity.im.expires
   active.box.updatePeers(identity.im.peers, identity.im.grants)
-  if (access?.phase === 'ready') startIm(active)
+  if (active.availableAgents.length) startIm(active)
   update()
 }
 
 function update() {
   if (!win || win.isDestroyed()) return
-  const ready = access?.phase === 'ready' ? studio : undefined
+  const agents = studio?.availableAgents ?? []
+  const ready = agents.length ? studio : undefined
+  const codex = ready?.ready('codex') ? ready : undefined
   if (!ready) dismissFullAccess()
   const snapshot: Snapshot = {
     fullScreen: win.isFullScreen(),
-    codexHome: ready ? join(home(ready.self), 'codex') : undefined,
+    codexHome: codex ? join(home(codex.self), 'codex') : undefined,
     deviceName: hostname(),
     login: studio ? undefined : { ...login, localAllowed: localAllowed && login.status === 'offline' },
     account: studio?.self.owner,
@@ -128,8 +133,9 @@ function update() {
     device: studio?.self.device,
     connected: studio?.box.connected,
     retrying: ready ? Object.fromEntries(ready.retrying) : undefined,
-    models: ready?.models,
-    weekly: ready ? quota.value : undefined,
+    agents,
+    models: codex?.models,
+    weekly: codex ? quota.value : undefined,
     modelChanges: ready && Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.modelChange(id)])),
     queues: ready && Object.fromEntries(ready.data.threads.map(t => [t.id, ready.queueFor(t)])),
     approvals: ready
@@ -185,7 +191,7 @@ function activate(identity: Identity) {
       (state, writes) => db.save(state, writes),
       update,
       // A login recheck can temporarily close the gate without disconnecting the server.
-      () => studio === active && access?.phase === 'ready',
+      id => studio === active && (id !== 'codex' || access?.phase === 'ready'),
       // Only the explicit composer action should invoke the native picker.
       async (thread) => {
         const result = await dialog.showOpenDialog(win, {
@@ -195,7 +201,7 @@ function activate(identity: Identity) {
           defaultPath: thread.cwd,
           properties: ['openFile']
         })
-        if (!result.canceled && active === studio && access?.phase === 'ready') return result.filePaths[0]
+        if (!result.canceled && active === studio && active.ready(agentOf(thread))) return result.filePaths[0]
       },
       preferences,
       join(home(identity), 'codex')
@@ -231,45 +237,15 @@ function startIm(active: Studio) {
       if (current()) renewal.expired()
     },
     receive(from, data, file) {
-      // Leave delivery unacknowledged if Codex needs a fresh sign-in.
-      if (!current() || access?.phase !== 'ready') throw Error('工作区暂不可用')
+      // Keep the workstation online while any provider is ready. Studio
+      // queues offline targets against their own immutable session binding.
+      if (!current() || !active.availableAgents.length) throw Error('工作区暂不可用')
       return active.box.receive(from, data, file)
     }
   })
   active.box.attach(transport)
 }
 
-// The multiplier comes from the catalog and varies by model. Do not infer
-// availability or a speed promise from a particular model's display name.
-function fastSpeed(m: Json) {
-  const tier = m.serviceTiers?.find((t: Json) => t.id === 'priority')
-  if (!tier && (m.serviceTiers != null || !m.additionalSpeedTiers?.includes('fast'))) return
-  const multiplier = tier?.description?.match(/(\d+(?:\.\d+)?)\s*(?:x|×|倍)/i)?.[1]
-  return multiplier ? multiplier + ' 倍速度' : '快速模式'
-}
-
-// Fetch the provider's advertised options instead of hardcoding a model from the mockup.
-async function catalog(client: CodexServer, active: Studio) {
-  try {
-    const result = await client.call('model/list', { limit: 100 })
-    if (client !== server) return
-    active.models = result.data
-      .filter((m: Json) => !m.hidden)
-      .map((m: Json) => ({
-        id: m.model,
-        isDefault: m.isDefault,
-        audio: Array.isArray(m.inputModalities) && m.inputModalities.includes('audio'),
-        // Keep the provider ID intact when formatting the display name.
-        label: (m.displayName || m.model).replace(/^(GPT-[0-9.]+)-(?=[A-Za-z])/, '$1 '),
-        fastSpeed: fastSpeed(m),
-        defaultEffort: m.defaultReasoningEffort,
-        efforts: m.supportedReasoningEfforts.map((e: Json) => e.reasoningEffort)
-      }))
-    update()
-  } catch {
-    /* A provider without a catalog can still use its default model. */
-  }
-}
 async function connect(active: Studio) {
   if (server) return
   const exe = process.platform === 'win32' ? 'codex.exe' : 'codex'
@@ -282,6 +258,7 @@ async function connect(active: Studio) {
     return
   }
   problem = ''
+  let events: AgentEvent | undefined
   const client = new CodexServer(
     join(runtime, exe),
     join(home(active.self), 'codex'),
@@ -290,7 +267,8 @@ async function connect(active: Studio) {
       if (method === 'account/updated') quota.reset()
       if (method === 'account/rateLimits/updated') quota.push(params.rateLimits)
       access?.notify(method, params)
-      active.receive(method, params, respond, id)
+      if (events) events(method, params, respond, id)
+      else respond?.(null, true)
     },
     (reason) => {
       if (studio !== active || server !== client) return
@@ -300,7 +278,7 @@ async function connect(active: Studio) {
       server = undefined
       problem = reason
       active.disconnect(reason)
-      sizeWindow(false)
+      sizeWindow(active.availableAgents.length > 0)
       update()
     }
   )
@@ -314,13 +292,16 @@ async function connect(active: Studio) {
       else quota.reset()
       if (gate.phase === 'ready' && !attached) {
         attached = true
-        active.attach(client, catalog(client, active))
+        events = active.attachAgent({ ...codexAgent(client), models: () => codexModels(client) })
         startIm(active)
         sizeWindow(true)
+      } else if (gate.phase === 'ready') {
+        active.resumePending('codex')
       } else if (gate.phase === 'required' && attached) {
         attached = false
+        events = undefined
         active.disconnect('Codex 登录已失效')
-        sizeWindow(false)
+        sizeWindow(active.availableAgents.length > 0)
       }
       update()
     },
@@ -383,7 +364,14 @@ async function invoke(a: Action): Promise<string | undefined> {
   }
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
-  if (access?.phase !== 'ready') throw Error('请先登录 Codex')
+  const targetAgent = 'id' in a ? agentOf(active.thread(a.id)) :
+    a.type === 'create' ? a.agent : undefined
+  const authorized = () => studio === active && (targetAgent === undefined
+    ? active.availableAgents.length > 0 : active.ready(targetAgent))
+  if (!authorized()) throw Error('请先连接会话助手')
+  if ((a.type === 'saveSkill' && targetAgent !== 'codex') ||
+      (['saveSkill', 'openCodexHome', 'refreshQuota'].includes(a.type) && !active.ready('codex')))
+    throw Error('请先连接 Codex')
   if (a.type === 'fork') return active.fork(active.thread(a.id), a.message)
   if (a.type === 'replyFile') {
     const thread = active.thread(a.id)
@@ -398,10 +386,10 @@ async function invoke(a: Action): Promise<string | undefined> {
       // nor signed object addresses are exposed to the renderer.
       if (!imageMime(basename(path))) throw Error('不支持的图片类型')
       const image = imageInput(basename(path), await readRegular(path))
-      if (studio === active && access?.phase === 'ready') return image.url
+      if (authorized()) return image.url
       return
     }
-    if (a.operation !== 'open' || studio !== active || access?.phase !== 'ready') throw Error('请求已失效')
+    if (a.operation !== 'open' || !authorized()) throw Error('请求已失效')
     if (!canOpenDocument(path)) shell.showItemInFolder(path)
     else if (await shell.openPath(path)) throw Error('无法打开该文件')
     return
@@ -448,8 +436,8 @@ async function invoke(a: Action): Promise<string | undefined> {
     if (
       !decision ||
       studio !== active ||
-      access !== current ||
-      access.phase !== 'ready' ||
+      (targetAgent === 'codex' && access !== current) ||
+      !authorized() ||
       target.name !== name ||
       active.thread(a.id) !== target
     )
@@ -471,13 +459,13 @@ async function invoke(a: Action): Promise<string | undefined> {
         ['branch', '--show-current'],
         { cwd, timeout: 2500, windowsHide: true, encoding: 'utf8' },
         (error, out) =>
-          resolveName(!error && studio === active && access?.phase === 'ready' ? out.trim() : undefined)
+          resolveName(!error && authorized() ? out.trim() : undefined)
       )
     )
   }
   if (a.type === 'catalog') {
     const result = await active.catalog(active.thread(a.id))
-    if (active === studio && access?.phase === 'ready') return JSON.stringify(result)
+    if (authorized()) return JSON.stringify(result)
     return
   }
   if (a.type === 'saveSkill') {
@@ -501,7 +489,7 @@ async function invoke(a: Action): Promise<string | undefined> {
       }
       if (!existsSync(image)) return
       const files = await pickLocal([image])
-      if (studio === active && access?.phase === 'ready') return JSON.stringify(files)
+      if (authorized()) return JSON.stringify(files)
     } finally {
       await rm(temp, { recursive: true, force: true })
     }
@@ -513,9 +501,9 @@ async function invoke(a: Action): Promise<string | undefined> {
     if (process.platform === 'darwin' || !a.folder) properties.push('openFile')
     if (process.platform === 'darwin' || a.folder) properties.push('openDirectory')
     const result = await dialog.showOpenDialog(win, { properties, defaultPath: cwd })
-    if (!result.canceled && active === studio && access?.phase === 'ready') {
+    if (!result.canceled && authorized()) {
       const files = await pickLocal(result.filePaths)
-      if (active === studio && access?.phase === 'ready') return JSON.stringify(files)
+      if (authorized()) return JSON.stringify(files)
     }
     return
   }
@@ -524,7 +512,7 @@ async function invoke(a: Action): Promise<string | undefined> {
       properties: ['openDirectory', 'createDirectory'],
       defaultPath: homedir()
     })
-    if (result.canceled || studio !== active || access?.phase !== 'ready') return
+    if (result.canceled || !authorized()) return
     const path = realpathSync(result.filePaths[0])
     picked.add(path)
     return path
@@ -532,7 +520,9 @@ async function invoke(a: Action): Promise<string | undefined> {
   if (a.type === 'create') {
     if (!picked.has(a.cwd) && !active.data.threads.some((t) => t.cwd === a.cwd))
       throw Error('请先选择项目文件夹')
-    return active.create(a.cwd, a.name)
+    const agent = a.agent === undefined ? 'codex' : a.agent
+    if (!active.ready(agent)) throw Error('助手尚未连接')
+    return active.create(a.cwd, a.name, agent)
   }
   if ('id' in a) await active.handle(a)
 }

@@ -1,3 +1,4 @@
+import { agentOf } from './types'
 // Assistant Markdown is untrusted. Only a stored reply in this thread can
 // address a file, never an arbitrary path supplied by a renderer or a peer.
 import { realpath, stat } from 'node:fs/promises'
@@ -55,7 +56,7 @@ export async function studioFile(thread: Thread, name: string, home?: string) {
 
 export function replyTarget(thread: Thread, message: string, href: string) {
   const item = thread.items.find(x => x.id === message)
-  if (item?.kind !== 'assistant' || item.source !== 'codex' || item.status !== 'completed' ||
+  if (item?.kind !== 'assistant' || item.source !== agentOf(thread) || item.status !== 'completed' ||
       typeof href !== 'string' || !href || href.length > 12288) throw Error('回复文件不可用')
   // Match the same encoded destinations ReactMarkdown renders, including
   // Unicode and spaces. Plain text and examples inside code are not links.

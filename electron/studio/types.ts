@@ -43,7 +43,7 @@ export type ScheduleRequest =
   | { operation: 'pause' | 'resume' | 'delete' | 'run'; scheduleId: string }
 
 export type Item = {
-  source?: 'local' | 'im' | 'peer' | 'codex' | 'system' | 'schedule'
+  source?: 'local' | 'im' | 'peer' | AgentId | 'system' | 'schedule'
   jobId?: string
   turnId?: string
   phase?: string
@@ -115,7 +115,15 @@ export type ApprovalSelection = {
   source?: 'im' | 'peer' | 'schedule'
 }
 export type ModelChange = 'switching' | 'next'
+// Absent on historical Codex sessions. The host fixes this binding at creation.
+export type AgentId = 'codex' | 'antigravity'
+// A missing field is the pre-provider schema. Never interpret an unfamiliar
+// explicit value as permission to send the transcript to another provider.
+export function agentOf(t: Pick<Thread, 'agent'>): AgentId {
+  return t.agent === undefined ? 'codex' : t.agent
+}
 export type Thread = {
+  agent?: AgentId
   id: string
   name: string
   cwd: string
@@ -184,6 +192,7 @@ export type Snapshot = {
   ownerProfile?: OwnerProfile
   device?: string
   models?: Model[]
+  agents?: { id: AgentId; models: Model[]; fork: boolean; plans: boolean; goals: boolean }[]
   connected?: boolean
   retrying?: Record<string, RetryStatus>
   codex: CodexPhase
@@ -208,7 +217,7 @@ export type Action =
   | { type: 'openReplyLink'; url: string }
   | { type: 'replyFile'; id: string; message: string; href: string; operation: 'preview' | 'open' | 'share' }
   | { type: 'fork'; id: string; message: string }
-  | { type: 'create'; name: string; cwd: string }
+  | { type: 'create'; name: string; cwd: string; agent?: AgentId }
   | { type: 'configure'; id: string; model: string; effort: string; fast?: boolean }
   | { type: 'approvalMode'; id: string; mode: ApprovalMode }
   | { type: 'rename'; id: string; name: string }
@@ -227,7 +236,10 @@ export type Action =
   | { type: 'branch'; id: string }
   | { type: 'queue'; id: string; message: string; operation: 'up' | 'down' | 'steer' | 'cancel'; target?: string }
   | { type: 'stop'; id: string }
-  | { type: 'reply'; id: string; prompt: string; allow: boolean; schedule?: ScheduleSpec; answers?: Record<string, string> }
+  | {
+      type: 'reply'; id: string; prompt: string; allow: boolean
+      schedule?: ScheduleSpec; answers?: Record<string, string>
+    }
   | { type: 'send'; id: string; contact: Contact; text: string }
 export interface StudioApi {
   filePath(file: File): string

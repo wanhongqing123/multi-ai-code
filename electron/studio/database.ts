@@ -219,12 +219,16 @@ export class StudioDatabase {
       for (const t of [...state.threads].reverse()) {
         // Live prompts, approval modes and login secrets never go to disk.
         const { id, name, cwd, project, threadId, updated, items, prompts, schedules, ...meta } = t
+        // Preserve the legacy UNIQUE Codex column and all old rows. Other
+        // namespaces keep their native ID in state_json, restored by unpack().
+        const codexId = t.agent === undefined || t.agent === 'codex' ? threadId : undefined
+        if (codexId === undefined && threadId) Object.assign(meta, { threadId })
         if (changed('sessions', id, JSON.stringify([name, cwd, project, threadId, updated, meta])))
           this.sql(
             `INSERT INTO sessions VALUES (?,?,?,?,?,?,?)
            ON CONFLICT(id) DO UPDATE SET name=excluded.name,cwd=excluded.cwd,project=excluded.project,
            codex_thread_id=excluded.codex_thread_id,updated_at_ms=excluded.updated_at_ms,state_json=excluded.state_json`
-          ).run(id, name, cwd, project, threadId ?? null, updated, JSON.stringify(meta))
+          ).run(id, name, cwd, project, codexId ?? null, updated, JSON.stringify(meta))
         for (const { id: taskId, nextRun, ...spec } of schedules ?? []) {
           if (changed('schedules', taskId, JSON.stringify([nextRun, spec])))
             this.sql(

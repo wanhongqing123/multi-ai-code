@@ -1,3 +1,4 @@
+import { agentOf } from '../../electron/studio/types'
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { forkPoints } from '../../electron/studio/fork'
@@ -253,7 +254,8 @@ const Transcript = React.memo(function Transcript({ item, thread, connected = fa
   // describe delivery to another host, not a position on this one.
   const feedback = item.status === '排队中' || item.status === '提交中' ? undefined : item.status
   if (item.kind === 'assistant') {
-    const source = thread && item.source === 'codex' && item.status === 'completed'
+    const source = thread && (item.source === 'codex' || item.source === 'antigravity')
+      && item.status === 'completed'
       ? { id: thread, message: item.id, connected, generated: item.generated } : undefined
     return <ReplyMarkdown text={item.text} run={run} source={source} />
   }
@@ -364,7 +366,11 @@ function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run
           <button className="push" onClick={() => reply(false)}>
             拒绝
           </button>
-          <button className="approve-once" disabled={editing && !!draft && !validDraft(draft)} onClick={() => reply(true)}>
+          <button
+            className="approve-once"
+            disabled={editing && !!draft && !validDraft(draft)}
+            onClick={() => reply(true)}
+          >
             {p.approval.confirmLabel || '允许一次'}
           </button>
         </div>
@@ -412,6 +418,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const [id, select] = useState(''),
     [modal, show] = useState(''),
     [query, filter] = useState('')
+  const [agent, setAgent] = useState<NonNullable<Thread['agent']>>('codex')
   const [name, setName] = useState(''),
     [cwd, setCwd] = useState(''),
     [left, toggle] = useState(true),
@@ -478,6 +485,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const close = () => show('')
   const create = (dir = '') => {
     setName('')
+    setAgent(s.agents?.find(a => a.id === 'codex')?.id ?? s.agents?.[0]?.id ?? 'codex')
     setCwd(dir)
     show('create')
   }
@@ -525,7 +533,13 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     observer.observe(article)
     return () => observer.disconnect()
   }, [id])
-  const currentModel = s.models?.find((m) => (t?.model ? m.id === t.model : m.isDefault))
+  // An absent provider field denotes an existing Codex session. Never borrow
+  // the first available catalog when a bound assistant goes offline.
+  const bound = t ? agentOf(t) : 'codex'
+  const provider = s.agents?.find(a => a.id === bound)
+  const ready = s.agents ? !!provider : bound === 'codex' && s.codex === 'ready'
+  const models = s.agents ? provider?.models : s.models
+  const currentModel = models?.find((m) => (t?.model ? m.id === t.model : m.isDefault))
   // A peer draft belongs to both endpoints. Never redirect an unsent message
   // to the local model if a remote contact goes offline or a session changes.
   const contacts = s.contacts.filter((c) => c.device !== s.device || c.id !== id)
@@ -549,7 +563,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const canSend = target ? !!contact && !!text.trim() : !!(text.trim() || draft.sketch || draft.files?.length)
   const canStop = !!t && !target && active(t) && !canSend
   async function send() {
-    if (isRecording || !canSend || s.codex !== 'ready' || sending[id] || reading[id]) return
+    if (isRecording || !canSend || !ready || sending[id] || reading[id]) return
     if (target) {
       if (!contact) return
       setSending((prev) => ({ ...prev, [id]: true }))
@@ -641,7 +655,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   }
   const confirm = async () => {
     if (modal === 'create') {
-      const next = await run({ type: 'create', name, cwd })
+      const next = await run({ type: 'create', name, cwd, ...(s.agents ? { agent } : {}) })
       if (next) {
         setFold(fold.filter((x) => x !== cwd))
         open(next)
@@ -669,7 +683,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   // All model data (including queue positions and retry state) belongs to s.
   const history = React.useMemo(() => {
     if (!t) return null
-    const points = forkPoints(t)
+    const points = !s.agents || provider?.fork ? forkPoints(t) : new Set<string>()
     const positions = new Map(s.queues?.[id]?.map((job, i) => [job.message, i + 1]))
     return (
       <div className="scroll-wrap">
@@ -818,16 +832,18 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       {s.deviceName}
                     </small>
                   </div>
-                  <button
-                    title={s.codexHome}
-                    onClick={() => {
-                      dismiss()
-                      void run({ type: 'openCodexHome' })
-                    }}
-                  >
-                    <FileDirectoryIcon />
-                    打开 Codex 目录
-                  </button>
+                  {s.codexHome && (
+                    <button
+                      title={s.codexHome}
+                      onClick={() => {
+                        dismiss()
+                        void run({ type: 'openCodexHome' })
+                      }}
+                    >
+                      <FileDirectoryIcon />
+                      打开 Codex 目录
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       dismiss()
@@ -1047,6 +1063,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       </button>
                     ) : (
                       <AddMenu
+                        plans={provider?.plans}
+                        goals={provider?.goals}
                         thread={t}
                         draft={draft}
                         run={run}
@@ -1059,7 +1077,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     {!target && currentModel?.audio && (
                       <Voice
                         key={id}
-                        disabled={sending[id] || reading[id] || s.codex !== 'ready'}
+                        disabled={sending[id] || reading[id] || !ready}
                         busy={(value) => record((old) => (value ? id : old === id ? undefined : old))}
                         add={addRecording}
                         error={(message) => mediaError((v) => ({ ...v, [id]: message }))}
@@ -1098,8 +1116,11 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     {!target && (
                       <>
                         <ApprovalPicker id={id} selection={s.approvals?.[id]} run={run} running={active(t)} />
+                        {(!ready || bound !== 'codex' || (s.agents?.length ?? 0) > 1) && (
+                          <small>{bound === 'codex' ? 'Codex' : 'Antigravity'}{!ready && ' · 未连接'}</small>
+                        )}
                         <ModelPicker
-                          models={s.models}
+                          models={models}
                           model={currentModel}
                           thread={t}
                           running={active(t)}
@@ -1113,7 +1134,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       title={canStop ? '停止' : '发送'}
                       disabled={
                         isRecording ||
-                        s.codex !== 'ready' ||
+                        !ready ||
                         sending[id] ||
                         reading[id] ||
                         (!canSend && !canStop)
@@ -1175,6 +1196,15 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         <Modal title={modal === 'create' ? '新建会话' : '重命名'} close={close}>
           {modal === 'create' && (
             <>
+              {s.agents && s.agents.length > 1 && (
+                <label>编程助手
+                  <select value={agent} onChange={e => setAgent(e.target.value as typeof agent)}>
+                    {s.agents.map(a => (
+                      <option key={a.id} value={a.id}>{a.id === 'codex' ? 'Codex' : 'Antigravity'}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label>项目</label>
               <select value={cwd} onChange={(e) => setCwd(e.target.value)}>
                 <option value="">选择项目</option>
@@ -1256,11 +1286,12 @@ function App() {
     document.body.classList.toggle('fullscreen', !!snapshot?.fullScreen)
   }, [snapshot?.fullScreen])
   if (!snapshot) return null
+  const connected = snapshot.agents ? snapshot.agents.length > 0 : snapshot.codex === 'ready'
   return (
     <>
       {snapshot.login ? (
         <LoginPage login={snapshot.login} deviceName={snapshot.deviceName} run={run} />
-      ) : snapshot.codex !== 'ready' ? (
+      ) : !connected ? (
         <CodexLogin phase={snapshot.codex} problem={snapshot.problem} run={run} />
       ) : (
         <Workspace key={snapshot.account} s={snapshot} run={run} />

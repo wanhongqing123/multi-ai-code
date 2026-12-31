@@ -10,12 +10,15 @@ import { generatedImageName, studioFile } from './replyFiles'
 import { basename } from 'node:path'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Json, Respond, Server } from './codex'
-import { listAdditions, prepareExtras, type NativeEntry } from './additions'
+import { AgentRegistry, type AgentRuntime, type AgentConnection, type AgentEvent } from './agent'
+import { codexAgent } from './codexAgent'
+import { agentOf, type AgentId } from './types'
+import { prepareExtras, type NativeEntry } from './additions'
 import { prepareSchedule, describeSchedule, scheduleHelp, scheduleToolRequest, specification } from './schedules'
 import { nextOccurrence, scheduleLabel } from './scheduleTime'
 import type { Schedule, ScheduleRequest } from './types'
 import { Mailbox, mail, type Mail } from './mailbox'
-import { checkText, contactAddress, phone, same, tools, type Packet } from './protocol'
+import { checkText, contactAddress, phone, same, type Packet } from './protocol'
 import type { StudioPreferences } from './preferences'
 import type { ModelChange, RetryStatus } from './types'
 import { retryStatus } from './retry'
@@ -77,25 +80,6 @@ const label = (s: string) => {
 const note = (text: string): Item => ({ id: randomUUID(), kind: 'error', text })
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : '请求失败')
 
-// Both explicit turns and native goals can initiate execution. Do not let an
-// earlier turn's permissions leak across changes to the local selector.
-function executionPolicy(mode: ApprovalMode) {
-  return {
-    approvalPolicy: mode === 'full' ? 'never' : 'on-request',
-    approvalsReviewer: mode === 'review' ? 'auto_review' : 'user',
-    sandboxPolicy:
-      mode === 'full'
-        ? { type: 'dangerFullAccess' }
-        : {
-            type: 'workspaceWrite',
-            writableRoots: [],
-            networkAccess: false,
-            excludeTmpdirEnvVar: false,
-            excludeSlashTmp: false
-          }
-  }
-}
-
 // Transient state for a single submitted turn. Persist only the desired
 // defaults, never a pending RPC or an old turn's permission snapshot.
 type LiveSettings = {
@@ -107,9 +91,19 @@ type LiveSettings = {
 }
 
 // Business session IDs survive resume and are the only external addresses.
-// Every model notification is resolved by the native thread ID, never by cwd.
+// Resolve each event by provider and native thread ID, never by cwd.
 export class Studio {
-  models: Model[] = []
+  private readonly agents = new AgentRegistry()
+  // Legacy callers supply the Codex catalog. Never use it for other agents.
+  get models() { return this.agents.models('codex') }
+  set models(models: Model[]) { this.agents.setModels('codex', models) }
+  ready(id: AgentId) { return !this.closed && !!this.agents.get(id) && this.authorized(id) }
+  get availableAgents() {
+    return this.agents.ids.filter(id => this.ready(id)).map(id => {
+      const r = this.agents.get(id)!.runtime
+      return { id, models: this.agents.models(id), fork: !!r.fork, plans: !!r.plans, goals: !!r.goal }
+    })
+  }
   // Confirmations are restored only from protected host preferences,
   // never from a workspace, incoming message or model argument.
   readonly approvals = new Map<string, ApprovalMode>()
@@ -119,7 +113,7 @@ export class Studio {
   private accessStops = new WeakMap<Job, 'resume' | 'interrupt'>()
   fullAccessChange(t: Thread) {
     const job = this.data.active[t.id]
-    const s = this.server
+    const s = this.agents.forThread(t)
     // Only local, unqueued work can safely receive a continuation. Other
     // jobs have their own completion owner or an existing next request.
     const effectFor = () => {
@@ -130,17 +124,17 @@ export class Studio {
       return 'resume' as const
     }
     const effect = effectFor()
-    const current = () => !this.closed && this.server === s && this.data.active[t.id] === job &&
+    const current = () => !this.closed && this.agents.forThread(t) === s && this.data.active[t.id] === job &&
       !this.accessStops.has(job) && effectFor() === effect
     // Bind the affirmative button to the exact action described by the
     // host dialog. Never interrupt a new turn that arrived while it was open.
     const confirm = async () => {
-      if (!s || !current()) throw Error('当前任务已变化，请重新选择权限')
+      if (!s || !this.ready(agentOf(t)) || !current()) throw Error('当前任务已变化，请重新选择权限')
       await this.handle({ type: 'approvalMode', id: t.id, mode: 'full' })
       if (effect === 'confirm' || !current()) return
       this.accessStops.set(job, effect)
       try {
-        await s.call('turn/interrupt', { threadId: t.threadId, turnId: job.turn })
+        await s.runtime.interrupt(t.threadId!, job.turn!)
       } catch (error) {
         this.accessStops.delete(job)
         throw error
@@ -168,10 +162,10 @@ export class Studio {
   // patches and coalesce slider drags so a slow reply cannot win a race
   // against a later choice or a different turn.
   private async updateLive(t: Thread, job: Job) {
-    const s = this.server
+    const s = this.agents.forThread(t)
     const live = this.live.get(job)
     if (!s || !live || live.busy || !job.turn || (!live.model && !live.reviewer)) return
-    const current = () => !this.closed && s === this.server && this.data.active[t.id] === job
+    const current = () => !this.closed && s === this.agents.forThread(t) && this.data.active[t.id] === job
     live.busy = true
     try {
       while (current() && (live.model || live.reviewer)) {
@@ -184,19 +178,16 @@ export class Studio {
           live.reviewer = false
           break
         }
-        const patch = reviewer ? { approvalsReviewer: executionPolicy(desired).approvalsReviewer } : model
-        // A rejection (including an explicit feature opt-out) or a lost
-        // response leaves the saved choice in effect for the next turn.
-        const result = await s
-          .call('turn/settings/update', { threadId: t.threadId, turnId: job.turn, ...patch })
-          .catch(() => undefined)
+        // A provider without live settings applies the selection on the next turn.
+        const result = await s.runtime.update?.(t.threadId!, job.turn!, reviewer ? { reviewer: desired } : model!)
+          .catch(() => false)
         if (!current()) return
         if (reviewer) {
-          if (result?.status === 'applied') live.mode = desired
+          if (result) live.mode = desired
           live.reviewer = desired !== (this.approvals.get(t.id) ?? 'ask')
         } else if (live.model === model) {
           live.model = undefined
-          live.change = result?.status === 'applied' ? undefined : 'next'
+          live.change = result ? undefined : 'next'
         }
       }
     } finally {
@@ -222,9 +213,6 @@ export class Studio {
     if (row) return fileDetail(row.text, row.truncated)
   }
   private catalogs = new Map<string, Map<string, NativeEntry>>()
-  // One pending or completed initialization per session and connection.
-  // A send can arrive while the renderer is still opening the history.
-  private loaded = new Map<string, Promise<void>>()
   private callbacks = new Map<string, {
     thread: Thread
     reply: Respond
@@ -233,18 +221,16 @@ export class Studio {
     // Never expose the token to the model or restore a pending decision.
     scheduleReply?: { code: string; until: number; grant: string }
   }>()
-  private starting = new Set<string>()
   private closed = false
   private scheduled?: NodeJS.Timeout
   private alarm?: NodeJS.Timeout
-  private server?: Server
   private writes = new Map<Item, Write>()
   constructor(
     readonly self: Identity,
     readonly data: State,
     private save: (s: State, writes: Writes) => void,
     private notify: () => void,
-    private canSchedule: () => boolean = () => true,
+    private authorized: (id: AgentId) => boolean = () => true,
     private chooseShare?: (thread: Thread) => Promise<string | undefined>,
     private preferences?: Pick<StudioPreferences, 'restore' | 'select'>,
     private codexHome?: string
@@ -290,20 +276,48 @@ export class Studio {
     }
     if (repaired) this.commit()
   }
-  private catalogReady?: Promise<void>
   attach(server: Server, catalogReady?: Promise<void>) {
-    // Restore before pumping queued work, even after a Codex reconnect.
+    // The original Codex entry point also accepts a replacement transport.
+    // Keep its already supplied catalog, retire pending work before rebinding.
+    if (this.agents.get('codex')) {
+      const models = this.models
+      this.disconnect('连接已变更')
+      this.models = models
+    }
+    return this.attachAgent(codexAgent(server), catalogReady)
+  }
+  attachAgent(runtime: AgentRuntime, catalogReady?: Promise<void>): AgentEvent {
+    if (this.closed) throw Error('工作区已关闭')
+    const connection = this.agents.attach(runtime, catalogReady)
+    if (runtime.models) {
+      // A slow catalog from a signed-out account must never replace the new
+      // connection's choices. Text turns can still use the provider default.
+      connection.catalogReady = runtime.models().then(models => {
+        if (this.agents.get(runtime.id) !== connection) return
+        this.agents.setModels(runtime.id, models)
+        this.notify()
+      }, () => {})
+    }
+    const threads = this.data.threads.filter(t => agentOf(t) === runtime.id)
     if (this.preferences) {
-      const saved = this.preferences.restore(this.self.owner, this.data.threads)
+      const saved = this.preferences.restore(this.self.owner, threads)
       for (const [id, mode] of saved) this.approvals.set(id, mode)
     }
-    this.catalogReady = catalogReady
-    this.server = server
-    clearInterval(this.alarm)
-    this.alarm = setInterval(() => this.tick(), 15000)
+    this.alarm ??= setInterval(() => this.tick(), 15000)
     this.alarm.unref()
+    this.resumePending(runtime.id)
+    // Provider identity comes from the host's connection, never the wire.
+    return (method, data, reply, requestId) => {
+      if (this.agents.get(runtime.id) !== connection) return reply?.(null, true)
+      this.receive(method, data, reply, requestId, runtime.id)
+    }
+  }
+  // A transient authorization check can pause the queue without tearing
+  // down the runtime. On recovery only wake the sessions for this provider.
+  resumePending(id: AgentId) {
+    if (!this.ready(id)) return
     this.tick()
-    for (const t of this.data.threads) void this.pump(t)
+    for (const t of this.data.threads) if (agentOf(t) === id) void this.pump(t)
   }
   close() {
     this.closed = true
@@ -311,20 +325,23 @@ export class Studio {
     clearTimeout(this.scheduled)
     this.commandDetails.clear()
     this.box.close()
-    this.server?.close()
+    this.agents.close()
     this.callbacks.clear()
     this.commit()
   }
-  disconnect(reason: string) {
-    clearInterval(this.alarm)
+  disconnect(reason: string, id: AgentId = 'codex') {
     if (this.closed) return
-    this.server = undefined
-    // A login change may reuse the same app-server. Discard the old
-    // connection's cache so late replies cannot change the new session.
-    this.loaded = new Map()
-    this.catalogs.clear()
-    this.approvals.clear()
-    for (const t of this.data.threads) if (this.data.active[t.id]) this.finish(t, 'interrupted', reason)
+    this.agents.detach(id)
+    if (!this.agents.ids.length) {
+      clearInterval(this.alarm)
+      this.alarm = undefined
+    }
+    for (const t of this.data.threads) {
+      if (agentOf(t) !== id) continue
+      this.catalogs.delete(t.id)
+      this.approvals.delete(t.id)
+      if (this.data.active[t.id]) this.finish(t, 'interrupted', reason)
+    }
   }
   // Append-only transcript. Changes to existing items are upserts and retain
   // the first timestamp. Clear the write set only after SQLite commits.
@@ -371,9 +388,10 @@ export class Studio {
   }
   private forking = new Set<string>()
   async fork(source: Thread, message: string) {
-    const server = this.server
+    const server = this.agents.forThread(source)
     const parent = source.threadId
-    if (!server || this.closed || !this.canSchedule()) throw Error('请先连接 Codex')
+    if (!server || !this.ready(agentOf(source))) throw Error('请先连接会话助手')
+    if (!server.runtime.fork) throw Error('当前助手不支持会话分支')
     const anchor = source.items.find(i => i.id === message)
     if (!parent || !anchor?.turnId || !forkPoints(source).has(message) ||
         this.data.active[source.id]?.turn === anchor.turnId)
@@ -381,24 +399,21 @@ export class Studio {
     if (this.forking.has(source.id)) throw Error('正在创建聊天分支')
     this.forking.add(source.id)
     try {
-      // Codex owns context and tool history. Never replay the transcript
+      // The bound assistant owns context and tool history. Never replay the transcript
       // as new prompts, change the parent, or silently fork at the tip.
       const items = forkHistory(source.items, anchor)
       const { cwd, project, model, effort, fast } = source
-      const response = await server.call('thread/fork', {
-        threadId: parent, lastTurnId: anchor.turnId, excludeTurns: true,
-        cwd, model, sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user'
-      })
-      if (this.closed || this.server !== server || !this.canSchedule() || parent !== source.threadId)
+      const native = await server.runtime.fork(parent, anchor.turnId, cwd, model)
+      if (this.agents.forThread(source) !== server || !this.ready(agentOf(source)) || parent !== source.threadId)
         throw Error('连接已变更')
-      const native = response.thread
-      if (!native || typeof native.id !== 'string' || !native.id ||
-          (native.forkedFromId && native.forkedFromId !== parent) ||
-          this.data.threads.some(t => t.threadId === native.id)) throw Error('Codex 分支会话标识不匹配')
+      if (typeof native.id !== 'string' || !native.id || (native.parent && native.parent !== parent) ||
+          this.data.threads.some(t => agentOf(t) === agentOf(source) && t.threadId === native.id))
+        throw Error('分支会话标识不匹配')
       const id = randomUUID()
       const child: Thread = {
-        id, name: forkName(source, this.data.threads), cwd, project, model: model || response.model,
-        effort: effort || response.reasoningEffort, fast, threadId: native.id,
+        id, agent: agentOf(source), name: forkName(source, this.data.threads), cwd, project,
+        model: model || native.model,
+        effort: effort || native.effort, fast, threadId: native.id,
         forkedFrom: { id: source.id, message }, updated: Date.now(), status: 'idle', task: '',
         items, prompts: [], resetPlan: true
       }
@@ -415,7 +430,7 @@ export class Studio {
       }
       // thread/fork loads the new native thread. A subsequent process will
       // resume it normally using the persisted ID, just like a new chat.
-      this.loaded.set(id, Promise.resolve())
+      server.loaded.set(id, Promise.resolve())
       this.notify()
       this.box.catalogChanged()
       return id
@@ -423,10 +438,11 @@ export class Studio {
       this.forking.delete(source.id)
     }
   }
-  create(cwd: string, name: string) {
+  create(cwd: string, name: string, agent: AgentId = 'codex') {
+    if (agent !== 'codex' && !this.ready(agent)) throw Error('助手尚未连接')
     const id = randomUUID()
     this.data.threads.unshift({
-      id,
+      id, agent,
       name: label(name),
       cwd,
       project: basename(cwd) || cwd,
@@ -444,10 +460,10 @@ export class Studio {
   // Advance the cursor and persist the queued input in the same transaction.
   // A sleeping or offline app catches up once, never once per missed day.
   tick(now = Date.now()) {
-    if (this.closed || !this.server || !this.canSchedule()) return
+    if (this.closed) return
     for (const t of this.data.threads)
       for (const task of t.schedules ?? []) {
-        if (task.nextRun == null || task.nextRun > now) continue
+        if (!this.ready(agentOf(t)) || task.nextRun == null || task.nextRun > now) continue
         const due = task.nextRun
         task.nextRun = nextOccurrence(task, now, due)
         if (this.hasScheduledJob(t, task.id)) this.persist()
@@ -464,8 +480,8 @@ export class Studio {
     task.lastStatus = 'queued'
     this.enqueue(t, { id: randomUUID(), text: task.prompt, scheduleId: task.id, scheduledFor: due })
   }
-  schedule(t: Thread, request: ScheduleRequest, source: 'local' | 'codex' = 'local') {
-    if (this.closed || !this.server || !this.canSchedule()) throw Error('请先连接 Codex')
+  schedule(t: Thread, request: ScheduleRequest, source: 'local' | AgentId = 'local') {
+    if (!this.ready(agentOf(t))) throw Error(agentOf(t) === 'codex' ? '请先连接 Codex' : '请先连接会话助手')
     const task = prepareSchedule(t, request, Date.now())
     const tasks = (t.schedules ??= [])
     if (request.operation === 'run') {
@@ -497,14 +513,15 @@ export class Studio {
   // Check again after resume because a queued job may outlive a model change.
   private checkAudio(t: Thread, additions: Job['additions']) {
     if (!additions?.parts.some((p) => p.type === 'audio')) return
-    const model = this.models.find((m) => (t.model ? m.id === t.model : m.isDefault))
+    const model = this.agents.models(agentOf(t)).find((m) => (t.model ? m.id === t.model : m.isDefault))
     if (!model?.audio) throw Error('当前会话模型未声明支持语音，请在 MaiStudio 选择支持音频的模型后重发')
   }
   // Independent jobs only compete for the next turn. Never let one disable
   // an owner correction, or steer another peer's work into this context.
   private canSteer(t: Thread, active: Job, job: Job) {
     const from = job.origin?.from
-    return !job.scheduleId && !this.accessStops.has(active) &&
+    return this.ready(agentOf(t)) && !!this.agents.forThread(t)?.runtime.steer &&
+      !job.scheduleId && !this.accessStops.has(active) &&
       (!from || same(from, phone) || !!active.origin && same(from, active.origin.from)) &&
       !job.additions?.plan && !t.prompts.length &&
       !(this.modelChange(t.id) && job.additions?.parts.some(p => p.type === 'audio'))
@@ -557,10 +574,11 @@ export class Studio {
     void this.pump(t)
   }
   async catalog(t: Thread) {
-    const server = this.server
-    if (!server || this.closed) throw Error('Codex 未连接')
-    const { entries, partial } = await listAdditions(server, t.cwd)
-    if (server !== this.server || this.closed) throw Error('连接已变更')
+    const server = this.agents.forThread(t)
+    if (!server || !this.ready(agentOf(t))) throw Error('会话助手未连接')
+    if (!server.runtime.additions) return { entries: [], partial: false }
+    const { entries, partial } = await server.runtime.additions(t.cwd)
+    if (server !== this.agents.forThread(t) || this.closed) throw Error('连接已变更')
     this.catalogs.set(t.id, entries)
     return {
       entries: [...entries.values()].map(({ key, label, description }) => ({ key, label, description })),
@@ -568,7 +586,7 @@ export class Studio {
     }
   }
   async input(t: Thread, text: string, extras?: Extras) {
-    if (this.closed || !this.server) throw Error('请先连接 Codex')
+    if (!this.ready(agentOf(t))) throw Error(agentOf(t) === 'codex' ? '请先连接 Codex' : '请先连接会话助手')
     const additions = extras ? prepareExtras(extras, this.catalogs.get(t.id)) : undefined
     this.checkAudio(t, additions)
     if (!checkText(text) && !(text === '' && (extras?.sketch || additions?.attachments?.length)))
@@ -621,11 +639,10 @@ export class Studio {
       active.ownerIntervened = true
     try {
       this.checkAudio(t, additions)
-      await this.server!.call('turn/steer', {
-        threadId: t.threadId,
-        expectedTurnId: active.turn,
-        clientUserMessageId: id,
-        input: [...(text ? [{ type: 'text', text }] : []), ...(additions?.parts ?? [])]
+      const runtime = this.agents.forThread(t)?.runtime
+      if (!runtime?.steer) throw Error('当前助手不支持追加消息')
+      await runtime.steer({
+        threadId: t.threadId!, turnId: active.turn!, messageId: id, text, parts: additions?.parts
       })
       if (this.closed || this.data.active[t.id] !== active) return
       item.status = ''
@@ -653,26 +670,22 @@ export class Studio {
       }
     }
   }
-  private ensureThread(t: Thread, s: Server): Promise<void> {
-    const cache = this.loaded
+  private ensureThread(t: Thread, s: AgentConnection): Promise<void> {
+    const cache = s.loaded
     const existing = cache.get(t.id)
     if (existing) return existing
-    const opts = { cwd: t.cwd, model: t.model, sandbox: 'workspace-write', approvalPolicy: 'on-request' }
-    const request = t.threadId
-      ? s.call('thread/resume', { ...opts, threadId: t.threadId, excludeTurns: true })
-      : s.call('thread/start', { ...opts, dynamicTools: tools })
-    const ready = request.then((r) => {
-      if (this.closed || this.server !== s || this.loaded !== cache) throw Error('连接已变更')
-      const id = r.thread?.id
+    const ready = s.runtime.open({ cwd: t.cwd, model: t.model, threadId: t.threadId }).then((r) => {
+      if (this.closed || this.agents.forThread(t) !== s) throw Error('连接已变更')
+      const id = r.id
       if (
         !id ||
         (t.threadId && id !== t.threadId) ||
-        this.data.threads.some((other) => other !== t && other.threadId === id)
+        this.data.threads.some((other) => other !== t && agentOf(other) === agentOf(t) && other.threadId === id)
       )
-        throw Error('Codex 会话标识不匹配')
+        throw Error('助手会话标识不匹配')
       t.threadId = id
       t.model = t.model || r.model
-      t.effort = t.effort || r.reasoningEffort
+      t.effort = t.effort || r.effort
       this.persist()
     })
     cache.set(t.id, ready)
@@ -685,45 +698,30 @@ export class Studio {
   // An active goal may start its own native turn. Never duplicate it by
   // sending the objective as a second turn/start or assigning it to an IM job.
   private async goal(t: Thread, objective: string | null) {
-    const server = this.server
-    if (!server || this.closed) throw Error('Codex 未连接')
+    const server = this.agents.forThread(t)
+    if (!server || !this.ready(agentOf(t))) throw Error('会话助手未连接')
     if (objective !== null && !checkText(objective)) throw Error('目标为空或过长')
-    if (this.starting.has(t.id) || (objective !== null && this.data.active[t.id]))
+    if (!server.runtime.goal) throw Error('当前助手不支持目标')
+    if (server.starting.has(t.id) || (objective !== null && this.data.active[t.id]))
       throw Error('请等待会话空闲')
-    this.starting.add(t.id)
+    server.starting.add(t.id)
     try {
       await this.ensureThread(t, server)
-      if (this.closed || this.server !== server) return
-      const params = { threadId: t.threadId, origin: 'user' }
-      if (objective === null) {
-        await server.call('thread/goal/clear', params)
-        t.goal = undefined
-      } else {
-        await server.call('thread/settings/update', {
-          threadId: t.threadId,
-          ...executionPolicy(this.approvals.get(t.id) ?? 'ask'),
-          model: t.model,
-          effort: t.effort,
-          collaborationMode: t.resetPlan
-            ? {
-                mode: 'default',
-                settings: {
-                  model: t.model,
-                  reasoning_effort: t.effort ?? null,
-                  developer_instructions: null
-                }
-              }
-            : undefined
+      if (this.closed || this.agents.forThread(t) !== server) return
+      if (objective !== null) {
+        await server.runtime.prepareGoal?.(t.threadId!, {
+          mode: this.approvals.get(t.id) ?? 'ask', model: t.model, effort: t.effort, resetPlan: t.resetPlan
         })
-        if (this.closed || this.server !== server) return
+        if (this.closed || this.agents.forThread(t) !== server) return
         delete t.resetPlan
-        const r = await server.call('thread/goal/set', { ...params, objective, status: 'active' })
-        t.goal = r.goal
       }
+      const goal = await server.runtime.goal(t.threadId!, objective)
+      if (this.closed || this.agents.forThread(t) !== server) return
+      t.goal = goal
       this.persist()
     } finally {
-      this.starting.delete(t.id)
-      if (!this.closed && this.server === server) void this.pump(t)
+      server.starting.delete(t.id)
+      if (!this.closed && this.agents.forThread(t) === server) void this.pump(t)
     }
   }
   // Start at dequeue (or autonomous goal start), including setup and
@@ -734,10 +732,10 @@ export class Studio {
     t.run = { jobId: job.id, startedAt: t.updated }
   }
   private async pump(t: Thread) {
-    const s = this.server
+    const s = this.agents.forThread(t)
     const q = this.data.queues[t.id]
-    if (!s || this.closed || this.starting.has(t.id) || this.data.active[t.id] || !q?.length) return
-    this.starting.add(t.id)
+    if (!s || !this.ready(agentOf(t)) || s.starting.has(t.id) || this.data.active[t.id] || !q?.length) return
+    s.starting.add(t.id)
     const job = q.shift()!
     this.data.active[t.id] = job
     t.status = 'starting'
@@ -756,12 +754,12 @@ export class Studio {
     this.persist()
     try {
       await this.ensureThread(t, s)
-      if (this.closed || this.server !== s || this.data.active[t.id] !== job) return
+      if (this.closed || this.agents.forThread(t) !== s || this.data.active[t.id] !== job) return
       // A restored audio queue can start before the startup model list returns.
       // Only audio waits for that lookup, never delay ordinary messages.
       if (job.additions?.parts.some((p) => p.type === 'audio')) {
-        await this.catalogReady
-        if (this.closed || this.server !== s || this.data.active[t.id] !== job) return
+        await s.catalogReady
+        if (this.closed || this.agents.forThread(t) !== s || this.data.active[t.id] !== job) return
         this.checkAudio(t, job.additions)
       }
       const text = inputText(job)
@@ -772,13 +770,7 @@ export class Studio {
       // upstream session would inherit the prior collaboration mode.
       const planning = !!job.additions?.plan
       if (planning && !t.model) throw Error('请先选择模型')
-      const collaborationMode =
-        planning || t.resetPlan
-          ? {
-              mode: planning ? 'plan' : 'default',
-              settings: { model: t.model, reasoning_effort: t.effort ?? null, developer_instructions: null }
-            }
-          : undefined
+      if (planning && !s.runtime.plans) throw Error('当前助手不支持计划模式')
       if (planning) {
         t.resetPlan = true
         this.persist()
@@ -786,29 +778,25 @@ export class Studio {
       // Use a turn-only tier. Local acceleration must not become a sticky
       // thread override for incoming IM messages or independent goal turns.
       const fast =
-        !job.origin && !job.scheduleId && t.fast && this.models.some((m) => m.id === t.model && m.fastSpeed)
+        !job.origin && !job.scheduleId && t.fast &&
+        this.agents.models(agentOf(t)).some((m) => m.id === t.model && m.fastSpeed)
       this.live.set(job, { mode })
-      const result = await s.call('turn/start', {
-        serviceTierForTurn: fast ? 'priority' : undefined,
-        collaborationMode,
-        ...executionPolicy(mode),
-        threadId: t.threadId,
-        model: t.model,
-        effort: t.effort,
-        clientUserMessageId: job.id,
-        input: [...(text ? [{ type: 'text', text }] : []), ...(job.additions?.parts ?? [])]
+      if (!this.ready(agentOf(t))) throw Error('会话助手未连接')
+      const turnId = await s.runtime.start({
+        threadId: t.threadId!, model: t.model, effort: t.effort, mode, fast: !!fast, planning,
+        resetPlan: t.resetPlan, messageId: job.id, text, parts: job.additions?.parts
       })
       if (this.data.active[t.id] !== job || this.closed) return
       if (!planning) delete t.resetPlan
-      if (!result.turn?.id || (job.turn && job.turn !== result.turn.id)) throw Error('Codex 轮次标识不匹配')
-      this.bindTurn(t, job, result.turn.id)
+      if (!turnId || (job.turn && job.turn !== turnId)) throw Error('助手轮次标识不匹配')
+      this.bindTurn(t, job, turnId)
       if (!t.prompts.length) t.status = 'running'
       this.persist()
     } catch (e) {
       if (this.data.active[t.id] === job && !this.closed) this.finish(t, 'failed', errorMessage(e))
     } finally {
-      this.starting.delete(t.id)
-      if (!this.closed && this.server === s && !this.data.active[t.id]) void this.pump(t)
+      s.starting.delete(t.id)
+      if (!this.closed && this.agents.forThread(t) === s && !this.data.active[t.id]) void this.pump(t)
     }
   }
   // The turn/start reply and turn/started event can arrive in either order.
@@ -967,7 +955,7 @@ export class Studio {
     this.box.finishBatch(replies)
     const resume = this.accessStops.get(job) === 'resume'
     this.accessStops.delete(job)
-    if (resume && status === 'interrupted' && this.server && !this.closed &&
+    if (resume && status === 'interrupted' && this.agents.forThread(t) && !this.closed &&
         this.approvals.get(t.id) === 'full' && !this.data.queues[t.id].length && t.goal?.status !== 'active') {
       // Only the matching native terminal event permits one follow-up.
       // Keep the thread without resending its original input or commands.
@@ -983,8 +971,8 @@ export class Studio {
       case 'prepare':
         // Opening existing history can overlap typing. Never create an
         // empty native thread, start a turn or wake an autonomous goal here.
-        if (this.server && !this.closed && t.threadId && !this.data.active[t.id] && !t.goal)
-          await this.ensureThread(t, this.server)
+        if (this.ready(agentOf(t)) && t.threadId && !this.data.active[t.id] && !t.goal)
+          await this.ensureThread(t, this.agents.forThread(t)!)
         break
       case 'rename':
         t.name = label(action.name)
@@ -1005,7 +993,7 @@ export class Studio {
         break
       }
       case 'configure': {
-        const option = this.models.find((m) => m.id === action.model)
+        const option = this.agents.models(agentOf(t)).find((m) => m.id === action.model)
         if (!option || (action.effort && !option.efforts.includes(action.effort)))
           throw Error('模型选项不可用')
         if (action.fast && !option.fastSpeed) throw Error('当前模型不支持快速模式')
@@ -1041,10 +1029,11 @@ export class Studio {
         break
       case 'stop': {
         const job = this.data.active[t.id]
-        if (!this.server || !job?.turn) throw Error('当前没有可中断的任务')
+        const connection = this.agents.forThread(t)
+        if (!connection || !job?.turn) throw Error('当前没有可中断的任务')
         this.accessStops.set(job, 'interrupt')
         try {
-          await this.server.call('turn/interrupt', { threadId: t.threadId, turnId: job.turn })
+          await connection.runtime.interrupt(t.threadId!, job.turn)
         } catch (error) {
           this.accessStops.delete(job)
           this.notify()
@@ -1111,12 +1100,13 @@ export class Studio {
   resolveFile(t: Thread, name: string) {
     // Generated images stay in their original native directory. A fork
     // can read only exact image references present in its copied prefix.
+    if (agentOf(t) !== 'codex') return studioFile(t, name)
     let owner = t
     const visited = new Set<string>()
     while (owner.forkedFrom && !visited.has(owner.id)) {
       visited.add(owner.id)
       const parent = this.data.threads.find(x => x.id === owner.forkedFrom?.id)
-      if (!parent) break
+      if (!parent || agentOf(parent) !== 'codex') break
       const image = generatedImageName(parent.threadId, name, this.codexHome)
       if (image && t.items.some(i => i.generated?.name === image))
         return studioFile(parent, image, this.codexHome)
@@ -1132,7 +1122,7 @@ export class Studio {
     if (!path) return
     const file = await outgoingFile(this.box.addr(t.id), path, job && phoneFor(job)?.id)
     // A stop, logout or session change can race the asynchronous read.
-    if (this.closed || !this.canSchedule() || (job && job !== this.data.active[t.id]))
+    if (!this.ready(agentOf(t)) || (job && job !== this.data.active[t.id]))
       throw Error('请求已失效')
     await this.box.share(t, file)
   }
@@ -1147,7 +1137,7 @@ export class Studio {
         // Some models call the send tool immediately after generation.
         // Coalesce only the exact automatic delivery in this turn. A later
         // explicit request can resend, and pending does not mean accepted.
-        const image = generatedImageName(t.threadId, name, this.codexHome)
+        const image = agentOf(t) === 'codex' && generatedImageName(t.threadId, name, this.codexHome)
         const sync = image && t.items.find(i => i.jobId === job.id && i.generated?.name === image)?.generated
         if (sync && sync.delivery === 'queued') return result('图片已排队同步至 MaiChat，尚未确认送达')
         if (sync && sync.delivery === 'accepted') return result('图片已同步至 MaiChat')
@@ -1200,7 +1190,7 @@ export class Studio {
             if (this.data.active[t.id] !== job || (prior && !t.schedules?.includes(prior)))
               throw Error('请求已过期')
             const edit = (value as Json).schedule
-            const task = this.schedule(t, edit ? { ...request, ...edit } : request, 'codex')
+            const task = this.schedule(t, edit ? { ...request, ...edit } : request, agentOf(t))
             result({ operation: request.operation, ...task, display: scheduleLabel(task) })
           } catch (e) {
             result(errorMessage(e), false)
@@ -1233,8 +1223,8 @@ export class Studio {
       result(errorMessage(e), false)
     }
   }
-  receive(method: string, p: Json, reply?: Respond, requestId?: string | number) {
-    const t = this.data.threads.find((x) => x.threadId && x.threadId === p.threadId)
+  receive(method: string, p: Json, reply?: Respond, requestId?: string | number, agent: AgentId = 'codex') {
+    const t = this.data.threads.find(x => agentOf(x) === agent && x.threadId && x.threadId === p.threadId)
     if (t && !this.closed) {
       if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
         t.goal = method === 'thread/goal/updated' ? p.goal : undefined
@@ -1387,6 +1377,7 @@ export class Studio {
     // An image completion is a local artifact, not an assistant answer.
     // Store only the scoped reference, never the base64 result or prompt.
     if (method === 'item/completed' && raw?.type === 'imageGeneration' && raw.status === 'completed') {
+      if (agentOf(t) !== 'codex') return
       const name = generatedImageName(t.threadId, raw.savedPath, this.codexHome)
       if (name) {
         const image: Item = {
@@ -1490,7 +1481,7 @@ export class Studio {
         (next.phase === 'commentary' || next.phase === 'partial_answer')
       const localEdit = patch?.publishable && !job.origin && !job.scheduleId && this.self.im
       const seq = (origin && (publicTool || publicText)) || localEdit ? reserve() : undefined
-      next.source = 'codex'
+      next.source = agentOf(t)
       next.jobId = job.id
       next.turnId = job.turn
       next.scheduleId = job.scheduleId

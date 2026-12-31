@@ -447,7 +447,9 @@ it('receives next-page text while a prior attachment is stalled without ACKing o
     ...event, frame: frame(phone, here, 'input', ''),
     attachment: { kind: 'file', name: 'slow.txt', size: 3 }, file_id: 'file-id'
   }
-  const text = { id: 'new-text', sender: 'phone', frame: frame(phone, { device: 'pc', session: 'other' }, 'input', 'now') }
+  const text = {
+    id: 'new-text', sender: 'phone', frame: frame(phone, { device: 'pc', session: 'other' }, 'input', 'now')
+  }
   let release!: () => void
   let polls = 0
   const slow = new Promise<void>(resolve => { release = resolve })

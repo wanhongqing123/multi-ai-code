@@ -87,6 +87,8 @@ export function AddMenu({
     setForm('save')
   }
   const load = async () => {
+    // Skills and plugins are currently exposed by the Codex runtime only.
+    if (t.agent === 'antigravity') return
     const n = ++request.current
     setCatalog(undefined)
     try {
@@ -181,7 +183,7 @@ export function AddMenu({
                 <PencilIcon />
                 绘图 <small>绘制草图</small>
               </button>
-              {['plugin', 'skill'].map((kind) => {
+              {t.agent !== 'antigravity' && ['plugin', 'skill'].map((kind) => {
                 const entries = catalog?.entries.filter((x) => x.key.startsWith(kind + ':'))
                 if (kind === 'skill' && !entries?.length) return null
                 return (

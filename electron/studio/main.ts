@@ -19,6 +19,7 @@ import { StudioRenewal } from './renewal'
 import { CodexServer } from './codex'
 import { codexAgent, codexModels } from './codexAgent'
 import { QuotaMonitor } from './quota'
+import { GoogleConnection } from './google'
 import { CodexAccess } from './access'
 import { startupRoute, workstation } from './workstationFactory'
 import type { WorkstationChannel, WorkstationIdentity } from './workstation'
@@ -55,6 +56,7 @@ let storage: StudioDatabase | undefined
 let studio: Studio | undefined, server: CodexServer | undefined
 let login: Login = { status: 'offline' },
   problem = ''
+let google: GoogleConnection | undefined
 let access: CodexAccess | undefined
 let workspaceVisible = false
 const route = startupRoute(process.env.MAISTUDIO_IM_TRANSPORT)
@@ -120,9 +122,10 @@ function refreshWorkspace(identity: Identity) {
 function update() {
   if (!win || win.isDestroyed()) return
   const agents = studio?.availableAgents ?? []
-  const ready = agents.length ? studio : undefined
+  // MaiChat owns the workspace. Agent gates apply to execution, not local history.
+  const ready = studio
   const codex = ready?.ready('codex') ? ready : undefined
-  if (!ready) dismissFullAccess()
+  if (!codex) dismissFullAccess()
   const snapshot: Snapshot = {
     fullScreen: win.isFullScreen(),
     codexHome: codex ? join(home(codex.self), 'codex') : undefined,
@@ -134,6 +137,7 @@ function update() {
     connected: studio?.box.connected,
     retrying: ready ? Object.fromEntries(ready.retrying) : undefined,
     agents,
+    google: google?.status,
     models: codex?.models,
     weekly: codex ? quota.value : undefined,
     modelChanges: ready && Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.modelChange(id)])),
@@ -152,6 +156,8 @@ function shutdown() {
   dismissFullAccess()
   quota.reset()
   auth.stop()
+  google?.close()
+  google = undefined
   access?.close()
   access = undefined
   imStarted = false
@@ -212,7 +218,15 @@ function activate(identity: Identity) {
   }
   studio = active
   storage = db
-  if (studio === active) void connect(active)
+  sizeWindow(true)
+  google = new GoogleConnection(active, join(home(identity), 'antigravity'), () => {
+    if (studio !== active) return
+    if (active.ready('antigravity')) startIm(active)
+    update()
+  }, (url, signal) => net.fetch(url, { signal, credentials: 'omit', cache: 'no-store' }))
+  update()
+  void google.connect(false)
+  void connect(active)
 }
 
 function startIm(active: Studio) {
@@ -278,7 +292,6 @@ async function connect(active: Studio) {
       server = undefined
       problem = reason
       active.disconnect(reason)
-      sizeWindow(active.availableAgents.length > 0)
       update()
     }
   )
@@ -294,14 +307,12 @@ async function connect(active: Studio) {
         attached = true
         events = active.attachAgent({ ...codexAgent(client), models: () => codexModels(client) })
         startIm(active)
-        sizeWindow(true)
       } else if (gate.phase === 'ready') {
         active.resumePending('codex')
       } else if (gate.phase === 'required' && attached) {
         attached = false
         events = undefined
         active.disconnect('Codex 登录已失效')
-        sizeWindow(active.availableAgents.length > 0)
       }
       update()
     },
@@ -350,6 +361,14 @@ async function invoke(a: Action): Promise<string | undefined> {
     throw Error('请先登录')
   }
   const active = studio
+  if (a.type === 'googleConnect') {
+    void google?.connect(true)
+    return
+  }
+  if (a.type === 'googleCancel') {
+    google?.cancel()
+    return
+  }
   if (a.type === 'reconnect') {
     await connect(active)
     return
@@ -367,8 +386,10 @@ async function invoke(a: Action): Promise<string | undefined> {
   const targetAgent = 'id' in a ? agentOf(active.thread(a.id)) :
     a.type === 'create' ? a.agent : undefined
   const authorized = () => studio === active && (targetAgent === undefined
-    ? active.availableAgents.length > 0 : active.ready(targetAgent))
+    ? a.type === 'workspace' || active.availableAgents.length > 0 : active.ready(targetAgent))
   if (!authorized()) throw Error('请先连接会话助手')
+  if (targetAgent === 'antigravity' && (a.type === 'configure' || a.type === 'approvalMode'))
+    throw Error('此助手暂不支持该设置')
   if ((a.type === 'saveSkill' && targetAgent !== 'codex') ||
       (['saveSkill', 'openCodexHome', 'refreshQuota'].includes(a.type) && !active.ready('codex')))
     throw Error('请先连接 Codex')

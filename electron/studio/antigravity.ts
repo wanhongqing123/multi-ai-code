@@ -1,0 +1,230 @@
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { createInterface } from 'node:readline'
+import { structuredPatch, formatPatch } from 'diff'
+import type { AgentEvent, AgentRuntime, Turn } from './agent'
+import type { Json } from './codex'
+
+type Pending = { resolve(value: Json): void; reject(error: Error): void }
+type Run = { id: string; text: string; tools: Map<string, Json> }
+const expired = 'Google 登录已失效，请重新连接'
+const unavailable = 'Antigravity 连接已中断'
+
+// Only explicit ACP diffs from completed tools become file cards. Never
+// reconstruct a change by reading the current contents of an agent-supplied path.
+function patches(content: Json[]) {
+  return content.flatMap(({ type, path, oldText, newText }) => {
+    if (type !== 'diff' || typeof path !== 'string' || typeof newText !== 'string') return []
+    if (oldText == null) return [{ path, kind: { type: 'add' }, diff: newText }]
+    if (typeof oldText !== 'string' || oldText === newText) return []
+    const change = structuredPatch(path, path, oldText, newText, '', '', { timeout: 150 })
+    if (!change) return []
+    return [{ path, kind: { type: 'update' }, diff: formatPatch(change) }]
+  })
+}
+
+// One ACP connection per MaiChat profile. Session IDs are private to this
+// process. Never inherit credentials or configuration from another profile.
+export function agentEnv(home: string) {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(path|pathext|systemroot|comspec|windir|temp|tmp|tmpdir|lang|lc_all|https?_proxy|no_proxy)$/i.test(key))
+      env[key] = value
+  }
+  return { ...env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
+    XDG_CACHE_HOME: home, XDG_STATE_HOME: home, XDG_DATA_HOME: home }
+}
+
+export class Antigravity implements AgentRuntime {
+  readonly id = 'antigravity'
+  private child
+  private pending = new Map<number, Pending>()
+  private runs = new Map<string, Run>()
+  private sessions = new Set<string>()
+  private sequence = 0
+  private closed = false
+  events?: AgentEvent
+
+  constructor(exe: string, home: string, private lost: (message: string) => void) {
+    this.child = spawn(exe, ['acp', '--process-per-session'], {
+      cwd: home, env: agentEnv(home), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
+    })
+    const stop = () => this.fail(unavailable)
+    this.child.once('error', stop).once('exit', stop)
+    this.child.stdin.on('error', stop)
+    this.child.stdout.on('error', stop)
+    createInterface({ input: this.child.stdout }).on('line', line => {
+      if (this.closed) return
+      try { this.read(JSON.parse(line)) } catch { stop() }
+    })
+  }
+
+  private fail(reason: string) {
+    if (this.closed) return
+    this.close()
+    this.lost(reason)
+  }
+
+  close() {
+    if (this.closed) return
+    this.closed = true
+    this.runs.clear()
+    for (const request of this.pending.values()) request.reject(Error(unavailable))
+    this.pending.clear()
+    this.child.stdin.end()
+    this.child.kill()
+  }
+
+  private write(data: Json) {
+    if (!this.closed) this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...data }) + '\n')
+  }
+
+  private call(method: string, params: Json, timeout = 45000): Promise<Json> {
+    if (this.closed) return Promise.reject(Error(unavailable))
+    const id = ++this.sequence
+    // A slow session/load must not tear down other concurrent chats.
+    const timer = timeout ? setTimeout(() => {
+      this.pending.get(id)?.reject(Error('连接超时，请重试'))
+    }, timeout) : undefined
+    return new Promise<Json>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject })
+      this.write({ id, method, params })
+    }).finally(() => {
+      this.pending.delete(id)
+      clearTimeout(timer)
+    })
+  }
+
+  async check() {
+    const info = await this.call('initialize', {
+      protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'maistudio', version: '1' }
+    })
+    if (info.protocolVersion !== 1) throw Error('Antigravity 协议版本不兼容')
+    // Do not launch a browser or create an empty session on automatic restore.
+    try { await this.call('session/list', {}) }
+    catch (error) {
+      if ((error as Json).code !== -32000) throw error
+      if (!info.authMethods?.some((m: Json) => m.id === 'oauth-personal')) throw Error('Google 登录不可用')
+      return false
+    }
+    return true
+  }
+
+  async login() {
+    await this.call('authenticate', { methodId: 'oauth-personal' }, 300000)
+    await this.call('session/list', {})
+  }
+
+  async open({ cwd, threadId }: { cwd: string; threadId?: string }) {
+    if (threadId && this.sessions.has(threadId)) return { id: threadId }
+    const params = { cwd, mcpServers: [] }
+    const result = threadId ? await this.call('session/load', { ...params, sessionId: threadId }) :
+      await this.call('session/new', params)
+    const id = threadId || result.sessionId
+    if (!id || typeof id !== 'string') throw Error('无法打开 Antigravity 会话')
+    this.sessions.add(id)
+    return { id }
+  }
+
+  async start({ threadId, text, parts }: Turn) {
+    if (!this.sessions.has(threadId) || this.runs.has(threadId) || this.closed) throw Error('会话暂不可用')
+    const prompt: Json[] = text ? [{ type: 'text', text }] : []
+    for (const part of parts ?? []) {
+      if (part.type === 'text') prompt.push({ type: 'text', text: part.text })
+      else {
+        const media = /^data:([^;,]+);base64,(.+)$/.exec(part.url ?? '')
+        if (!media || !['image', 'audio'].includes(part.type)) throw Error('Antigravity 不支持此附件')
+        prompt.push({ type: part.type, mimeType: media[1], data: media[2] })
+      }
+    }
+    const id = randomUUID()
+    this.runs.set(threadId, { id, text: '', tools: new Map() })
+    this.events?.('turn/started', { threadId, turn: { id } })
+    // Prompts may legitimately run for hours. Completion is asynchronous so
+    // Studio can bind the turn immediately and interrupt it while it is running.
+    void this.call('session/prompt', { sessionId: threadId, prompt }, 0).then(
+      r => this.finish(threadId, r.stopReason === 'cancelled' ? 'interrupted' :
+        r.stopReason === 'end_turn' ? 'completed' : 'failed'),
+      () => this.finish(threadId, 'failed')
+    )
+    return id
+  }
+
+  async interrupt(sessionId: string, turnId: string) {
+    if (this.runs.get(sessionId)?.id !== turnId) return
+    this.write({ method: 'session/cancel', params: { sessionId } })
+  }
+
+  private flush(threadId: string, run: Run, phase: string) {
+    if (!run.text) return
+    this.events?.('item/completed', { threadId, turnId: run.id,
+      item: { id: randomUUID(), type: 'agentMessage', text: run.text, status: 'completed', phase } })
+    run.text = ''
+  }
+
+  private finish(threadId: string, status: string) {
+    const run = this.runs.get(threadId)
+    if (!run) return
+    if (status === 'completed') this.flush(threadId, run, 'final_answer')
+    this.runs.delete(threadId)
+    this.events?.('turn/completed', { threadId, turn: { id: run.id, status,
+      error: status === 'failed' ? { message: 'Antigravity 未能完成本次请求' } : undefined } })
+  }
+
+  private read({ method, id, params, result, error }: Json) {
+    if (!method) {
+      const request = this.pending.get(id)
+      if (!request) return
+      if (!error) return request.resolve(result ?? {})
+      request.reject(Object.assign(Error('Antigravity 请求失败'), { code: error.code }))
+      if (error.code === -32000 && this.events) this.fail(expired)
+      return
+    }
+    const threadId = params?.sessionId
+    const run = this.runs.get(threadId)
+    if (id != null) {
+      if (method !== 'session/request_permission') {
+        this.write({ id, error: { code: -32601, message: 'Unsupported method' } })
+        return
+      }
+      // An approval is for this invocation only. Never select allow_always,
+      // even when the provider lists it first or no one-time option exists.
+      const once = params.options?.find((o: Json) => o.kind === 'allow_once')
+      const answer = (v?: unknown) => {
+        const allow = once && run && this.runs.get(threadId) === run && (v as Json)?.decision === 'accept'
+        const outcome = allow ? { outcome: 'selected', optionId: once.optionId } : { outcome: 'cancelled' }
+        this.write({ id, result: { outcome } })
+      }
+      if (!run || !once || !this.events) return answer()
+      const tool = params.toolCall
+      const raw = tool?.rawInput
+      const command = typeof raw?.command === 'string' ? raw.command : tool?.title
+      if (!command || typeof command !== 'string') return answer()
+      const approval = tool.kind === 'edit'
+        ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval'
+      this.events(approval, { threadId, turnId: run.id, command,
+        reason: raw && !raw.command ? JSON.stringify(raw).slice(0, 4000) : undefined }, answer, id)
+      return
+    }
+    // session/load replays historical messages. Only a live prompt may
+    // append items. Private thought chunks are never forwarded.
+    if (method !== 'session/update' || !run) return
+    const u = params.update
+    if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') run.text += u.content.text
+    if (!['tool_call', 'tool_call_update'].includes(u.sessionUpdate)) return
+    this.flush(threadId, run, 'commentary')
+    const tool = { ...run.tools.get(u.toolCallId), ...u }
+    run.tools.set(u.toolCallId, tool)
+    const done = ['completed', 'failed'].includes(tool.status)
+    const contentItems = tool.content?.flatMap((block: Json) =>
+      block.type === 'content' && block.content?.type === 'text' ? [block.content] : [])
+    const item = { id: tool.toolCallId, type: 'dynamicToolCall', tool: tool.title || 'Antigravity', contentItems,
+      status: done ? tool.status : 'inProgress', success: tool.status === 'completed' }
+    this.events?.(done ? 'item/completed' : 'item/started', { threadId, turnId: run.id, item })
+    if (!done) return
+    run.tools.delete(tool.toolCallId)
+    const changes = tool.status === 'completed' ? patches(tool.content ?? []) : []
+    if (changes.length) this.events?.('item/completed', { threadId, turnId: run.id,
+      item: { type: 'fileChange', id: item.id + '/files', status: 'completed', changes } })
+  }
+}

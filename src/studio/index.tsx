@@ -11,6 +11,7 @@ import {
   GitBranchIcon,
   KebabHorizontalIcon,
   FileDirectoryIcon,
+  FileDirectoryOpenFillIcon,
   SignOutIcon,
   MentionIcon,
   PencilIcon,
@@ -35,8 +36,8 @@ import type {
   StudioApi,
   Thread
 } from '../../electron/studio/types'
-import logo from '../../build/icon.svg'
 import './studio.css'
+import { AgentMark, AgentLink, AgentHub, AgentChoices } from './Agents'
 import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { Voice } from './Voice'
@@ -51,7 +52,7 @@ import { DeviceIndicator } from './DeviceIndicator'
 import { DeliveryStatus, TaskOrigin, TaskQueue } from './TaskQueue'
 import { Timeline } from './Activity'
 import { replyTime, sameItem, showThinking } from './transcript'
-import { LoginPage, CodexLogin } from './Login'
+import { LoginPage } from './Login'
 import { RetryHint, retryLabel, retryTitle } from './RetryHint'
 
 declare global {
@@ -132,15 +133,17 @@ function AccountAvatar({ name, photo, online }: { name: string; photo?: string; 
     </span>
   )
 }
-function Modal({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
+function Modal({ title, close, children, project }: {
+  title: string; close: () => void; children: React.ReactNode; project?: boolean
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     ref.current?.showModal()
   }, [])
   return (
-    <dialog ref={ref} onCancel={close}>
+    <dialog ref={ref} onCancel={close} aria-label={title} className={project ? "new-chat" : undefined}>
       <div className="row">
-        <h2>{title}</h2>
+        {project ? <label htmlFor="project">项目</label> : <h2>{title}</h2>}
         <button className="push" onClick={close} aria-label="关闭">
           <XIcon />
         </button>
@@ -433,10 +436,25 @@ function PromptView({ prompt: p, t, run }: { prompt: Prompt; t: Thread; run: Run
   )
 }
 function Workspace({ s, run }: { s: Snapshot; run: Run }) {
-  const [id, select] = useState(''),
-    [modal, show] = useState(''),
+  // Restore only a local selection in the same account. A new account
+  // starts on the workbench even if another profile has active sessions.
+  const last = 'studio:last:' + s.account
+  const [id, select] = useState(() => {
+    const previous = localStorage.getItem(last)
+    return s.threads.find(x => x.id === previous)?.id ?? ''
+  })
+  const [hub, setHub] = useState(() => !id && !s.agents?.length)
+  const previous = useRef('')
+  const manage = () => {
+    if (id) previous.current = id
+    select('')
+    setHub(true)
+  }
+  const online = s.agents ?? []
+  const [modal, show] = useState(''),
     [query, filter] = useState('')
-  const [agent, setAgent] = useState<NonNullable<Thread['agent']>>('codex')
+  const [agent, setAgent] = useState<Thread['agent']>()
+  const explicitlyChosen = useRef(false)
   const [name, setName] = useState(''),
     [cwd, setCwd] = useState(''),
     [left, toggle] = useState(true),
@@ -468,16 +486,20 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const threads = s.threads
   const ownerName = s.ownerProfile?.nickname || s.account || '本地工作区'
   const t = threads.find((r) => r.id === id)
+  const currentReady = !!t && online.some(a => a.id === agentOf(t))
+  // Never silently switch an explicit choice if a provider disconnects
+  // while a project is being selected or its name is being edited.
+  const selectedAgent = agent ? online.find(a => a.id === agent)?.id : online[0]?.id
   // Resume just the selected history while the user reads or types. A
   // failure leaves history usable and the next send retries preparation.
   useEffect(() => {
-    if (id) void window.studio.invoke({ type: 'prepare', id }).catch(() => {})
-  }, [id])
+    if (currentReady) void window.studio.invoke({ type: 'prepare', id }).catch(() => {})
+  }, [id, currentReady])
   const [branch, setBranch] = useState('')
   useEffect(() => {
     let stale = false
     setBranch('')
-    if (id)
+    if (currentReady)
       void window.studio
         .invoke({ type: 'branch', id })
         .then((value) => {
@@ -487,7 +509,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
     return () => {
       stale = true
     }
-  }, [id, t?.status])
+  }, [id, t?.status, currentReady])
   const projects = Array.from(new Set(threads.map((x) => x.cwd)))
   const count = threads.filter(pending).length
   const [forking, setForking] = useState<string>()
@@ -497,14 +519,24 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   currentSession.current = id
   const open = React.useCallback((next: string) => {
     selectSchedule(undefined)
+    setHub(false)
+    previous.current = ''
+    localStorage.setItem(last, next)
     select(next)
     show('')
-  }, [])
+  }, [last])
   const close = () => show('')
+  const pickProject = (dir: string) => {
+    setCwd(dir)
+    const recent = threads.filter(x => x.cwd === dir).sort((a, b) => b.updated - a.updated)[0]
+    if (!explicitlyChosen.current && recent && online.some(a => a.id === agentOf(recent)))
+      setAgent(agentOf(recent))
+  }
   const create = (dir = '') => {
     setName('')
-    setAgent(s.agents?.find(a => a.id === 'codex')?.id ?? s.agents?.[0]?.id ?? 'codex')
-    setCwd(dir)
+    explicitlyChosen.current = false
+    setAgent(online[0]?.id)
+    pickProject(dir)
     show('create')
   }
   const rename = (x: Thread) => {
@@ -531,7 +563,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
 
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [])
+  }, [id, s.agents, threads])
   const stick = useRef(true)
   useEffect(() => {
     stick.current = true
@@ -620,7 +652,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
       className={'session ' + (x.id === id ? 'selected' : '')}
       onClick={() => open(x.id)}
     >
-      <Avatar id={x.id} />
+      <AgentMark id={agentOf(x)} />
       <span className="cut">{x.name}</span>
       {/* The open conversation already has a labeled status in the header. */}
       {x.id !== id && (
@@ -635,7 +667,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   )
   const choose = async () => {
     const path = await run({ type: 'workspace' })
-    if (path) setCwd(path)
+    if (path) pickProject(path)
   }
   // Capture the initiating session across native dialogs and FileReader callbacks.
   function addFiles(added: Picked[]) {
@@ -673,7 +705,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   }
   const confirm = async () => {
     if (modal === 'create') {
-      const next = await run({ type: 'create', name, cwd, ...(s.agents ? { agent } : {}) })
+      if (!selectedAgent) return
+      const next = await run({ type: 'create', name, cwd, agent: selectedAgent })
       if (next) {
         setFold(fold.filter((x) => x !== cwd))
         open(next)
@@ -830,6 +863,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               )
             })}
           </div>
+          <AgentLink count={online.length} manage={manage} />
           <div className="account row">
             {/* Both actions belong to this profile. Keep its full path available on hover. */}
             <Popup
@@ -895,7 +929,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           {/* The sidebar names the session. Keep the project and branch on one line here. */}
           {t ? (
             <h1 className="row session-heading" title={t.cwd} aria-label={t.name}>
-              <FileDirectoryIcon size={15} />
+              <AgentMark id={bound} />
               <span className="cut">{t.project}</span>
               {branch && (
                 <>
@@ -905,7 +939,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
               )}
             </h1>
           ) : (
-            <h1>工作台</h1>
+            <h1 className="row"><AppsIcon />工作台</h1>
           )}
           {t && (
             <button onClick={() => rename(t)} title="重命名">
@@ -931,55 +965,44 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             </div>
           )}
         </header>
-        {s.problem && <div className="error">{s.problem}</div>}
-        {!t ? (
+        {!t && (hub || !threads.length) ? (
+          <AgentHub s={s} run={run} create={() => create()}
+            back={previous.current ? () => open(previous.current) : undefined} />
+        ) : !t ? (
           <div className="board scroll">
-            {!threads.length ? (
-              <div className="empty">
-                <img src={logo} alt="" width={54} />
-                <h2>MaiStudio</h2>
-                <button className="primary" onClick={() => create()}>
-                  <PlusIcon />
-                  新建会话
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="entry heading">
-                  <span>会话名称</span>
-                  <span>账号 / 项目</span>
-                  <span>当前任务</span>
-                  <span>状态</span>
-                  <span>最近更新</span>
+            <div className="entry heading">
+              <span>会话名称</span>
+              <span>账号 / 项目</span>
+              <span>当前任务</span>
+              <span>状态</span>
+              <span>最近更新</span>
+            </div>
+            {[...threads]
+              .sort((a, b) => Number(pending(b)) - Number(pending(a)) || b.updated - a.updated)
+              .map((x) => (
+                <div className="entry" key={x.id}>
+                  <div className="row">
+                    <button className="cut" onClick={() => open(x.id)}>
+                      <AgentMark id={agentOf(x)} />
+                      <b className="cut">{x.name}</b>
+                    </button>
+                    <button className="edit" title="重命名" onClick={() => rename(x)}>
+                      <PencilIcon size={13} />
+                    </button>
+                  </div>
+                  <div className="cut">
+                    {s.account}
+                    <small title={x.cwd}>{x.project}</small>
+                  </div>
+                  <button className="cut" onClick={() => open(x.id)}>
+                    <span className="cut">{x.task || '—'}</span>
+                  </button>
+                  <button onClick={() => open(x.id)}>
+                    <StatusView t={x} retry={s.retrying?.[x.id]} compact />
+                  </button>
+                  <time>{relative(x.updated)}</time>
                 </div>
-                {[...threads]
-                  .sort((a, b) => Number(pending(b)) - Number(pending(a)) || b.updated - a.updated)
-                  .map((x) => (
-                    <div className="entry" key={x.id}>
-                      <div className="row">
-                        <button className="cut" onClick={() => open(x.id)}>
-                          <Avatar id={x.id} />
-                          <b className="cut">{x.name}</b>
-                        </button>
-                        <button className="edit" title="重命名" onClick={() => rename(x)}>
-                          <PencilIcon size={13} />
-                        </button>
-                      </div>
-                      <div className="cut">
-                        {s.account}
-                        <small title={x.cwd}>{x.project}</small>
-                      </div>
-                      <button className="cut" onClick={() => open(x.id)}>
-                        <span className="cut">{x.task || '—'}</span>
-                      </button>
-                      <button onClick={() => open(x.id)}>
-                        <StatusView t={x} retry={s.retrying?.[x.id]} compact />
-                      </button>
-                      <time>{relative(x.updated)}</time>
-                    </div>
-                  ))}
-              </>
-            )}
+              ))}
           </div>
         ) : (
           <div className="pane">
@@ -1140,18 +1163,22 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     </Popup>
                     {!target && (
                       <>
-                        <ApprovalPicker id={id} selection={s.approvals?.[id]} run={run} running={active(t)} />
-                        {(!ready || bound !== 'codex' || (s.agents?.length ?? 0) > 1) && (
-                          <small>{bound === 'codex' ? 'Codex' : 'Antigravity'}{!ready && ' · 未连接'}</small>
+                        {bound === 'codex' && ready && (
+                          <ApprovalPicker id={id} selection={s.approvals?.[id]} run={run} running={active(t)} />
                         )}
-                        <ModelPicker
+                        {(!ready || bound !== 'codex' || (s.agents?.length ?? 0) > 1) && (
+                          <button onClick={manage}>
+                            {bound === 'codex' ? 'Codex' : 'Antigravity'}{!ready && ' · 去连接'}
+                          </button>
+                        )}
+                        {bound === 'codex' && ready && <ModelPicker
                           models={models}
                           model={currentModel}
                           thread={t}
                           running={active(t)}
                           change={s.modelChanges?.[id]}
                           run={run}
-                        />
+                        />}
                       </>
                     )}
                     <button
@@ -1218,31 +1245,29 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         )}
       </main>
       {(modal === 'create' || modal === 'rename') && (
-        <Modal title={modal === 'create' ? '新建会话' : '重命名'} close={close}>
+        <Modal project={modal === 'create'} title={modal === 'create' ? '新建会话' : '重命名'} close={close}>
           {modal === 'create' && (
             <>
-              {s.agents && s.agents.length > 1 && (
-                <label>编程助手
-                  <select value={agent} onChange={e => setAgent(e.target.value as typeof agent)}>
-                    {s.agents.map(a => (
-                      <option key={a.id} value={a.id}>{a.id === 'codex' ? 'Codex' : 'Antigravity'}</option>
+              <div className="row project-choice">
+                <div className="row">
+                  <FileDirectoryIcon />
+                  <span className="cut" aria-hidden="true">{cwd.split(/[\\/]/).pop() || cwd || '选择项目'}</span>
+                  <select id="project" value={cwd} title={cwd} onChange={e => pickProject(e.target.value)}>
+                    <option value="">选择项目</option>
+                    {Array.from(new Set([...projects, ...(cwd ? [cwd] : [])])).map(d => (
+                      <option key={d} value={d}>{d}</option>
                     ))}
                   </select>
-                </label>
-              )}
-              <label>项目</label>
-              <select value={cwd} onChange={(e) => setCwd(e.target.value)}>
-                <option value="">选择项目</option>
-                {Array.from(new Set([...projects, ...(cwd ? [cwd] : [])])).map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-              <button className="outline" onClick={choose}>
-                <FileDirectoryIcon />
-                选择文件夹
-              </button>
+                </div>
+                <button className="outline" aria-label="选择文件夹" title="选择文件夹" onClick={choose}>
+                  <FileDirectoryOpenFillIcon size={19} />
+                </button>
+              </div>
+              <h3>编程助手</h3>
+              <AgentChoices s={s} run={run} agent={selectedAgent ?? agent ?? 'codex'} choose={choice => {
+                explicitlyChosen.current = true
+                setAgent(choice)
+              }} />
             </>
           )}
           <label>
@@ -1268,10 +1293,10 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             <button onClick={close}>取消</button>
             <button
               className="primary"
-              disabled={!name.trim() || (!cwd && modal === 'create')}
+              disabled={!name.trim() || ((!cwd || !selectedAgent) && modal === 'create')}
               onClick={confirm}
             >
-              {modal === 'create' ? '创建' : '保存'}
+              {modal === 'create' ? '创建会话' : '保存'}
             </button>
           </div>
         </Modal>
@@ -1311,13 +1336,10 @@ function App() {
     document.body.classList.toggle('fullscreen', !!snapshot?.fullScreen)
   }, [snapshot?.fullScreen])
   if (!snapshot) return null
-  const connected = snapshot.agents ? snapshot.agents.length > 0 : snapshot.codex === 'ready'
   return (
     <>
       {snapshot.login ? (
         <LoginPage login={snapshot.login} deviceName={snapshot.deviceName} run={run} />
-      ) : !connected ? (
-        <CodexLogin phase={snapshot.codex} problem={snapshot.problem} run={run} />
       ) : (
         <Workspace key={snapshot.account} s={snapshot} run={run} />
       )}

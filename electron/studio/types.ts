@@ -178,7 +178,15 @@ export type RetryStatus = { since: number } & (
   | { phase: 'network'; waits: number }
   | { phase: 'https' | 'unknown' }
 )
+export type GoogleStatus = {
+  phase: 'idle' | 'checking' | 'downloading' | 'authorizing' | 'ready' | 'unsupported'
+  installed: boolean
+  progress?: number
+  size?: string
+  error?: string
+}
 export type Snapshot = {
+  google?: GoogleStatus
   fullScreen: boolean
   codexHome?: string
   weekly?: WeeklyQuota
@@ -208,6 +216,8 @@ export type Action =
         | 'logout'
         | 'cancelModelLogin'
         | 'modelLogin'
+        | 'googleConnect'
+        | 'googleCancel'
         | 'workspace'
         | 'snapshot'
         | 'reconnect'

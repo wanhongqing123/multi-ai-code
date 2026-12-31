@@ -231,8 +231,8 @@ async function test() {
   const open = async (name) => {
     if (await page.locator('.session').count()) await page.getByTitle('在此项目新建会话').first().click()
     else {
-      await page.locator('.board').getByText('新建会话').click()
-      await page.getByText('选择文件夹').click()
+      await page.locator('.agent-hub').getByText('新建会话').click()
+      await page.getByRole('button', { name: '选择文件夹' }).click()
     }
     await page.locator('dialog input').fill(name)
     await page.locator('dialog .primary').click()
@@ -550,8 +550,8 @@ async function test() {
     console.log('Approved second installation')
     await other.locator('.account-avatar i.online').waitFor({ timeout: 60000 })
     assert.deepEqual(new Set((await devices()).devices.map((d) => d.device_id)), new Set([device, second]))
-    await other.locator('.board').getByText('新建会话').click()
-    await other.getByText('选择文件夹').click()
+    await other.locator('.agent-hub').getByText('新建会话').click()
+    await other.getByRole('button', { name: '选择文件夹' }).click()
     await other.locator('dialog input').fill('第二台电脑')
     await other.locator('dialog .primary').click()
     await page.getByTitle('协作会话').click()

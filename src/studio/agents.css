@@ -1,0 +1,249 @@
+/* Keep the assistant manager inside the existing resizable workbench. */
+.agent-link {
+  margin: 10px 15px 14px;
+  padding: 12px;
+  flex-shrink: 0;
+}
+.agent-link small, .agent-choices small, .agent-tile small {
+  color: #687b94;
+  font-size: 12px;
+}
+.agent-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.agent-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: #9aaabd;
+  border-radius: 100%;
+}
+.agent-state.online::before {
+  background: #039572;
+}
+.agent-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  flex: none;
+  border-radius: 30%;
+  background: #eef1f5;
+}
+.agent-mark.antigravity {
+  background: #eff5ff;
+}
+.agent-mark img {
+  display: block;
+  width: 64%;
+  height: 64%;
+}
+.agent-hub {
+  flex: 1;
+  display: flex;
+  padding: 32px 18px;
+  background: radial-gradient(ellipse 65% 51% at 50% 0%, #f0f6ff, white 90%);
+}
+.agent-hub > div {
+  margin: auto;
+  width: min(510px, 100%);
+  padding-bottom: 34px;
+  text-align: center;
+}
+.agent-hub > div > img {
+  filter: drop-shadow(0 6px 12px #2476ff20);
+}
+.agent-hub h2 {
+  font-size: 24px;
+  margin: 16px 0 29px;
+}
+.agent-tile {
+  text-align: left;
+  padding: 20px 21px;
+  min-height: 92px;
+  gap: 16px;
+  border: 1px solid #dfe6f0;
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 3px 10px #244b8506;
+  margin-bottom: 15px;
+}
+.agent-tile .agent-mark {
+  width: 46px;
+  height: 46px;
+}
+.agent-tile b {
+  font-weight: 600;
+  font-size: 17px;
+}
+.agent-tile small {
+  display: block;
+  font-size: 13px;
+  margin-top: 4px;
+}
+.agent-tile .warning {
+  color: #ba4323;
+}
+.agent-tile button {
+  min-width: 96px;
+  color: var(--blue);
+  background: #ecf3ff;
+  border-radius: 9px;
+  padding: 9px 15px;
+  justify-content: center;
+}
+.agent-tile button:hover {
+  background: #dceaff;
+}
+.agent-tile .push.row {
+  color: #078562;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.agent-tile .push svg, .choice-tick svg {
+  background: #12916b;
+  color: white;
+  border-radius: 100%;
+  padding: 2px;
+}
+.agent-hub > div > .row:last-child {
+  margin-top: 30px;
+  min-height: 44px;
+  justify-content: center;
+}
+.agent-hub .primary {
+  padding: 11px 24px;
+  border-radius: 10px;
+}
+.agent-tile progress {
+  max-width: 125px;
+  accent-color: var(--blue);
+}
+
+/* New chats bind a provider once. Connection and selection have separate
+   indicators so two green dots never look like a multi-select control. */
+dialog.new-chat {
+  width: min(506px, 94vw);
+  padding: 24px 30px 28px;
+}
+.new-chat h3, .new-chat label {
+  font-size: 14px;
+  font-weight: 600;
+  color: inherit;
+  margin: 20px 0 9px;
+}
+.new-chat > .row label {
+  margin: 0;
+}
+.new-chat .project-choice {
+  margin-top: 6px;
+}
+.project-choice > div {
+  flex: 1;
+  position: relative;
+}
+.project-choice > div > svg {
+  position: absolute;
+  left: 13px;
+  pointer-events: none;
+  color: #5b7190;
+}
+.new-chat select, .new-chat input, .new-chat .outline {
+  font-weight: 400;
+  border: 1px solid #d8e2ee;
+  border-radius: 10px;
+  height: 44px;
+}
+.new-chat select {
+  margin: 0;
+  padding-left: 38px;
+  color: transparent;
+  appearance: none;
+  text-overflow: ellipsis;
+}
+.project-choice .cut {
+  position: absolute;
+  left: 40px;
+  right: 35px;
+  pointer-events: none;
+}
+.project-choice > div::after {
+  content: '';
+  position: absolute;
+  right: 17px;
+  width: 7px;
+  height: 7px;
+  border: solid #627b9c;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  pointer-events: none;
+}
+.new-chat option {
+  color: #213249;
+}
+.new-chat input {
+  margin: 9px 0 0;
+}
+.new-chat .outline {
+  width: 44px;
+  flex: none;
+  padding: 0;
+  color: #547092;
+}
+.agent-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.agent-choices button {
+  border: 1px solid #d8e2ee;
+  padding: 16px 12px;
+  border-radius: 13px;
+  text-align: left;
+  min-height: 80px;
+}
+.agent-choices button[aria-pressed=true] {
+  border-color: var(--blue);
+  box-shadow: inset 0 0 0 .5px var(--blue);
+  background: #f1f7ff;
+}
+.agent-choices b {
+  display: block;
+  font-size: 15px;
+  margin-bottom: 5px;
+}
+.agent-choices small:not(.online) {
+  color: var(--blue);
+}
+.agent-choices .agent-mark {
+  width: 34px;
+  height: 34px;
+}
+.choice-tick {
+  display: flex;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #c1cfe0;
+}
+.choice-tick svg {
+  background: var(--blue);
+  width: 100%;
+  height: 100%;
+}
+.new-chat .actions {
+  margin-top: 28px;
+}
+.new-chat .actions button {
+  justify-content: center;
+  min-width: 82px;
+  padding: 10px 20px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.new-chat .actions button.primary {
+  min-width: 112px;
+  border-color: var(--blue);
+}

@@ -1,7 +1,5 @@
 import {
   CheckIcon,
-  CodeSquareIcon,
-  LinkExternalIcon,
   DeviceDesktopIcon,
   SyncIcon
 } from '@primer/octicons-react'
@@ -139,62 +137,6 @@ export function LoginPage({ login, deviceName, run }: Props) {
           {waiting && login.png && <img src={maiChat} alt="" width={24} height={24} />}
           <span>{hint}</span>
         </p>
-      </div>
-    </div>
-  )
-}
-
-// Keep the same compact shell during both login steps. No workspace or
-// composer is mounted while the account is still being resolved.
-export function CodexLogin({
-  phase,
-  problem,
-  run
-}: {
-  phase: import('../../electron/studio/types').CodexPhase
-  problem?: string
-  run: Props['run']
-}) {
-  const checking = phase === 'checking',
-    waiting = phase === 'authorizing',
-    lost = phase === 'disconnected'
-  return (
-    <div className="signin">
-      <StudioArt />
-      <div className="loginPanel auth-step">
-        <div className="auth-mark" aria-hidden="true">
-          {checking || waiting ? <i className="spinner" /> : <CodeSquareIcon size={30} />}
-        </div>
-        <h1 aria-live="polite">
-          {checking
-            ? '正在连接 Codex'
-            : lost
-              ? 'Codex 连接中断'
-              : waiting
-                ? '请在浏览器中登录'
-                : '登录 Codex'}
-        </h1>
-        {problem && <p role="alert">{problem}</p>}
-        {waiting ? (
-          <button className="outline" onClick={() => run({ type: 'cancelModelLogin' })}>
-            取消登录
-          </button>
-        ) : (
-          !checking && (
-            <button className="primary" onClick={() => run({ type: lost ? 'reconnect' : 'modelLogin' })}>
-              {lost ? (
-                '重新连接'
-              ) : (
-                <>
-                  使用 ChatGPT 继续 <LinkExternalIcon size={15} />
-                </>
-              )}
-            </button>
-          )
-        )}
-        <button className="back" onClick={() => run({ type: 'logout' })}>
-          返回 MaiStudio 登录
-        </button>
       </div>
     </div>
   )

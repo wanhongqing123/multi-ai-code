@@ -212,6 +212,11 @@ const server = createServer(async (req, res) => {
 const shot = async (n) => page.screenshot({ scale: 'css', path: join(root, n + '.png') })
 const start = async () => {
   const env = {
+    // Keep the Windows CLI and Electron data in the same disposable profile.
+    ...(process.platform === 'win32' ? {
+      SystemRoot: process.env.SystemRoot, COMSPEC: process.env.ComSpec, WINDIR: process.env.SystemRoot,
+      USERPROFILE: root, TEMP: root, TMP: root, APPDATA: root, LOCALAPPDATA: root
+    } : {}),
     PATH: process.env.PATH,
     USER: process.env.USER,
     HOME: root,
@@ -262,8 +267,8 @@ const open = async (name) => {
     await projectAdd.first().click()
     assert.equal(await page.locator('dialog select').inputValue(), project)
   } else {
-    await page.locator('.board').getByRole('button', { name: '新建会话' }).click()
-    await page.getByText('选择文件夹', { exact: true }).click()
+    await page.locator('.agent-hub').getByRole('button', { name: '新建会话' }).click()
+    await page.getByRole('button', { name: '选择文件夹' }).click()
   }
   await page.locator('dialog input').fill(name)
   await page.locator('dialog .primary').click()
@@ -337,24 +342,26 @@ const test = async () => {
     .update(JSON.stringify(['local', '本地工作区', request.device_id]))
     .digest('hex')
   const home = join(root, 'profiles', hash, 'codex')
-  // Reproduce the old race in a clean, unsigned profile. The renderer and
-  // IPC must both stay locked before the first account/read completes.
+  // Workspace browsing is account-scoped. Even after choosing a folder,
+  // neither provider may start a session before authentication succeeds.
   mkdirSync(join(home, '..'), { recursive: true })
   const legacy = join(home, '../workspace.json')
   writeFileSync(legacy, 'ignored legacy fixture')
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
-  const blocked = await page.evaluate(async () => {
-    const visible = !!document.querySelector('nav,textarea')
-    const rejected = await window.studio.invoke({ type: 'workspace' }).then(
-      () => false,
-      () => true
-    )
-    return !visible && rejected
-  })
-  assert(blocked)
-  await page.getByText('登录 Codex', { exact: true }).first().waitFor({ timeout: 45000 })
-  assert.equal(await page.locator('nav,textarea').count(), 0)
-  await shot('codex-login')
+  await page.getByText('连接编程助手', { exact: true }).waitFor({ timeout: 45000 })
+  await page.locator('.agent-tile').getByText('连接', { exact: true }).waitFor()
+  assert.equal(await page.locator('textarea').count(), 0)
+  await page.locator('nav').getByText('新建会话').click()
+  await page.getByRole('button', { name: '选择文件夹' }).click()
+  await page.locator('dialog input').fill('未授权')
+  assert(await page.locator('dialog .primary').isDisabled())
+  for (const agent of ['codex', 'antigravity']) {
+    assert(await page.evaluate(({ agent, cwd }) =>
+      window.studio.invoke({ type: 'create', agent, cwd, name: '未授权' }).then(() => false, () => true),
+    { agent, cwd: project }))
+  }
+  await page.locator('dialog [aria-label="关闭"]').click()
+  await shot('workbench')
   await app.close()
   scanned = false
   await start()
@@ -371,6 +378,13 @@ const test = async () => {
   assert.equal(await page.locator('aside .brand img').count(), 0)
   assert.equal(await page.locator('aside .brand').innerText(), 'MaiStudio')
   await open('消息队列修复')
+  // Managing a second provider must leave the open chat and draft intact.
+  await page.locator('textarea').fill('未发送草稿')
+  await page.locator('.agent-link').click()
+  await page.locator('.agent-hub').getByText('已连接', { exact: true }).waitFor()
+  await page.getByText('返回会话').click()
+  assert.equal(await page.locator('textarea').inputValue(), '未发送草稿')
+  await page.locator('textarea').fill('')
   {
     // Drag the left portion of the upper border (not just the center mark).
     // Keep the draft and bottom toolbar fixed, including after a full remount.
@@ -447,7 +461,7 @@ const test = async () => {
   await page.getByTitle('展开侧栏').click()
   await page.getByTitle('收起工作区').click()
   await page.getByTitle('展开工作区').click()
-  // The owner badge is separate from the per-session robot icons.
+  // The owner badge is separate from the per-session assistant icons.
   assert.equal(await page.locator('.account-avatar').innerText(), '本')
   // There is one account menu, no separate settings modal. Check the
   // isolated profile path without opening Finder on the developer's desktop.
@@ -793,9 +807,9 @@ const test = async () => {
   // The visual title shows project context, with the session name kept for screen readers.
   const heading = page.locator('header .session-heading')
   assert.equal(await heading.getAttribute('aria-label'), '扫码登录')
-  assert.equal(await heading.locator('span').first().innerText(), 'sample')
+  assert.equal(await heading.locator('.cut').first().innerText(), 'sample')
   assert(!(await heading.innerText()).includes('扫码登录'))
-  assert.equal(await page.locator('.session.selected .bot').count(), 1)
+  assert.equal(await page.locator('.session.selected .agent-mark.codex').count(), 1)
   await shot('chat')
   await checkTextAlignment()
   await page.getByTitle('收起工作区').click()

@@ -47,6 +47,7 @@ for (let i = 0; i < count; i++) {
       id: jobId + '/a',
       kind: 'assistant',
       phase: 'final_answer',
+      timestamp: Date.now() - (count - i) * 60000,
       turnDurationMs: 2300,
       text:
         '**验证结果 ' +
@@ -156,6 +157,9 @@ app
       await next()
       record('scrollMs', scroll)
       await next()
+      // Appending commentary must neither duplicate nor remount historical clocks.
+      const clocks = document.querySelectorAll('article .reply-footer time')
+      if (clocks.length !== users - 1) throw Error('Missing reply timestamp')
       const n = document.querySelectorAll('article .prose').length
       for (let i = 0; i < 10; i++) {
         const start = performance.now()
@@ -164,6 +168,9 @@ app
         update.push(performance.now() - start)
       }
       record('appendMs', update)
+      const current = document.querySelectorAll('article .reply-footer time')
+      if (current.length !== clocks.length || [...clocks].some((el, i) => el !== current[i]))
+        throw Error('Unexpected reply timestamp update')
       if (!details.open || !details.isConnected) throw Error('Disclosure reset by update')
       if (panel.scrollTop > 1 || el.value !== '字'.repeat(13)) throw Error('scroll or draft lost')
       panel.scrollTop = panel.scrollHeight

@@ -1659,11 +1659,21 @@ article .patch pre span {
   transform: rotate(180deg);
 }
 
-/* Reserve the small trigger footprint so showing the menu never shifts history. */
-.reply-actions {
+/* Reserve one line even before the fork action becomes available. */
+.reply-footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
   width: fit-content;
   margin: -5px 0 12px;
   color: #737d8e;
+}
+.reply-footer time {
+  color: #8b8f95;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
 }
 .reply-actions > button {
   width: 28px;

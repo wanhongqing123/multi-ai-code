@@ -783,7 +783,9 @@ const test = async () => {
   assert(toolReceived)
   // Verify several turns, including a tool call, without repeating the session
   // name or avatar. Keep the sender on the original bubble after restart.
-  assert.equal(await page.locator('article .author, article .bot, article time').count(), 0)
+  assert.equal(await page.locator('article .author, article .bot, article time:not(.reply-footer > time)').count(), 0)
+  // B, C, D and T each have one final answer. Commands and bubbles have none.
+  assert.equal(await page.locator('article .reply-footer > time').count(), 4)
   const received = page.locator('article .bubble').filter({ hasText: 'CASE_C' })
   assert.equal(await received.innerText(), 'CASE_C')
   assert.equal(await received.getAttribute('title'), '消息队列修复')
@@ -1052,11 +1054,18 @@ const test = async () => {
   const forkParent = page.locator('.projects .session').filter({ hasText: '扫码登录', hasNotText: '分支' }).first()
   await forkParent.click()
   await page.locator('footer textarea').fill('原会话草稿')
+  // The timestamp belongs to the original answer, even when copied to a fork.
+  const time = page.locator('.reply-footer:has(.reply-actions) time').first()
+  await time.waitFor()
+  assert.match(await time.innerText(), /^星期[日一二三四五六] \d{1,2}:\d{2}$/)
+  const originalInstant = await time.getAttribute('datetime')
+  assert(Number.isFinite(Date.parse(originalInstant)))
   await page.getByRole('button', { name: '更多回复操作' }).first().click()
   await page.getByText('分支到新聊天', { exact: true }).click()
   await page.locator('.session.selected').filter({ hasText: '扫码登录 · 分支' }).waitFor({ timeout: 90000 })
   assert.equal(await page.locator('footer textarea').inputValue(), '')
   await ok('B')
+  assert.equal(await time.getAttribute('datetime'), originalInstant)
   assert.equal(await page.getByText('OK_D', { exact: true }).count(), 0)
   await input('Y')
   await ok('Y')

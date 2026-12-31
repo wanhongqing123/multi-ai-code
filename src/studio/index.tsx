@@ -50,7 +50,7 @@ import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
 import { DeviceIndicator } from './DeviceIndicator'
 import { DeliveryStatus, TaskOrigin, TaskQueue } from './TaskQueue'
 import { Timeline } from './Activity'
-import { sameItem, showThinking } from './transcript'
+import { replyTime, sameItem, showThinking } from './transcript'
 import { LoginPage, CodexLogin } from './Login'
 import { RetryHint, retryLabel, retryTitle } from './RetryHint'
 
@@ -210,9 +210,27 @@ function isPeerReply(item: Item) {
   return item.kind === 'peer' && item.link?.direction !== 'out' && item.source !== 'local'
 }
 
+// Fork eligibility can change after a turn ends. Keep the timestamp visible
+// independently and avoid reformatting old replies on each workspace update.
+const ReplyFooter = React.memo(function ReplyFooter({ message, timestamp, busy, fork }: {
+  message: string
+  timestamp?: number
+  busy: boolean
+  fork?: (message: string) => void
+}) {
+  const time = replyTime(timestamp)
+  if (!time && !fork) return null
+  return (
+    <div className="reply-footer">
+      {fork && <ReplyActions message={message} busy={busy} fork={fork} />}
+      {time && <time dateTime={time.iso} title={time.title}>{time.label}</time>}
+    </div>
+  )
+})
+
 // Open below the action to keep the selected reply visible, unless
 // there is too little space left at the bottom of the conversation.
-const ReplyActions = React.memo(function ReplyActions({ message, busy, fork }: {
+function ReplyActions({ message, busy, fork }: {
   message: string
   busy: boolean
   fork: (message: string) => void
@@ -241,7 +259,7 @@ const ReplyActions = React.memo(function ReplyActions({ message, busy, fork }: {
       )}
     </Popup>
   )
-})
+}
 
 const Transcript = React.memo(function Transcript({ item, thread, connected = false, run, position }: {
   position?: number
@@ -723,8 +741,15 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       item={item} thread={id} connected={s.connected} run={run}
                       position={positions.get(item.id)}
                     />
-                    {points.has(item.id) &&
-                      <ReplyActions busy={forking === item.id} message={item.id} fork={fork} />}
+                    {item.kind === 'assistant' && item.status === 'completed' &&
+                      (!item.phase || item.phase === 'final_answer') && (
+                        <ReplyFooter
+                          message={item.id}
+                          timestamp={item.timestamp}
+                          busy={forking === item.id}
+                          fork={points.has(item.id) ? fork : undefined}
+                        />
+                      )}
                   </React.Fragment>
                 )
               }

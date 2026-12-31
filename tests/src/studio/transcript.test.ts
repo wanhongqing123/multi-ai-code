@@ -1,12 +1,25 @@
 import { expect, it } from 'vitest'
 import type { Item } from '../../../electron/studio/types'
-import { activitySummary, elapsed, sameItem, transcriptItems, transcriptTurns } from '../../../src/studio/transcript'
+import {
+  activitySummary, elapsed, replyTime, sameItem, transcriptItems, transcriptTurns
+} from '../../../src/studio/transcript'
 
 const reply = (id: string, status?: string, text = 'same'): Item => ({
   kind: 'assistant',
   id,
   status,
   text
+})
+
+// Construct local dates so the weekday and the UTC instant are checked in
+// the same timezone as the renderer, including Sunday and midnight.
+it('labels reply times with a local weekday and clock and keeps the full instant', () => {
+  const date = new Date(2026, 11, 28, 20, 4, 3)
+  expect(replyTime(date.getTime())).toEqual({
+    label: '星期一 20:04', title: '2026年12月28日 星期一 20:04:03', iso: date.toISOString()
+  })
+  expect(replyTime(new Date(2027, 0, 3, 0, 5).getTime())?.label).toBe('星期日 0:05')
+  for (const value of [undefined, 0, -1, NaN, Infinity, 1e20]) expect(replyTime(value)).toBeUndefined()
 })
 
 it('reuses cloned text rows without hiding status, content or attachment updates', () => {

@@ -10,6 +10,22 @@ export function sameItem(a: Item, b: Item) {
     fields.every(key => Object.hasOwn(b, key) && a[key] === b[key])
 }
 
+// Use the stored instant and the viewer's local calendar. Old transcripts
+// without a usable timestamp must never appear to have been answered now.
+export function replyTime(timestamp?: number) {
+  if (!timestamp || timestamp < 0) return
+  const date = new Date(timestamp)
+  if (!Number.isFinite(date.getTime())) return
+  const weekday = '星期' + '日一二三四五六'[date.getDay()]
+  const clock = date.getHours() + ':' + String(date.getMinutes()).padStart(2, '0')
+  const day = date.getFullYear() + '年' + (date.getMonth() + 1) + '月' + date.getDate() + '日'
+  return {
+    label: weekday + ' ' + clock,
+    title: day + ' ' + weekday + ' ' + clock + ':' + String(date.getSeconds()).padStart(2, '0'),
+    iso: date.toISOString()
+  }
+}
+
 // A transient wait between visible events, never a stored transcript item.
 // A steer can follow a final answer in the same run. Parallel tools that
 // started before the steer still own their existing activity indicators.

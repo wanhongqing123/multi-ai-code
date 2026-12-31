@@ -144,6 +144,21 @@ export function parse(wire: string, sender: string, self: Identity, file?: Incom
 export const tools = [
   {
     type: 'function',
+    name: 'studio_send_message',
+    description:
+      'Send text or Markdown now to the owner’s MaiChat in this session, only when the user requests it. ' +
+      'Ordinary answers sync automatically. Identical text in this turn reuses the same message. ' +
+      'queued means pending automatic retry, accepted means server acceptance only, never phone read. ' +
+      'Do not repeat the sent body in your answer. Use studio_send_file for attachments.',
+    inputSchema: {
+      type: 'object',
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+      additionalProperties: false
+    }
+  },
+  {
+    type: 'function',
     name: 'studio_send_file',
     description:
       'Send a workspace file or current-thread generated image directly to the owner’s MaiChat phone. ' +

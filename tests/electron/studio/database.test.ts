@@ -742,3 +742,47 @@ it.each(['retry', 'deleted', 'reauthorized'])('recovers a queued generated image
   expect(entries.at(-1).event).toBe(scenario === 'retry' ? 'accepted' : 'rejected')
   expect(new Set(entries.map(e => e.frame)).size).toBe(1)
 })
+
+// An offline notification is a durable desktop reply, not a new owner
+// request. Recovery must reuse every ID and never execute the prompt again.
+it('replays one long Markdown notification with its original IDs after restart', async () => {
+  const path = folder()
+  const { h } = start(path)
+  const t = h.thread(h.create('/workspace', 'notice'))
+  await h.input(t, 'private request')
+  await flush()
+  const text = '## 构建成功 🌳\n'.repeat(800)
+  const receipt = await h.sendMessage(t, text)
+  expect(receipt.status).toBe('queued')
+  finish(h, t.id, text)
+  const pending = h.data.mail.pending
+  expect(pending.length).toBeGreaterThan(2)
+  expect(pending.at(-1)?.id).toBe(receipt.messageId)
+  expect(pending.filter(p => p.kind === 'result')).toHaveLength(1)
+  dbs.pop()!.close()
+  const restored = start(path)
+  const sent: Json[] = []
+  restored.h.box.attach({ close() {}, async send(_, wire) {
+    const packet = JSON.parse(wire)
+    if (packet.replyTo) sent.push(packet)
+  } })
+  restored.h.box.onlineChanged(true)
+  await flush()
+  expect(sent.map(p => p.id)).toEqual(pending.map(p => p.id))
+  expect(sent.slice(0, -1).map(p => JSON.parse(p.text).parts[0].text).join('')).toBe(text)
+  expect(restored.calls).toHaveLength(0)
+})
+
+// A failed SQLite transaction must not resurface as a ghost notification
+// when another turn later persists the same workspace.
+it('discards the unsaved batch while preserving earlier queued notifications', async () => {
+  const path = folder()
+  const { db, h } = start(path)
+  const t = h.thread(h.create('/workspace', 'notice'))
+  const first = await h.sendMessage(t, 'saved')
+  vi.spyOn(db, 'save').mockImplementationOnce(() => { throw Error('disk full') })
+  await expect(h.sendMessage(t, 'unsaved'.repeat(2000))).rejects.toThrow('disk full')
+  h.create('/other', 'forces a commit')
+  dbs.pop()!.close()
+  expect(start(path).h.data.mail.pending).toMatchObject([{ id: first.messageId, text: 'saved' }])
+})

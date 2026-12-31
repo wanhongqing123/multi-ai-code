@@ -17,6 +17,7 @@ import { prepareExtras, type NativeEntry } from './additions'
 import { prepareSchedule, describeSchedule, scheduleHelp, scheduleToolRequest, specification } from './schedules'
 import { nextOccurrence, scheduleLabel } from './scheduleTime'
 import type { Schedule, ScheduleRequest } from './types'
+import type { MessageDelivery } from './messageDelivery'
 import { Mailbox, mail, type Mail } from './mailbox'
 import { checkText, contactAddress, phone, same, type Packet } from './protocol'
 import type { StudioPreferences } from './preferences'
@@ -107,6 +108,9 @@ export class Studio {
   // Confirmations are restored only from protected host preferences,
   // never from a workspace, incoming message or model argument.
   readonly approvals = new Map<string, ApprovalMode>()
+  // A steer shares its native job. Keep the original receipts for exact
+  // repeats in either order without suppressing an unrelated later turn.
+  private deliveries = new WeakMap<Job, Map<string, MessageDelivery>>()
   private live = new WeakMap<Job, LiveSettings>()
   // Never persist a request to continue. Losing the connection or restarting
   // Studio must not replay an interrupted task.
@@ -946,7 +950,12 @@ export class Studio {
     for (const packet of job.joined ?? []) terminal(packet, '已合并到本轮处理')
     const text = job.answer || '已完成'
     const owner = phoneFor(job)
-    if (owner) terminal(owner, text, (job.commentarySeq ?? 0) + 1)
+    if (owner) {
+      // A separate desktop notification cannot close the phone's input.
+      // Return its terminal receipt without sending the same body twice.
+      const duplicate = this.deliveries.get(job)?.get(text)?.explicit
+      terminal(owner, duplicate ? '已完成' : text, (job.commentarySeq ?? 0) + 1)
+    }
     if (job.origin && !same(job.origin.from, phone)) {
       // A mixed turn has no reliable per-author output boundaries.
       const receipt = '本轮有用户追加，已完成处理，完整回复保留在原会话'
@@ -1114,6 +1123,32 @@ export class Studio {
     }
     return studioFile(t, name, this.codexHome)
   }
+  private rememberText(job: Job, text: string, receipt: MessageDelivery | void) {
+    if (!receipt) return
+    let sent = this.deliveries.get(job)
+    if (!sent) {
+      sent = new Map()
+      this.deliveries.set(job, sent)
+    }
+    sent.set(text, receipt)
+  }
+  // Use the same owner-only result route as automatic desktop answers. A
+  // fresh group never consumes a future final answer or a phone input ID.
+  async sendMessage(t: Thread, text: string) {
+    const job = this.data.active[t.id]
+    const im = this.self.im
+    if (this.thread(t.id) !== t || !this.ready(agentOf(t))) throw Error('请求已失效')
+    if (job?.origin && !same(job.origin.from, phone)) throw Error('协作任务不可转发消息')
+    if (!im?.human || !im.transport || im.expires <= Date.now()) throw Error('请先连接 MaiChat')
+    if (typeof text !== 'string' || !text.trim() || text.includes('\0') || Buffer.byteLength(text) > 256 * 8000)
+      throw Error('消息为空、过长或包含无效字符')
+    const prior = job && this.deliveries.get(job)?.get(text)
+    const receipt = prior || this.box.desktopText(t.id, randomUUID(), 1, text)
+    if (!receipt) throw Error('消息未能加入 MaiChat 发送队列')
+    receipt.explicit = true
+    if (job) this.rememberText(job, text, receipt)
+    return receipt.report(this.box.connected, !!prior)
+  }
   async share(t: Thread, name?: string, job?: Job) {
     if (!this.box.connected) throw Error('请先连接 MaiChat')
     // Only the manual + menu omits a name. Never fall back to a desktop
@@ -1130,6 +1165,13 @@ export class Studio {
     const result = (value: unknown, success = true) =>
       reply({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] })
     try {
+      if (p.tool === 'studio_send_message') {
+        // The owner and thread are host-selected, including scheduled runs.
+        if (!p.arguments || Object.keys(p.arguments).some(key => key !== 'text'))
+          throw Error('只允许指定消息正文')
+        const delivery = await this.sendMessage(t, p.arguments.text)
+        return result(delivery, delivery.status !== 'failed')
+      }
       if (p.tool === 'studio_send_file') {
         if (job.scheduleId || (job.origin && !same(job.origin.from, phone))) throw Error('不允许自动转发附件')
         const name = p.arguments?.name
@@ -1504,6 +1546,7 @@ export class Studio {
         this.commandDetails.remember({ device: this.self.device, grant, session: t.id,
           turn: origin.id, item: part.id }, next.title ?? '', raw.aggregatedOutput ?? next.text)
       }
+      const sent = next.kind === 'assistant' && this.deliveries.get(job)?.get(next.text)?.explicit
       // Publish one immutable step per completed native item, never a delta.
       // A premature completion with an active status cannot produce a file
       // snapshot. The shared wire declaration permits only terminal states.
@@ -1523,15 +1566,16 @@ export class Studio {
         }
         if (origin) this.box.publish(origin, step)
         else this.box.desktopFile(step)
-      } else if (origin && seq && part) {
-        this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))
+      } else if (origin && seq && part && !sent) {
+        const delivery = this.box.publish(origin, snapshot(origin.to.session, origin.id, part, seq))
+        if (publicText) this.rememberText(job, next.text, delivery)
       }
       // Locally generated public text must survive an offline owner. Only
       // completed assistant text crosses this path. Structured file changes
       // above have a separate route. A phone follow-up already owns the
       // reply, even if the job was initially submitted on this machine.
       if (!origin && (!job.origin || job.origin.from.device === this.self.device) &&
-          next.kind === 'assistant' && completed && this.self.im &&
+          next.kind === 'assistant' && completed && this.self.im && !sent &&
           (publicText || next.phase == null || next.phase === 'final_answer')) {
         // The relay reserves one terminal slot per desktop reply. Keep all
         // parts together, then start a new group for any subsequent output.
@@ -1539,7 +1583,8 @@ export class Studio {
         const replyId = job.desktopReplyId ?? job.id
         deliveryLog(publicText ? 'intermediate' : 'final', { job: job.id, group: 'desktop-' + replyId })
         if (!publicText) job.desktopReplyId = randomUUID()
-        this.box.desktopText(t.id, replyId, reserve(), next.text, publicText ? id : undefined)
+        const delivery = this.box.desktopText(t.id, replyId, reserve(), next.text, publicText ? id : undefined)
+        this.rememberText(job, next.text, delivery)
       }
       // A completed message is durable even if the process stops before turn/completed.
       if (method === 'item/completed') this.persist()

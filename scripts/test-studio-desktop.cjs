@@ -106,6 +106,7 @@ const server = createServer(async (req, res) => {
     assert.deepEqual(tools.sort(), [
       'studio_schedule',
       'studio_send_file',
+      'studio_send_message',
       'studio_session_fork',
       'studio_session_inbox',
       'studio_session_list',

@@ -1536,3 +1536,121 @@ it('accepts a MaiChat schedule decision once, scoped to the owner, grant and ori
   expect(calls.map(c => c.method)).toEqual(['thread/start', 'turn/start'])
   h.close()
 })
+
+// The caller supplies content only. Use the production dispatch path so the
+// active turn, dynamic tool list and authenticated envelope are all exercised.
+describe('studio_send_message', () => {
+  function send(h: Studio, id: string, text: unknown, extra = {}) {
+    return new Promise<Json>(resolve => h.receive('item/tool/call', {
+      threadId: h.thread(id).threadId, turnId: h.data.active[id].turn,
+      tool: 'studio_send_message', arguments: { text, ...extra }
+    }, value => resolve(value as Json), 1))
+  }
+  const receipt = (reply: Json) => JSON.parse(reply.contentItems[0].text)
+  it('sends Markdown before completion, coalesces exact echoes and allows a later turn', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/project', 'A')
+    await h.input(h.thread(id), 'notify')
+    await tick()
+    const text = '**构建成功**\n\n- 用时 20 分钟'
+    const [first, again] = await Promise.all([send(h, id, text), send(h, id, text)])
+    expect(first.success).toBe(true)
+    expect(calls[0].p.dynamicTools.find((tool: Json) => tool.name === 'studio_send_message'))
+      .toMatchObject({ inputSchema: { required: ['text'], additionalProperties: false } })
+    const results = () => messages.filter(p => p.kind === 'result')
+    expect(results()).toHaveLength(1)
+    expect(results()[0]).toMatchObject({
+      from: h.box.addr(id), to: phone, text, replyTo: expect.stringMatching(/^desktop-/)
+    })
+    expect(receipt(first)).toMatchObject({ messageId: results()[0].id, status: 'accepted' })
+    expect(receipt(again)).toMatchObject({ messageId: results()[0].id, duplicate: true })
+    done(h, id, text)
+    await tick()
+    expect(results()).toHaveLength(1)
+    await h.input(h.thread(id), 'again')
+    await tick()
+    await send(h, id, text)
+    done(h, id, 'different')
+    await tick()
+    expect(results().map(p => p.text)).toEqual([text, text, 'different'])
+    h.close()
+  })
+  it('reuses prior automatic text and preserves the phone terminal on an identical final', async () => {
+    const h = start()
+    observe(h)
+    const id = h.create('/project', 'A')
+    const input = frame(phone, h.box.addr(id), 'input', 'notify')
+    h.box.receive('A', encode(input))
+    await tick()
+    const emit = (item: string, text: string) => h.receive('item/completed', {
+      threadId: h.thread(id).threadId, turnId: h.data.active[id].turn,
+      item: { type: 'agentMessage', phase: 'commentary', id: item, text }
+    })
+    emit('one', 'first')
+    expect(receipt(await send(h, id, 'first'))).toMatchObject({ duplicate: true })
+    await send(h, id, 'second')
+    emit('two', 'second')
+    done(h, id, 'second')
+    await tick()
+    expect(messages.filter(p => p.kind === 'result').map(p => p.text)).toEqual(['second', '已完成'])
+    expect(messages.some(p => p.kind === 'result' && p.replyTo === input.id)).toBe(true)
+    expect(messages.filter(p => p.kind === 'progress' && p.text.includes('second'))).toHaveLength(0)
+    h.close()
+  })
+  it('rejects address overrides, invalid bodies, expired identities and delegated requests', async () => {
+    const h = start()
+    const id = h.create('/project', 'A')
+    await h.input(h.thread(id), 'notify')
+    await tick()
+    for (const body of [' ', 123, 'x\0x', 'x'.repeat(2100000)])
+      expect((await send(h, id, body)).success).toBe(false)
+    expect((await send(h, id, 'private', { device: 'C' })).success).toBe(false)
+    h.self.im!.expires = 1
+    expect((await send(h, id, 'private')).success).toBe(false)
+    h.self.im!.expires = Date.now() + 60000
+    h.data.active[id].origin = frame({ device: 'C', session: 'peer' }, h.box.addr(id), 'input', 'request')
+    expect((await send(h, id, 'private')).success).toBe(false)
+    expect(h.data.mail.pending).toHaveLength(0)
+    h.close()
+  })
+  it('allows a configured schedule to notify the owner but never chooses another thread', async () => {
+    const h = start()
+    const t = h.thread(h.create('/project', 'A'))
+    const schedule = h.schedule(t, {
+      operation: 'create', name: '检查', prompt: '通知手机', days: [1], time: '09:00', timeZone: 'Asia/Shanghai'
+    })
+    h.tick(schedule.nextRun!)
+    await tick()
+    expect(h.data.active[t.id].scheduleId).toBe(schedule.id)
+    expect(receipt(await send(h, t.id, '报告'))).toMatchObject({ status: 'queued' })
+    expect(h.data.mail.pending).toMatchObject([{ from: h.box.addr(t.id), to: phone, text: '报告' }])
+    h.close()
+  })
+  it('reports rejection and leaves a transient failure queued with its original ID', async () => {
+    const h = start()
+    const id = h.create('/project', 'A')
+    await h.input(h.thread(id), 'notify')
+    await tick()
+    h.box.attach({ close() {}, async send(user, data) {
+      const p = JSON.parse(data)
+      if (p.kind !== 'result') return
+      expect(user).toBe('A')
+      messages.push(p)
+      if (p.text === 'refused') throw new DeliveryRejected()
+      throw Error('temporary')
+    } })
+    h.box.onlineChanged(true)
+    const rejected = await send(h, id, 'refused')
+    expect(rejected.success).toBe(false)
+    expect(receipt(rejected).status).toBe('failed')
+    const pending = receipt(await send(h, id, 'retry'))
+    expect(pending.status).toBe('queued')
+    h.box.detach()
+    observe(h)
+    await tick()
+    expect(messages.filter(p => p.text === 'retry').map(p => p.id)).toEqual([pending.messageId, pending.messageId])
+    expect(receipt(await send(h, id, 'retry')).status).toBe('accepted')
+    h.close()
+  })
+})

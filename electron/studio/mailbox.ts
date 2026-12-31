@@ -1,3 +1,4 @@
+import { MessageDelivery } from './messageDelivery'
 import { deliveryLog } from './deliveryLog'
 import type { WorkstationSubscription } from './workstation'
 import type { ConversationSnapshot } from '../conversation/MaiConversationWire'
@@ -47,6 +48,7 @@ const desktopId = /^desktop-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{
 export class Mailbox {
   private remote = new Map<string, Map<string, Contact>>()
   private requests = new Map<string, { id: string; entries: Map<string, Contact> }>()
+  private deliveries = new WeakMap<Delivery, MessageDelivery>()
   private sending = false
   private transport?: WorkstationSubscription
   private online = false
@@ -155,7 +157,7 @@ export class Mailbox {
     }
     if (part.kind !== 'text') return
     const packets = commentaryFrames(input, step.id, step.seq, part.text)
-    if (packets.length) return this.enqueueRemote(packets)
+    if (packets.length) return this.enqueueText(packets)
     this.commentaryFailed(input.to.session, '中间回复过长，未发送到手机')
     this.persist()
   }
@@ -193,11 +195,9 @@ export class Mailbox {
         packets = longAnswerFrames(context, seq, text)
       }
     }
-    if (packets.length) this.enqueueRemote(packets)
-    else {
-      deliveryLog('oversize', { group })
-      this.commentaryFailed(session, '回复过长，未能同步至 MaiChat')
-    }
+    if (packets.length) return this.enqueueText(packets)
+    deliveryLog('oversize', { group })
+    this.commentaryFailed(session, '回复过长，未能同步至 MaiChat')
   }
   private commentaryFailed(session: string, text: string, packet?: Packet) {
     const thread = this.threads.find((t) => t.id === session)
@@ -474,19 +474,33 @@ export class Mailbox {
     file.frame.id = p.id
     await transport.sendFile(file)
   }
-  private enqueueRemote(packets: Delivery[]) {
+  private enqueueText(packets: Packet[]) {
+    const receipt = new MessageDelivery(packets[packets.length - 1].id)
+    this.enqueueRemote(packets, receipt)
+    return receipt
+  }
+  private enqueueRemote(packets: Delivery[], receipt?: MessageDelivery) {
     // Persist the entire batch alongside the local history before the
     // first send. Capture only public grant IDs, never bearer credentials.
     const im = this.self.im
+    const start = this.state.pending.length
     for (const p of packets) {
-      this.state.pending.push({
+      const entry = {
         ...p,
         via: im?.transport,
         sourceGrant: im?.grant_id,
         targetGrant: im?.grants?.[p.to.device]
-      })
+      }
+      this.state.pending.push(entry)
+      if (receipt) this.deliveries.set(entry, receipt)
     }
-    this.persist()
+    try {
+      this.persist()
+    } catch (error) {
+      // A failed explicit send must not escape on the next successful save.
+      if (receipt) this.state.pending.splice(start)
+      throw error
+    }
     for (const packet of packets) deliveryLog('queued', { packet, depth: this.state.pending.length })
     void this.flush()
   }
@@ -520,7 +534,9 @@ export class Mailbox {
     this.sending = true
     try {
       while (this.connected && this.state.pending.length) {
-        const { via, sourceGrant, targetGrant, ...p } = this.state.pending[0]
+        const entry = this.state.pending[0]
+        const receipt = this.deliveries.get(entry)
+        const { via, sourceGrant, targetGrant, ...p } = entry
         const im = this.self.im!
         let rejected = false
         const start = performance.now()
@@ -546,7 +562,10 @@ export class Mailbox {
           // This is a relay acceptance only. The phone may still be offline.
           deliveryLog('accepted', { packet: p, ms: Math.round(performance.now() - start) })
         } catch (error) {
-          if (this.closed || !(error instanceof DeliveryRejected)) throw error
+          if (this.closed || !(error instanceof DeliveryRejected)) {
+            receipt?.update(p.id, 'queued')
+            throw error
+          }
           rejected = true
           deliveryLog('rejected', { packet: p, ms: Math.round(performance.now() - start) })
           if (p.kind === 'progress') {
@@ -576,6 +595,7 @@ export class Mailbox {
             this.track(thread, item)
           }
         }
+        receipt?.update(p.id, rejected ? 'failed' : 'accepted')
         this.state.pending.shift()
         this.persist()
       }

@@ -141,7 +141,7 @@ export function parse(wire: string, sender: string, self: Identity, file?: Incom
 
 // Only a user turn may invoke a new collaboration. Agent results go to the
 // initiating session's inbox and do not recursively start another model turn.
-export const tools = [
+export const communicationTools = [
   {
     type: 'function',
     name: 'studio_send_message',
@@ -173,18 +173,6 @@ export const tools = [
   },
   {
     type: 'function',
-    name: 'studio_session_fork',
-    description: 'List recent completed fork points or create an independent chat through the chosen message. ' +
-      'Only create on explicit request. Does not start a task or change files.',
-    inputSchema: {
-      type: 'object',
-      properties: { operation: { enum: ['list', 'create'], type: 'string' }, message: { type: 'string' } },
-      required: ['operation'],
-      additionalProperties: false
-    }
-  },
-  {
-    type: 'function',
     name: 'studio_session_list',
     description: 'List contactable MaiStudio sessions under this owner.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
@@ -205,6 +193,24 @@ export const tools = [
     name: 'studio_session_inbox',
     description: 'Read collaboration replies for this session only.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  }
+]
+
+// All providers share this communication catalog. Keep native-only
+// operations out of the portable tool transport.
+export const tools = [
+  ...communicationTools,
+  {
+    type: 'function',
+    name: 'studio_session_fork',
+    description: 'List recent completed fork points or create an independent chat through the chosen message. ' +
+      'Only create on explicit request. Does not start a task or change files.',
+    inputSchema: {
+      type: 'object',
+      properties: { operation: { enum: ['list', 'create'], type: 'string' }, message: { type: 'string' } },
+      required: ['operation'],
+      additionalProperties: false
+    }
   },
   {
     type: 'function',

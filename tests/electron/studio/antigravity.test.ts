@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { encode, frame, phone } from '../../../electron/studio/protocol'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { spawn } from 'node:child_process'
@@ -24,7 +28,8 @@ function fixture() {
     const { id, method } = p
     packets.push(p)
     if (method === 'initialize') {
-      send({ id, result: { protocolVersion: 1, authMethods: [{ id: 'oauth-personal' }] } })
+      send({ id, result: { protocolVersion: 1,
+        agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [{ id: 'oauth-personal' }] } })
     }
     if (method === 'authenticate') {
       authorized = true
@@ -106,5 +111,127 @@ it('ignores load replay, rejects persistent-only grants and cancels by active tu
     expect(packets.at(-1)?.method).not.toBe('session/cancel')
     await agent.interrupt('s1', id)
     expect(packets.at(-1)).toMatchObject({ method: 'session/cancel', params: { sessionId: 's1' } })
+  } finally { agent.close() }
+})
+
+// Exercise the actual local MCP transport and Studio routing. Only the ACP
+// peer and the final phone delivery are simulated. No real account is used.
+function rpc(server: Json) {
+  const headers = Object.fromEntries(server.headers.map((h: Json) => [h.name, h.value]))
+  let id = 0
+  return async (method: string, params: Json = {}, extra = {}) => {
+    const res = await fetch(server.url, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', ...extra },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params })
+    })
+    if (!res.ok) return { status: res.status }
+    return await res.json() as Json
+  }
+}
+
+it('routes ACP communication through the same session, owner and workspace as native tools', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-acp-'))
+  const { agent, packets, send, update } = fixture()
+  const h = new Studio({ owner: 'test', device: 'mac', im: {
+    transport: 'maiim', human: 'owner', self: 'studio', peers: {}, expires: Date.now() + 60000
+  } }, initial(), () => {}, () => {})
+  try {
+    await agent.check()
+    await agent.login()
+    agent.events = h.attachAgent(agent)
+    const out: Json[] = []
+    const sendFile = vi.fn(async () => {})
+    h.box.attach({ close() {}, async send(_, body) { out.push(JSON.parse(body)) }, sendFile })
+    h.box.onlineChanged(true)
+    const t = h.thread(h.create(root, 'ACP', 'antigravity'))
+    // Deliberately reuse the same native ID across different providers.
+    h.attach({ close() {}, async call(method) {
+      return method.startsWith('thread/') ? { thread: { id: 's1' } } : { turn: { id: 'peer-turn' } }
+    } })
+    const other = h.create(root, 'Codex')
+    const input = frame(phone, h.box.addr(t.id), 'input', '发送消息和文件')
+    h.box.receive('owner', encode(input))
+    await vi.waitFor(() => expect(packets.at(-1)?.method).toBe('session/prompt'))
+    const prompt = packets.at(-1)!
+    const servers = packets.find(x => x.method === 'session/new')!.params.mcpServers
+    expect(servers).toHaveLength(1)
+    const request = rpc(servers[0])
+    expect((await request('initialize', { protocolVersion: '2025-06-18' })).result.capabilities.tools).toBeDefined()
+    const list = (await request('tools/list')).result.tools
+    expect(list.map((tool: Json) => tool.name).sort()).toEqual([
+      'studio_send_file', 'studio_send_message', 'studio_session_inbox', 'studio_session_list', 'studio_session_send'
+    ])
+    const call = async (name: string, args = {}) => (await request('tools/call', { name, arguments: args })).result
+    const text = '**构建成功**'
+    expect((await call('studio_send_message', { text, device: 'other' })).isError).toBe(true)
+    for (let i = 0; i < 2; i++) {
+      const reply = await call('studio_send_message', { text })
+      expect(reply.isError).toBe(false)
+      expect(JSON.parse(reply.content[0].text)).toMatchObject({ status: 'accepted', duplicate: !!i })
+    }
+    expect(out.filter(x => x.text === text)).toEqual([expect.objectContaining({ from: h.box.addr(t.id), to: phone })])
+    await writeFile(join(root, 'report.txt'), 'hello')
+    expect((await call('studio_send_file', { name: '../outside' })).isError).toBe(true)
+    expect((await call('studio_send_file', { name: 'report.txt' })).isError).toBe(false)
+    expect(sendFile).toHaveBeenCalledOnce()
+    const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex')
+    await writeFile(join(root, 'image.png'), png)
+    expect((await call('studio_send_file', { name: 'image.png' })).isError).toBe(false)
+    expect(sendFile).toHaveBeenLastCalledWith(expect.objectContaining({
+      attachment: expect.objectContaining({ kind: 'image', name: 'image.png' }), data: png
+    }))
+    expect(JSON.parse((await call('studio_session_list')).content[0].text)).toMatchObject([{ id: other }])
+    expect((await call('studio_session_send', { device: 'mac', id: other, text: '检查' })).isError).toBe(false)
+    expect(h.thread(other).items.at(-1)?.text).toBe('检查')
+    await vi.waitFor(() => expect(h.data.active[other]?.turn).toBe('peer-turn'))
+    h.receive('item/completed', { threadId: 's1', turnId: 'peer-turn',
+      item: { type: 'agentMessage', id: 'answer', text: '检查通过' } })
+    h.receive('turn/completed', { threadId: 's1', turn: { id: 'peer-turn', status: 'completed' } })
+    const inbox = await call('studio_session_inbox')
+    expect(inbox.isError).toBe(false)
+    expect(JSON.parse(inbox.content[0].text).at(-1)).toMatchObject({ text: '检查通过' })
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已处理' } })
+    send({ id: prompt.id, result: { stopReason: 'end_turn' } })
+    await vi.waitFor(() => expect(out.some(x => x.replyTo === input.id && x.text === '已处理')).toBe(true))
+    expect((await call('studio_send_message', { text: 'late' })).isError).toBe(true)
+  } finally {
+    h.close()
+    agent.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('binds new and restored sessions separately and retires their calls on interruption and close', async () => {
+  const { agent, packets } = fixture()
+  const calls: Json[] = []
+  try {
+    await agent.check()
+    await agent.login()
+    agent.events = (method, params, reply) => {
+      if (method !== 'item/tool/call') return
+      calls.push(params)
+      reply?.({ success: true, contentItems: [{ type: 'inputText', text: params.threadId }] })
+    }
+    await Promise.all([agent.open({ cwd: '.' }), agent.open({ cwd: '.', threadId: 'restored' })])
+    const server = (method: string) => packets.find(p => p.method === method)!.params.mcpServers[0]
+    const first = server('session/new')
+    const second = server('session/load')
+    const request = rpc(first)
+    const restored = rpc(second)
+    const list = { name: 'studio_session_list' }
+    expect((await request('tools/call', list)).result.isError).toBe(true)
+    expect((await request('tools/list', {}, { Authorization: '' })).status).toBe(403)
+    expect((await request('tools/list', {}, { Origin: 'https://example.invalid' })).status).toBe(403)
+    const start = (threadId: string) => agent.start({ threadId, messageId: 'msg', text: 'test',
+      mode: 'ask', fast: false, planning: false })
+    const [a, b] = await Promise.all([start('s1'), start('restored')])
+    expect((await request('tools/call', { name: 'studio_schedule' })).result.isError).toBe(true)
+    expect((await request('tools/call', list)).result.content[0].text).toBe('s1')
+    await agent.interrupt('s1', a)
+    expect((await request('tools/call', list)).result.isError).toBe(true)
+    expect((await restored('tools/call', list)).result.content[0].text).toBe('restored')
+    expect(calls).toMatchObject([{ threadId: 's1', turnId: a }, { threadId: 'restored', turnId: b }])
+    agent.close()
+    await expect(restored('tools/list')).rejects.toThrow()
   } finally { agent.close() }
 })

@@ -27,6 +27,30 @@ macOS 优先使用已有的 MaiStudio 专用安装包。没有专用包时，检
 4. 模型与能力通过 `Snapshot.agents` 送至界面。只有已连接的助手可用于新会话。
    调用方应同时更新工作站可用状态、窗口和授权入口。Codex 专属技能与图片目录不会给其他助手使用。
 
+## 通信工具
+
+`electron/studio/protocol.ts` 的 `communicationTools` 是共用目录。
+新助手可使用原生工具接口，或复用 `AgentMcp`。两者都通过当前连接的
+`AgentEvent` 投递 `item/tool/call`，由 `Studio.receive` 核对助手、会话和轮次，
+再调用现有的 `Studio.sendMessage`、`Studio.share` 和协作收发逻辑。未改变 MaiChat 消息格式。
+
+| 工具 | 用途 |
+|---|---|
+| `studio_send_message` | 给本人 MaiChat 当前会话发送文字或 Markdown，同轮相同正文去重 |
+| `studio_send_file` | 向本人发送项目文件或图片，Codex 还可引用本会话生成的图片 |
+| `studio_session_list` | 列出同账号可联系的其他会话 |
+| `studio_session_send` | 给指定会话分配任务，排队回执仅代表受理 |
+| `studio_session_inbox` | 读取本会话的协作记录 |
+
+Codex 新线程沿用原生动态工具。Antigravity 报告支持 HTTP MCP 时，在
+`session/new` 和 `session/load` 中注入本机服务。每个运行时仅监听 127.0.0.1 的随机端口，
+每个会话使用独立的请求头，服务地址和请求头由宿主在内存中管理。
+历史回放和空闲期可发现工具，只有活动任务能执行。中断、完成时解除当前轮次绑定，
+退出时关闭监听。未声明 HTTP 能力的旧运行时保留原有聊天路径。
+
+协作任务不能自行再转发。定时任务可给本人发送文字，不能自动转发文件或再发起协作。
+调度、分支、同轮追加由各助手原有能力决定。
+
 ## 验证
 
 在安装好 Electron 原生依赖的 Windows 开发目录执行

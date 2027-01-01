@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { structuredPatch, formatPatch } from 'diff'
+import { AgentMcp, type ToolSession } from './agentMcp'
 import type { AgentEvent, AgentRuntime, Turn } from './agent'
 import type { Json } from './codex'
 
@@ -42,7 +43,8 @@ export class Antigravity implements AgentRuntime {
   private child
   private pending = new Map<number, Pending>()
   private runs = new Map<string, Run>()
-  private sessions = new Set<string>()
+  private sessions = new Map<string, ToolSession>()
+  private mcp?: AgentMcp
   private sequence = 0
   private closed = false
   events?: AgentEvent
@@ -70,6 +72,8 @@ export class Antigravity implements AgentRuntime {
   close() {
     if (this.closed) return
     this.closed = true
+    this.mcp?.close()
+    this.sessions.clear()
     this.runs.clear()
     for (const request of this.pending.values()) request.reject(Error(unavailable))
     this.pending.clear()
@@ -102,6 +106,11 @@ export class Antigravity implements AgentRuntime {
       protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'maistudio', version: '1' }
     })
     if (info.protocolVersion !== 1) throw Error('Antigravity 协议版本不兼容')
+    // Only pass HTTP servers to agents advertising this ACP transport.
+    // The listener starts lazily when opening the first session after login.
+    const capabilities = info.agentCapabilities ?? info.agent_capabilities
+    if ((capabilities?.mcpCapabilities ?? capabilities?.mcp_capabilities)?.http === true)
+      this.mcp ??= new AgentMcp()
     // Do not launch a browser or create an empty session on automatic restore.
     try { await this.call('session/list', {}) }
     catch (error) {
@@ -119,17 +128,24 @@ export class Antigravity implements AgentRuntime {
 
   async open({ cwd, threadId }: { cwd: string; threadId?: string }) {
     if (threadId && this.sessions.has(threadId)) return { id: threadId }
-    const params = { cwd, mcpServers: [] }
-    const result = threadId ? await this.call('session/load', { ...params, sessionId: threadId }) :
-      await this.call('session/new', params)
-    const id = threadId || result.sessionId
-    if (!id || typeof id !== 'string') throw Error('无法打开 Antigravity 会话')
-    this.sessions.add(id)
-    return { id }
+    const binding = await this.mcp?.register()
+    try {
+      const params = { cwd, mcpServers: binding ? [binding.config] : [] }
+      const result = threadId ? await this.call('session/load', { ...params, sessionId: threadId }) :
+        await this.call('session/new', params)
+      const id = threadId || result.sessionId
+      if (!id || typeof id !== 'string' || this.closed || this.sessions.has(id)) throw Error('无法打开 Antigravity 会话')
+      this.sessions.set(id, binding?.session ?? {})
+      return { id }
+    } catch (error) {
+      binding?.revoke()
+      throw error
+    }
   }
 
   async start({ threadId, text, parts }: Turn) {
-    if (!this.sessions.has(threadId) || this.runs.has(threadId) || this.closed) throw Error('会话暂不可用')
+    const session = this.sessions.get(threadId)
+    if (!session || this.runs.has(threadId) || this.closed) throw Error('会话暂不可用')
     const prompt: Json[] = text ? [{ type: 'text', text }] : []
     for (const part of parts ?? []) {
       if (part.type === 'text') prompt.push({ type: 'text', text: part.text })
@@ -141,6 +157,7 @@ export class Antigravity implements AgentRuntime {
     }
     const id = randomUUID()
     this.runs.set(threadId, { id, text: '', tools: new Map() })
+    if (this.events) session.turn = { events: this.events, threadId, turnId: id }
     this.events?.('turn/started', { threadId, turn: { id } })
     // Prompts may legitimately run for hours. Completion is asynchronous so
     // Studio can bind the turn immediately and interrupt it while it is running.
@@ -154,6 +171,8 @@ export class Antigravity implements AgentRuntime {
 
   async interrupt(sessionId: string, turnId: string) {
     if (this.runs.get(sessionId)?.id !== turnId) return
+    // Stop accepting new calls immediately, even before ACP acknowledges cancellation.
+    delete this.sessions.get(sessionId)!.turn
     this.write({ method: 'session/cancel', params: { sessionId } })
   }
 
@@ -168,6 +187,7 @@ export class Antigravity implements AgentRuntime {
     const run = this.runs.get(threadId)
     if (!run) return
     if (status === 'completed') this.flush(threadId, run, 'final_answer')
+    delete this.sessions.get(threadId)!.turn
     this.runs.delete(threadId)
     this.events?.('turn/completed', { threadId, turn: { id: run.id, status,
       error: status === 'failed' ? { message: 'Antigravity 未能完成本次请求' } : undefined } })

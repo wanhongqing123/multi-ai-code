@@ -1,5 +1,7 @@
-import type { Json, Server } from './codex'
+import { AccountRejected, type Json, type Server } from './codex'
 import type { CodexPhase } from './types'
+
+const retryNotice = '暂时无法确认 Codex 登录状态，正在自动重试'
 
 // One gate per App Server connection. Notifications can arrive before the
 // initialize or login responses. Only an authoritative account/read unlocks it.
@@ -10,8 +12,14 @@ export class CodexAccess {
   private closed = false
   private checking = false
   private dirty = false
+  private retryTimer?: NodeJS.Timeout
+  private retryDelay = 2000
   phase: CodexPhase = 'checking'
-  error = ''
+  private message = ''
+
+  get error() {
+    return this.retryTimer ? retryNotice : this.message
+  }
 
   constructor(
     private server: Server,
@@ -21,12 +29,15 @@ export class CodexAccess {
 
   private set(phase: CodexPhase, message = '') {
     if (this.closed) return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
     this.phase = phase
-    this.error = message
+    this.message = message
     this.publish()
   }
 
   close() {
+    clearTimeout(this.retryTimer)
     this.closed = true
     this.revision++
   }
@@ -38,6 +49,9 @@ export class CodexAccess {
 
   private async check() {
     if (!this.initialized || this.closed) return
+    // A fresh notification supersedes the scheduled read. Never overlap
+    // requests or let an older failure overwrite a newer login result.
+    clearTimeout(this.retryTimer)
     if (this.checking) {
       this.dirty = true
       return
@@ -47,14 +61,31 @@ export class CodexAccess {
     try {
       const result = await this.server.call('account/read', {})
       if (this.closed || this.dirty || this.revision !== revision) return
-      if (result.account || result.requiresOpenaiAuth === false) {
+      // Only an explicit signed-out result can invalidate an existing
+      // account. An incomplete RPC result is still an unknown state.
+      const usable = result.account || result.requiresOpenaiAuth === false
+      if (!usable && !(result.account === null && result.requiresOpenaiAuth === true))
+        throw Error('Codex 账号响应不完整')
+      this.retryDelay = 2000
+      if (usable) {
         this.loginId = undefined
         this.set('ready')
       } else if (this.phase !== 'authorizing') {
-        this.set('required', this.error)
+        this.set('required', this.message)
+      } else if (this.retryTimer) this.set('authorizing')
+    } catch (error) {
+      if (this.closed || this.dirty || this.revision !== revision) return
+      if (error instanceof AccountRejected) {
+        this.loginId = undefined
+        this.set('required', error.message)
+        return
       }
-    } catch {
-      if (this.revision === revision) this.set('required', '无法确认登录状态，请重试')
+      // A connectivity failure cannot grant or revoke access. Keep the
+      // current mount, including drafts, only if this server was verified.
+      const firstFailure = !this.retryTimer
+      this.retryTimer = setTimeout(() => void this.check(), this.retryDelay)
+      this.retryDelay = Math.min(30000, this.retryDelay * 2)
+      if (firstFailure) this.publish()
     } finally {
       this.checking = false
       if (this.dirty) {

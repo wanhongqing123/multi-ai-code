@@ -58,7 +58,8 @@ function fixture() {
   const manage = vi.fn(async (): Promise<Identity | undefined> => identity())
   const ready = vi.fn()
   const lock = vi.fn()
-  return { keeper: new StudioRenewal({ manage }, store, ready, lock), manage, ready, lock, store }
+  const suspend = vi.fn()
+  return { keeper: new StudioRenewal({ manage }, store, ready, lock, suspend), manage, ready, lock, store, suspend }
 }
 
 it('renews ahead of expiry and retries a transient failure without interrupting a turn', async () => {
@@ -151,18 +152,41 @@ it('restores the local session choice before dispatch and isolates account, proj
   }
 })
 
-it('locks on expiry while offline, then recovers using the original grant without another scan', async () => {
-  const { keeper, manage, ready, lock } = fixture()
+it('suspends only IM across offline expiry and restores the original grant in place', async () => {
+  const { keeper, manage, ready, lock, suspend } = fixture()
   manage.mockRejectedValue(Error('offline'))
   keeper.signedIn(identity())
   await vi.advanceTimersByTimeAsync(3600000)
-  expect(lock).toHaveBeenCalledWith('recovering')
+  expect(lock).not.toHaveBeenCalled()
+  expect(suspend).toHaveBeenCalledOnce()
   expect(ready).toHaveBeenCalledTimes(1)
   manage.mockImplementation(async () => identity())
   await vi.advanceTimersByTimeAsync(60000)
   expect(manage).toHaveBeenLastCalledWith('renew', record)
   expect(ready).toHaveBeenCalledTimes(2)
+  expect(lock).not.toHaveBeenCalled()
   keeper.stop()
+})
+
+it('retries a failed outage probe if the channel expires during it, then honors revocation', async () => {
+  const { keeper, manage, lock, suspend } = fixture()
+  keeper.signedIn(identity())
+  keeper.connection(true)
+  let reject!: (error: Error) => void
+  manage.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  keeper.connection(false)
+  await vi.advanceTimersByTimeAsync(10000)
+  keeper.expired()
+  expect(suspend).toHaveBeenCalledOnce()
+  expect(manage).toHaveBeenCalledOnce()
+  reject(Error('offline'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(lock).not.toHaveBeenCalled()
+  manage.mockResolvedValueOnce(undefined)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(manage).toHaveBeenCalledTimes(2)
+  expect(lock).toHaveBeenCalledWith('signedOut')
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it('keeps a legacy scan distinct from QR expiry and never tries a grant from another service', async () => {

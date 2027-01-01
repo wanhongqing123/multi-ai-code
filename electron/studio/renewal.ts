@@ -17,7 +17,8 @@ export class StudioRenewal {
     private auth: Pick<StudioLogin, 'manage'>,
     private store: Pick<StudioPreferences, 'login' | 'remember'>,
     private ready: (identity: Identity) => void,
-    private lock: (reason: 'recovering' | 'signedOut' | 'sessionExpired') => void
+    private lock: (reason: 'recovering' | 'signedOut' | 'sessionExpired') => void,
+    private suspendIm: () => void
   ) {}
 
   stop() {
@@ -69,16 +70,15 @@ export class StudioRenewal {
       const lead = Math.min(300000, remaining / 2)
       this.timer = setTimeout(() => void this.refresh(), Math.max(1000, remaining - lead))
     }
-    this.deadline = setTimeout(() => this.expired(true), remaining)
+    this.deadline = setTimeout(() => this.expired(), remaining)
   }
-  expired(deadline = false) {
-    // Revoking the old IM token can race a successful renew response.
-    if (this.refreshing && !deadline) return
+  expired() {
     clearTimeout(this.deadline)
     if (!this.record) return this.lock('sessionExpired')
-    // A wake from sleep or a lost refresh response can race the SDK's
-    // expiry callback. Lock first and allow only one renewal in flight.
-    this.lock('recovering')
+    // Expiry or a 401 ends this short-lived channel only. Keep the open
+    // workspace until the bound renewal itself rejects the installation.
+    // Promote even an in-flight outage probe to a retryable, due renewal.
+    this.suspendIm()
     void this.refresh()
   }
   private async refresh(checkOnly = false) {

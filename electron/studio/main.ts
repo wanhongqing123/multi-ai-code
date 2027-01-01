@@ -99,7 +99,16 @@ const renewal = new StudioRenewal(auth, preferences, refreshWorkspace, status =>
   sizeWindow(false)
   login = { status }
   update()
-})
+}, suspendIm)
+
+// Retire the source before closing it so late events cannot deliver work
+// or invalidate a replacement channel. Keep the database and Codex attached.
+function suspendIm() {
+  channel = undefined
+  imStarted = false
+  studio?.box.detach()
+  update()
+}
 
 // A renewed token must not tear down Codex, approvals, running turns or
 // the SQLite outbox. Only the authenticated transport has to be replaced.
@@ -301,15 +310,17 @@ async function connect(active: Studio) {
     client,
     () => {
       if (server !== client || active !== studio) return
-      if (gate.phase === 'ready') quota.reset(client)
-      else quota.reset()
-      if (gate.phase === 'ready' && !attached) {
-        attached = true
-        events = active.attachAgent({ ...codexAgent(client), models: () => codexModels(client) })
+      if (gate.phase === 'ready') {
+        if (!gate.error) quota.reset(client)
+        if (!attached) {
+          attached = true
+          events = active.attachAgent({ ...codexAgent(client), models: () => codexModels(client) })
+        } else if (!gate.error) active.resumePending('codex')
+        // Renewal may have replaced IM during the check. Reattach only
+        // the channel, without remounting the workspace or other agents.
         startIm(active)
-      } else if (gate.phase === 'ready') {
-        active.resumePending('codex')
-      } else if (gate.phase === 'required' && attached) {
+      } else quota.reset()
+      if (gate.phase === 'required' && attached) {
         attached = false
         events = undefined
         active.disconnect('Codex 登录已失效')

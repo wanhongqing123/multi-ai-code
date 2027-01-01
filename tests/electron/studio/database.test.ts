@@ -786,3 +786,40 @@ it('discards the unsaved batch while preserving earlier queued notifications', a
   dbs.pop()!.close()
   expect(start(path).h.data.mail.pending).toMatchObject([{ id: first.messageId, text: 'saved' }])
 })
+
+// A long outage can outlive the short credential while Codex is still
+// producing output. Only the original grant may drain these local records.
+it.each(['original', 'replacement'])('handles offline expiry before %s grant reconnects', async grant => {
+  const { h, calls } = start(folder())
+  const im = h.self.im!
+  im.grant_id = 'original'
+  const id = h.create('/repo', 'offline')
+  const sent: Json[] = []
+  const transport = { close() {}, async send(_: string, wire: string) { sent.push(JSON.parse(wire)) } }
+  h.box.attach(transport)
+  h.box.onlineChanged(true)
+  await h.input(h.thread(id), 'edit')
+  await flush()
+  im.expires = Date.now() - 1
+  h.receive('item/completed', {
+    threadId: h.thread(id).threadId, turnId: h.data.active[id].turn,
+    item: { type: 'fileChange', id: 'file', status: 'completed',
+      changes: [{ path: '/repo/test.ts', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-old\n+new\n' }] }
+  })
+  h.box.detach()
+  finish(h, id, 'done')
+  await flush()
+  const queued = h.data.mail.pending
+  expect(queued.map(p => p.kind)).toEqual(['progress', 'result'])
+  expect(queued.every(p => p.sourceGrant === 'original')).toBe(true)
+  expect(sent.filter(p => p.replyTo)).toEqual([])
+  const expected = grant === 'original' ? queued.map(p => p.id) : []
+  im.grant_id = grant
+  im.expires = Date.now() + 60000
+  h.box.attach(transport)
+  h.box.onlineChanged(true)
+  await flush()
+  expect(sent.filter(p => p.replyTo).map(p => p.id)).toEqual(expected)
+  expect(h.data.mail.pending).toEqual([])
+  expect(calls.filter(c => c.method === 'turn/start')).toHaveLength(1)
+})

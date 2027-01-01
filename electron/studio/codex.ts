@@ -6,6 +6,9 @@ import { join } from 'node:path'
 // Keep protocol request IDs separate from thread/turn IDs. Notifications and
 // server-initiated requests may interleave across threads and use the same IDs.
 export type Json = Record<string, any>
+// account/read reports invalid accounts separately from transient routing
+// failures. Keep this distinction without forwarding provider error text.
+export class AccountRejected extends Error {}
 export type Respond = (value: unknown, unsupported?: boolean) => void
 export interface Server {
   call(method: string, params: Json): Promise<Json>
@@ -39,7 +42,7 @@ export class CodexServer implements Server {
   private child: ChildProcessWithoutNullStreams
   private waiting = new Map<
     number,
-    { resolve: (o: Json) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+    { method: string; resolve: (o: Json) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
   >()
   constructor(
     exe: string,
@@ -109,7 +112,9 @@ export class CodexServer implements Server {
         if (!pending) return
         this.waiting.delete(m.id)
         clearTimeout(pending.timer)
-        if (m.error) pending.reject(Error(m.error.message || 'Codex 请求失败'))
+        if (pending.method === 'account/read' && (m.error?.code === -32600 || m.error?.data?.action === 'relogin'))
+          pending.reject(new AccountRejected('Codex 账号需要重新登录'))
+        else if (m.error) pending.reject(Error(m.error.message || 'Codex 请求失败'))
         else pending.resolve(m.result ?? {})
       }
     })
@@ -128,25 +133,26 @@ export class CodexServer implements Server {
   }
   call(method: string, params: Json): Promise<Json> {
     if (this.closed) return Promise.reject(Error('请重新连接 Codex'))
-    // A settings timeout must not close the server or interrupt any task.
-    const background = ['account/rateLimits/read', 'plugin/installed', 'skills/list', 'turn/settings/update']
-      .includes(method)
+    // Account reads can stall during network changes. A late read is safe
+    // to discard by ID and must never kill a process with active turns.
+    const background = [
+      'account/read', 'account/rateLimits/read', 'plugin/installed', 'skills/list', 'turn/settings/update'
+    ].includes(method)
     const id = ++this.seq
     return new Promise((resolve, reject) => {
       const timer = setTimeout(
         () => {
           this.waiting.delete(id)
           reject(Error('请求超时，执行状态未知：' + method))
-          // A history resume may be speculative and has not submitted a
-          // turn. Its timeout must not interrupt other chats or sign out.
-          // Forking is also independent of running turns in other chats.
-          if (background || method === 'thread/resume' || method === 'thread/fork') return
+          // Catalog discovery, speculative resume and fork have not
+          // submitted a turn. Their timeout must not sign other chats out.
+          if (background || method === 'model/list' || method === 'thread/resume' || method === 'thread/fork') return
           // A lost turn/start response must never be retried as a second turn.
           this.close()
         },
         background ? 15000 : 90000
       )
-      this.waiting.set(id, { resolve, reject, timer })
+      this.waiting.set(id, { method, resolve, reject, timer })
       this.send({ method, params, id })
     })
   }

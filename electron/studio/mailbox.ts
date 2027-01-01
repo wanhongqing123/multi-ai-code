@@ -65,7 +65,15 @@ export class Mailbox {
     private codexHome?: string
   ) {}
   get connected() {
-    return this.online && !this.closed && !!this.transport
+    // On wake the expiry timer may not have run yet. Never flush with a
+    // stale token even if the native session still reports itself online.
+    return this.online && !this.closed && !!this.transport && (this.self.im?.expires ?? 0) > Date.now()
+  }
+  private get canQueueDesktop() {
+    // The outbox stores only the public grant ID. A renewed short token
+    // can drain it after flush() checks the same route and grant again.
+    const im = this.self.im
+    return im && (im.expires > Date.now() || (im.transport === 'maiim' && !!im.grant_id))
   }
   // A token rotation replaces the subscriber, not its durable queue.
   detach() {
@@ -164,9 +172,8 @@ export class Mailbox {
   // Desktop-origin patches have no input to acknowledge. Accept only a
   // single terminal edit summary, never arbitrary desktop tool activity.
   desktopFile(step: ConversationSnapshot) {
-    const im = this.self.im
     const part = step.parts[0]
-    if (this.closed || !im || im.expires <= Date.now() || !desktopId.test(step.turnId) ||
+    if (this.closed || !this.canQueueDesktop || !desktopId.test(step.turnId) ||
         !step.seq || step.seq > 1000000 || step.active || step.role !== 'assistant' ||
         step.parts.length !== 1 || step.id !== part.id || part.kind !== 'tool' ||
         part.state === 'pending' || part.state === 'running' || part.tool !== 'fileChange' || !part.file) return
@@ -179,7 +186,7 @@ export class Mailbox {
   desktopText(session: string, replyId: string, seq: number, text: string, intermediateId?: string) {
     const im = this.self.im
     const group = 'desktop-' + replyId
-    if (this.closed || !im || im.expires <= Date.now())
+    if (this.closed || !this.canQueueDesktop)
       return deliveryLog(this.closed ? 'closed' : !im ? 'no_grant' : 'expired', { group })
     const context = { to: this.addr(session), id: group }
     if (!desktopId.test(context.id)) return deliveryLog('invalid_group', { group })

@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CodexAccess } from '../../../electron/studio/access'
 import { Studio, initial } from '../../../electron/studio/studio'
-import type { Json } from '../../../electron/studio/codex'
+import { AccountRejected, type Json } from '../../../electron/studio/codex'
 
 const signedOut = { account: null, requiresOpenaiAuth: true }
 const authorized = { account: { type: 'chatgpt' }, requiresOpenaiAuth: true }
@@ -86,5 +86,79 @@ describe('startup account check', () => {
     await gate.login()
     await gate.cancel()
     expect(gate.phase).toBe('required')
+  })
+})
+
+// A failed read says nothing about the validity of an already checked account.
+// A brand new process must still wait for its own affirmative response.
+describe('account checks during outages', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps an attached workspace and coalesces retries until account/read recovers', async () => {
+    vi.useFakeTimers()
+    const { gate, call, open } = fixture()
+    call.mockResolvedValueOnce(authorized)
+    await gate.start()
+    call.mockRejectedValueOnce(Error('offline')).mockRejectedValueOnce(Error('timeout'))
+      .mockResolvedValueOnce(authorized)
+    gate.notify('account/updated', { authMode: 'chatgpt' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(gate.phase).toBe('ready')
+    expect(gate.error).toContain('自动重试')
+    await vi.advanceTimersByTimeAsync(5999)
+    expect(call).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(gate.phase).toBe('ready')
+    expect(gate.error).toBe('')
+    expect(call).toHaveBeenCalledTimes(4)
+    expect(open).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps startup locked, admits after recovery and cancels work on close', async () => {
+    vi.useFakeTimers()
+    const { gate, call } = fixture()
+    call.mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(authorized)
+    await gate.start()
+    expect(gate.phase).toBe('checking')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(gate.phase).toBe('ready')
+    call.mockRejectedValueOnce(Error('offline'))
+    gate.notify('account/updated', { authMode: 'chatgpt' })
+    await vi.advanceTimersByTimeAsync(0)
+    gate.close()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops retries when a sign-out supersedes a failed check', async () => {
+    vi.useFakeTimers()
+    const { gate, call } = fixture()
+    call.mockResolvedValueOnce(authorized).mockRejectedValueOnce(Error('offline'))
+    await gate.start()
+    gate.notify('account/updated', { authMode: 'chatgpt' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(gate.phase).toBe('ready')
+    gate.notify('account/updated', { authMode: null })
+    expect(gate.phase).toBe('checking')
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(gate.phase).toBe('required')
+    expect(gate.error).toBe('')
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('distinguishes an incomplete response from an explicit request to sign in again', async () => {
+    vi.useFakeTimers()
+    const { gate, call } = fixture()
+    call.mockResolvedValueOnce(authorized).mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new AccountRejected('请重新登录'))
+    await gate.start()
+    gate.notify('account/updated', { authMode: 'chatgpt' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(gate.phase).toBe('ready')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(gate.phase).toBe('required')
+    expect(gate.error).toBe('请重新登录')
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

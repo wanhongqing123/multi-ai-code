@@ -20,13 +20,13 @@ const identity = (id: string): Identity => ({
 })
 const messages: Packet[] = []
 const calls: { method: string; p: Json }[] = []
-function start(device = 'B', state: State = initial()) {
+function start(device = 'B', state: State = initial(), notify: () => void = () => {}) {
   let serial = 0
   const host = new Studio(
     identity(device),
     state,
     () => {},
-    () => {}
+    notify
   )
   host.attach({
     close() {},
@@ -1384,6 +1384,29 @@ it('steers a peer turn by exact address and keeps owner replies out of peer rece
   expect(results.filter(m => m.text === 'private reply')).toEqual([expect.objectContaining({ replyTo: mobile.id })])
   expect(results.filter(m => m.to.device === 'C').map(m => m.replyTo).sort()).toEqual([initial.id, extra.id].sort())
   h.close()
+})
+
+// Inspect every published snapshot. Checking only the last snapshot misses
+// a transient queue position and the extra line it adds to the user bubble.
+it('publishes a position only when a new input actually has to wait', async () => {
+  const positions: string[][] = []
+  const state = initial()
+  const h = start('B', state, () => {
+    const thread = state.threads[0]
+    if (thread?.items.length) positions.push(h.queueFor(thread).map(row => row.message))
+  })
+  try {
+    const t = h.thread(h.create('/work', 'hello'))
+    await h.input(t, '你好')
+    expect(positions.length).toBeGreaterThan(0)
+    expect(positions.flat()).toEqual([])
+    await tick()
+    const turnId = h.data.active[t.id].turn
+    h.receive('item/commandExecution/requestApproval', { threadId: t.threadId, turnId }, vi.fn(), 0)
+    positions.length = 0
+    await h.input(t, 'wait')
+    expect(positions[0]).toEqual([t.items.at(-1)!.id])
+  } finally { h.close() }
 })
 
 // A rendered menu can outlive an approval or even a native turn. Revalidate

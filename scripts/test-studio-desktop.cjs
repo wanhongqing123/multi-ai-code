@@ -580,11 +580,23 @@ const test = async () => {
   await approval.click()
   await page.locator('button.option.review').click()
   await approval.filter({ hasText: '帮我批准' }).waitFor()
+  // Catch even a single transient wait label between enqueue and dispatch.
+  // A final-state assertion alone cannot see the extra line and layout jump.
+  await page.evaluate(() => {
+    window.waitLabels = []
+    window.waitObserver = new MutationObserver(() => {
+      const label = document.querySelector('article .bubble .delivery-status')
+      if (label) window.waitLabels.push(label.textContent)
+    })
+    window.waitObserver.observe(document.querySelector('article'), { subtree: true, childList: true })
+  })
   await input('A')
   const firstBubble = page.locator('article .bubble').first()
   await firstBubble.waitFor()
-  // A queued message can have a position. Normal delivery adds no receipt.
-  await firstBubble.locator('.delivery-status').waitFor({ state: 'hidden', timeout: 90000 })
+  assert.deepEqual(await page.evaluate(() => {
+    window.waitObserver.disconnect()
+    return window.waitLabels
+  }), [])
   assert.equal(await firstBubble.innerText(), 'CASE_A')
   // Wait for actual model dispatch, including a cold thread/start. The
   // active-menu assertions below require a held inference, not just a bubble.

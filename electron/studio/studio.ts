@@ -371,11 +371,16 @@ export class Studio {
     }
     this.writes.clear()
   }
-  private persist() {
-    if (this.closed) return
+  // Cancel any pending stream refresh before committing, including when
+  // enqueue defers its notification until the dispatcher selects a job.
+  private flushWrites() {
     clearTimeout(this.scheduled)
     this.scheduled = undefined
     this.commit()
+  }
+  private persist() {
+    if (this.closed) return
+    this.flushWrites()
     this.notify()
   }
   private changed() {
@@ -564,7 +569,10 @@ export class Studio {
       job.additions
     )
     try {
-      this.persist()
+      // Keep the durable enqueue before dispatch. Let pump publish the
+      // first snapshot once it knows whether this job actually has to wait.
+      if (this.closed) return
+      this.flushWrites()
     } catch (error) {
       // A failed synchronous SQLite transaction leaves the write set intact.
       // Remove this inbound job before a sibling delivery can commit it.
@@ -575,7 +583,7 @@ export class Studio {
       }
       throw error
     }
-    void this.pump(t)
+    void this.pump(t, true)
   }
   async catalog(t: Thread) {
     const server = this.agents.forThread(t)
@@ -735,10 +743,15 @@ export class Studio {
     t.plan = []
     t.run = { jobId: job.id, startedAt: t.updated }
   }
-  private async pump(t: Thread) {
+  private async pump(t: Thread, notifyIfWaiting = false) {
     const s = this.agents.forThread(t)
     const q = this.data.queues[t.id]
-    if (!s || !this.ready(agentOf(t)) || s.starting.has(t.id) || this.data.active[t.id] || !q?.length) return
+    if (!s || !this.ready(agentOf(t)) || s.starting.has(t.id) || this.data.active[t.id] || !q?.length) {
+      // A blocked enqueue still needs its position immediately. Other pump
+      // calls only try to resume work and have no new row to announce.
+      if (notifyIfWaiting) this.notify()
+      return
+    }
     s.starting.add(t.id)
     const job = q.shift()!
     this.data.active[t.id] = job

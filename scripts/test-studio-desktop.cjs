@@ -982,6 +982,11 @@ const test = async () => {
   await shot('sent-attachments')
   await app.close()
   scanned = false
+  // Reopen with the provider disconnected to exercise the history-only
+  // path deterministically. Use only this fixture's private configuration.
+  const localConfig = join(home, 'config.toml')
+  const savedConfig = readFileSync(localConfig)
+  writeFileSync(localConfig, '')
   await start()
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
   await page.locator('.session').filter({ hasText: '扫码登录' }).click()
@@ -992,6 +997,11 @@ const test = async () => {
   const restored = page.locator('article .sent-sketch img')
   await page.waitForFunction(() => document.querySelectorAll('article .sent-sketch img')[1]?.naturalWidth > 0)
   assert.equal(await restored.last().getAttribute('src'), original)
+  await app.close()
+  writeFileSync(localConfig, savedConfig)
+  await start()
+  await page.evaluate(() => window.studio.invoke({ type: 'local' }))
+  await page.locator('.projects .session').filter({ hasText: '扫码登录' }).click()
   assert.equal(await page.getByTitle('审批方式').innerText(), '请求批准')
   // Use an isolated thread and mock model. No live or user-owned task is created.
   await open('自动化测试')

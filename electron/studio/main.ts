@@ -392,6 +392,24 @@ async function invoke(a: Action): Promise<string | undefined> {
     await access?.cancel()
     return
   }
+  // These reads address only the signed-in workspace's stored message
+  // media. History can mount before an assistant connects. Keep execution,
+  // sharing and access to arbitrary project files behind the agent gate.
+  if (a.type === 'audio') {
+    active.thread(a.id)
+    if (!Number.isInteger(a.index) || a.index < 0 || a.index >= 12) throw Error('语音不存在')
+    return storage!.audio(a.id, a.message, a.index)
+  }
+  if (a.type === 'picture') {
+    active.thread(a.id)
+    return storage!.picture(a.id, a.message, a.index)
+  }
+  if (a.type === 'sketch') {
+    // Only host-created local message IDs may address this profile's private drawings.
+    const item = active.thread(a.id).items.find((x) => x.id === a.message && x.kind === 'user' && x.sketch)
+    if (!item || !/^[a-f0-9-]{36}$/.test(item.id)) throw Error('草图不存在')
+    return storage!.sketch(a.id, item.id)
+  }
   // UI readiness is not an authorization boundary. Reject all work while
   // the account is unknown, including calls from a stale renderer snapshot.
   const targetAgent = 'id' in a ? agentOf(active.thread(a.id)) :
@@ -437,21 +455,6 @@ async function invoke(a: Action): Promise<string | undefined> {
       throw Error('浏览器打开失败，请右键复制链接地址')
     }
     return
-  }
-  if (a.type === 'audio') {
-    active.thread(a.id)
-    if (!Number.isInteger(a.index) || a.index < 0 || a.index >= 12) throw Error('语音不存在')
-    return storage!.audio(a.id, a.message, a.index)
-  }
-  if (a.type === 'picture') {
-    active.thread(a.id)
-    return storage!.picture(a.id, a.message, a.index)
-  }
-  if (a.type === 'sketch') {
-    // Only host-created local message IDs may address this profile's private drawings.
-    const item = active.thread(a.id).items.find((x) => x.id === a.message && x.kind === 'user' && x.sketch)
-    if (!item || !/^[a-f0-9-]{36}$/.test(item.id)) throw Error('草图不存在')
-    return storage!.sketch(a.id, item.id)
   }
   if (a.type === 'refreshQuota') {
     await quota.refresh()

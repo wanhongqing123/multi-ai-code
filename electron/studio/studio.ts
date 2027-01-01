@@ -529,7 +529,9 @@ export class Studio {
   // an owner correction, or steer another peer's work into this context.
   private canSteer(t: Thread, active: Job, job: Job) {
     const from = job.origin?.from
-    return this.ready(agentOf(t)) && !!this.agents.forThread(t)?.runtime.steer &&
+    const runtime = this.agents.forThread(t)?.runtime
+    return this.ready(agentOf(t)) && !!runtime?.steer &&
+      (!active.turn || runtime.acceptsSteer?.(t.threadId!, active.turn) !== false) &&
       !job.scheduleId && !this.accessStops.has(active) &&
       (!from || same(from, phone) || !!active.origin && same(from, active.origin.from)) &&
       !job.additions?.plan && !t.prompts.length &&
@@ -640,12 +642,18 @@ export class Studio {
       }
       throw error
     }
-    return this.sendSteer(t, active, job, item)
+    const deferred = this.agents.forThread(t)?.runtime.deferredSteer
+    const receipt = this.sendSteer(t, active, job, item)
+    // sendSteer records delayed failures on the original item and IM packet.
+    // Do not lock the editor or resubmit the input while waiting for ACP.
+    if (!deferred) return receipt
+    void receipt.catch(() => {})
+    return Promise.resolve()
   }
   private async sendSteer(t: Thread, active: Job, job: Job, item: Item) {
     const { id, additions, origin } = job
     const text = inputText(job)
-    // Even a lost acknowledgement may mean the private input reached Codex.
+    // Even a lost acknowledgement may mean the private input reached the agent.
     // Fail closed on peer delivery without elevating the delegated turn.
     if (active.origin && !same(active.origin.from, phone) && (!origin || same(origin.from, phone)))
       active.ownerIntervened = true

@@ -170,7 +170,7 @@ MaiIM 直接传递 JSON 帧。普通文本、群消息、旧命名空间、未�
 
 ## 本机执行
 
-一个登录工作区使用一个本机 Codex App Server，由 TypeScript 通过 stdio JSON-RPC 管理。会话首条输入触发 thread/start，后续重开按持久化 threadId 执行 thread/resume。不同会话可以并行。空闲时 turn/start，本机用户可通过 turn/steer 追加本机轮次。IM 输入逐条排队，按各自的请求 ID 回传。命令、文件变更与问题在本机操作，远端仅收到状态，暂不支持远端批准或完整工具转发。
+一个登录工作区使用一个本机 Codex App Server，由 TypeScript 通过 stdio JSON-RPC 管理。会话首条输入触发 thread/start，后续重开按持久化 threadId 执行 thread/resume。不同会话可以并行。空闲时 turn/start，运行中用 turn/steer 接收追加。Antigravity 通过同一 ACP 会话的并发 session/prompt 追加。本人从桌面或 MaiChat 发来的补充可以越过独立等待任务，协作方只能追加自己发起的任务。IM 输入按各自的请求 ID 回传。命令、文件变更与问题在本机操作，远端仅收到状态，暂不支持远端批准或完整工具转发。
 
 普通入口使用 Studio.handle 和 Mailbox。模型入口 studio_session_list、studio_session_send 和 studio_session_inbox 共用同一套身份和队列。来自其他会话的协作任务不能自行再次转发。本地文件权限、模型账号和设备授权各自独立，工作目录相同的会话仍可能修改同一文件。
 

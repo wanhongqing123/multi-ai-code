@@ -11,6 +11,7 @@ type Input = {
   text: string
   parts?: ReturnType<typeof prepareExtras>['parts']
 }
+export type Steer = Input & { turnId: string }
 export type Turn = Input & Options & { planning: boolean; fast: boolean }
 export type Change = { reviewer: ApprovalMode } | { model: string; effort?: string; serviceTier?: string | null }
 
@@ -23,7 +24,12 @@ export interface AgentRuntime {
   open(session: { cwd: string; model?: string; threadId?: string }): Promise<Session>
   start(input: Turn): Promise<string>
   interrupt(threadId: string, turnId: string): Promise<void>
-  steer?(input: Input & { turnId: string }): Promise<void>
+  // Some providers acknowledge a steer only at turn end. Persist its
+  // receipt in the background so the composer stays available meanwhile.
+  readonly deferredSteer?: boolean
+  // A cancelling turn may still be draining its pending replies.
+  acceptsSteer?(threadId: string, turnId: string): boolean
+  steer?(input: Steer): Promise<void>
   fork?(parent: string, turn: string, cwd: string, model?: string): Promise<Session>
   update?(threadId: string, turnId: string, change: Change): Promise<boolean>
   additions?(cwd: string): ReturnType<typeof listAdditions>

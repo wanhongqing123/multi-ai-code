@@ -3,11 +3,18 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { structuredPatch, formatPatch } from 'diff'
 import { AgentMcp, type ToolSession } from './agentMcp'
-import type { AgentEvent, AgentRuntime, Turn } from './agent'
+import type { AgentEvent, AgentRuntime, Steer, Turn } from './agent'
 import type { Json } from './codex'
 
 type Pending = { resolve(value: Json): void; reject(error: Error): void }
-type Run = { id: string; text: string; tools: Map<string, Json> }
+type Run = {
+  id: string
+  text: string
+  tools: Map<string, Json>
+  pending: number
+  status?: string
+  cancelling?: boolean
+}
 const expired = 'Google 登录已失效，请重新连接'
 const unavailable = 'Antigravity 连接已中断'
 
@@ -40,6 +47,8 @@ export function agentEnv(home: string) {
 
 export class Antigravity implements AgentRuntime {
   readonly id = 'antigravity'
+  readonly deferredSteer = true
+  steer?: AgentRuntime['steer']
   private child
   private pending = new Map<number, Pending>()
   private runs = new Map<string, Run>()
@@ -106,6 +115,11 @@ export class Antigravity implements AgentRuntime {
       protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'maistudio', version: '1' }
     })
     if (info.protocolVersion !== 1) throw Error('Antigravity 协议版本不兼容')
+    // agy documents concurrent session/prompt steering from 1.5.0.
+    // ACP has no standard steer flag. Keep unknown and older builds queued.
+    const version = /^(\d+)\.(\d+)\.\d+/.exec((info.agentInfo ?? info.agent_info)?.version ?? '')
+    this.steer = version && (+version[1] > 1 || (+version[1] === 1 && +version[2] >= 5))
+      ? this.appendPrompt.bind(this) : undefined
     // Only pass HTTP servers to agents advertising this ACP transport.
     // The listener starts lazily when opening the first session after login.
     const capabilities = info.agentCapabilities ?? info.agent_capabilities
@@ -143,9 +157,7 @@ export class Antigravity implements AgentRuntime {
     }
   }
 
-  async start({ threadId, text, parts }: Turn) {
-    const session = this.sessions.get(threadId)
-    if (!session || this.runs.has(threadId) || this.closed) throw Error('会话暂不可用')
+  private prompt({ text, parts }: Pick<Turn, 'text' | 'parts'>) {
     const prompt: Json[] = text ? [{ type: 'text', text }] : []
     for (const part of parts ?? []) {
       if (part.type === 'text') prompt.push({ type: 'text', text: part.text })
@@ -155,22 +167,61 @@ export class Antigravity implements AgentRuntime {
         prompt.push({ type: part.type, mimeType: media[1], data: media[2] })
       }
     }
+    return prompt
+  }
+
+  async start(input: Turn) {
+    const { threadId } = input
+    const session = this.sessions.get(threadId)
+    if (!session || this.runs.has(threadId) || this.closed) throw Error('会话暂不可用')
+    const prompt = this.prompt(input)
     const id = randomUUID()
-    this.runs.set(threadId, { id, text: '', tools: new Map() })
+    const run: Run = { id, text: '', tools: new Map(), pending: 1 }
+    this.runs.set(threadId, run)
     if (this.events) session.turn = { events: this.events, threadId, turnId: id }
-    this.events?.('turn/started', { threadId, turn: { id } })
-    // Prompts may legitimately run for hours. Completion is asynchronous so
-    // Studio can bind the turn immediately and interrupt it while it is running.
+    // Binding the turn synchronously drains startup steers. Write the
+    // initial prompt first so a follow-up cannot become the primary turn.
     void this.call('session/prompt', { sessionId: threadId, prompt }, 0).then(
-      r => this.finish(threadId, r.stopReason === 'cancelled' ? 'interrupted' :
-        r.stopReason === 'end_turn' ? 'completed' : 'failed'),
-      () => this.finish(threadId, 'failed')
-    )
+      r => { run.status = r.stopReason === 'cancelled' ? 'interrupted' :
+        r.stopReason === 'end_turn' ? 'completed' : 'failed' },
+      () => { run.status = 'failed' }
+    ).finally(() => this.settle(threadId, run))
+    this.events?.('turn/started', { threadId, turn: { id } })
     return id
   }
 
+  acceptsSteer(threadId: string, turnId: string) {
+    const run = this.runs.get(threadId)
+    return !!run && run.id === turnId && !run.cancelling && run.pending > 0
+  }
+
+  private async appendPrompt({ threadId, turnId, ...input }: Steer) {
+    if (!this.acceptsSteer(threadId, turnId)) throw Error('当前轮次已结束')
+    const run = this.runs.get(threadId)!
+    const prompt = this.prompt(input)
+    run.pending++
+    try {
+      const r = await this.call('session/prompt', { sessionId: threadId, prompt }, 0)
+      if (r.stopReason !== 'end_turn') throw Error('追加未确认')
+    } finally {
+      this.settle(threadId, run)
+    }
+  }
+
+  private settle(threadId: string, run: Run) {
+    // Responses can arrive in any order. Let Studio record the last
+    // acknowledgement before emitting the single shared terminal event.
+    if (--run.pending || this.runs.get(threadId) !== run) return
+    delete this.sessions.get(threadId)!.turn
+    setImmediate(() => {
+      if (this.runs.get(threadId) === run) this.finish(threadId, run.status ?? 'failed')
+    })
+  }
+
   async interrupt(sessionId: string, turnId: string) {
-    if (this.runs.get(sessionId)?.id !== turnId) return
+    const run = this.runs.get(sessionId)
+    if (!run || run.id !== turnId || !run.pending || run.cancelling) return
+    run.cancelling = true
     // Stop accepting new calls immediately, even before ACP acknowledges cancellation.
     delete this.sessions.get(sessionId)!.turn
     this.write({ method: 'session/cancel', params: { sessionId } })
@@ -187,7 +238,6 @@ export class Antigravity implements AgentRuntime {
     const run = this.runs.get(threadId)
     if (!run) return
     if (status === 'completed') this.flush(threadId, run, 'final_answer')
-    delete this.sessions.get(threadId)!.turn
     this.runs.delete(threadId)
     this.events?.('turn/completed', { threadId, turn: { id: run.id, status,
       error: status === 'failed' ? { message: 'Antigravity 未能完成本次请求' } : undefined } })

@@ -16,7 +16,7 @@ vi.mock('node:child_process', async original => ({
 
 // Only replace the stdio peer. Use the real ACP reader, session bindings,
 // approval path and persistence model. No user browser or credentials.
-function fixture() {
+function fixture(version = '1.6.6') {
   const packets: Json[] = []
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(), stdin: new PassThrough(), kill: vi.fn()
@@ -28,7 +28,7 @@ function fixture() {
     const { id, method } = p
     packets.push(p)
     if (method === 'initialize') {
-      send({ id, result: { protocolVersion: 1,
+      send({ id, result: { protocolVersion: 1, agentInfo: { version },
         agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [{ id: 'oauth-personal' }] } })
     }
     if (method === 'authenticate') {
@@ -234,4 +234,87 @@ it('binds new and restored sessions separately and retires their calls on interr
     agent.close()
     await expect(restored('tools/list')).rejects.toThrow()
   } finally { agent.close() }
+})
+
+// ACP may keep every prompt open until the shared turn ends. A queued peer
+// must neither block later owner prompts nor start before all responses arrive.
+it.each([true, false])('steers startup, phone and desktop prompts in order (first reply early=%s)', async early => {
+  const { agent, packets, send, update } = fixture()
+  const h = new Studio({ owner: 'test', device: 'mac', im: {
+    transport: 'maiim', human: 'owner', self: 'studio', peers: { C: 'peer' }, expires: Date.now() + 60000
+  } }, initial(), () => {}, () => {})
+  try {
+    await agent.check()
+    await agent.login()
+    agent.events = h.attachAgent(agent)
+    const out: Json[] = []
+    h.box.attach({ close() {}, async send(_, body) { out.push(JSON.parse(body)) } })
+    h.box.onlineChanged(true)
+    const t = h.thread(h.create(process.cwd(), 'ACP', 'antigravity'))
+    const to = h.box.addr(t.id)
+    const phoneInput = frame(phone, to, 'input', 'mobile')
+    const prompts = () => packets.filter(p => p.method === 'session/prompt')
+    const start = h.input(t, 'initial')
+    h.box.receive('peer', encode(frame({ device: 'C', session: 'other' }, to, 'input', 'later')))
+    h.box.receive('owner', encode(phoneInput))
+    h.box.receive('owner', encode(phoneInput))
+    await start
+    await vi.waitFor(() => expect(h.data.active[t.id]?.turn).toBeTruthy())
+    const turn = h.data.active[t.id].turn
+    await h.input(t, 'desktop')
+    expect(prompts().map(p => p.params.prompt[0].text)).toEqual(['initial', 'mobile', 'desktop'])
+    expect(h.data.queues[t.id].map(j => j.text)).toEqual(['later'])
+    const [first, mobile, desktop] = prompts()
+    const complete = (p: Json) => send({ id: p.id, result: { stopReason: 'end_turn' } })
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } })
+    complete(early ? first : desktop)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(h.data.active[t.id]?.turn).toBe(turn)
+    complete(mobile)
+    complete(early ? desktop : first)
+    await vi.waitFor(() => expect(prompts()).toHaveLength(4))
+    expect(prompts()[3].params.prompt[0].text).toContain('later')
+    expect(out.filter(x => x.replyTo === phoneInput.id && x.text === 'answer')).toHaveLength(1)
+    expect(t.items.filter(i => i.kind === 'user' && i.turnId === turn).map(i => i.status)).toEqual(['', '', ''])
+  } finally { h.close(); agent.close() }
+})
+
+it('leaves unknown and pre-1.5 ACP builds on the normal queue', async () => {
+  for (const version of ['unknown', '1.4.9']) {
+    const { agent } = fixture(version)
+    try {
+      await agent.check()
+      expect(agent.steer).toBeUndefined()
+    } finally { agent.close() }
+  }
+})
+
+it('reports a rejected steer once, then stops steering on cancel and rejects stale turns', async () => {
+  const { agent, packets, send } = fixture('1.5.0')
+  const h = new Studio({ owner: 'test', device: 'local' }, initial(), () => {}, () => {})
+  try {
+    await agent.check()
+    await agent.login()
+    agent.events = h.attachAgent(agent)
+    const t = h.thread(h.create(process.cwd(), 'ACP', 'antigravity'))
+    await h.input(t, 'first')
+    await vi.waitFor(() => expect(h.data.active[t.id]?.turn).toBeTruthy())
+    const turn = h.data.active[t.id].turn!
+    const first = packets.at(-1)!
+    await h.input(t, 'rejected')
+    send({ id: packets.at(-1)!.id, error: { code: -32602 } })
+    await vi.waitFor(() => expect(t.items.find(i => i.text === 'rejected')?.status).toBe('未确认'))
+    expect(h.data.active[t.id].turn).toBe(turn)
+    await h.input(t, 'still running')
+    const last = packets.at(-1)!
+    await h.handle({ type: 'stop', id: t.id })
+    await h.input(t, 'next')
+    expect(h.data.queues[t.id].map(j => j.text)).toEqual(['next'])
+    send({ id: first.id, result: { stopReason: 'cancelled' } })
+    send({ id: last.id, result: { stopReason: 'cancelled' } })
+    await vi.waitFor(() => expect(h.data.active[t.id]?.text).toBe('next'))
+    await expect(agent.steer!({ threadId: 's1', turnId: turn, text: 'late', messageId: 'm' })).rejects.toThrow()
+    expect(packets.filter(p => p.method === 'session/prompt').map(p => p.params.prompt[0].text))
+      .toEqual(['first', 'rejected', 'still running', 'next'])
+  } finally { h.close(); agent.close() }
 })

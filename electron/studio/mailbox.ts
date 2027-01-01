@@ -6,7 +6,7 @@ import { commentaryFrames, longAnswerFrames, publicItemId } from './commentary'
 import { InvalidAudio } from './audio'
 import { outgoingFile, type IncomingFile, type OutgoingFile } from './phoneFiles'
 import { generatedImageName, studioFile } from './replyFiles'
-import type { Picked } from './types'
+import { agentOf, type Picked } from './types'
 import { randomUUID } from 'node:crypto'
 import type { WorkstationIdentity as Identity } from './workstation'
 import type { Contact, Thread, Item } from './types'
@@ -325,7 +325,10 @@ export class Mailbox {
       return
     }
     if (p.kind === 'list') {
-      for (const t of this.threads) this.deliver(frame(this.addr(t.id), p.from, 'session', t.name, p.id))
+      // Keep titles unchanged for older clients and never expose the model, path or account.
+      for (const t of this.threads) {
+        this.deliver({ ...frame(this.addr(t.id), p.from, 'session', t.name, p.id), agent: agentOf(t) })
+      }
       this.deliver(frame(this.addr('catalog'), p.from, 'end', 'sessions', p.id))
       return
     }

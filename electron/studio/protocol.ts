@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { validId } from './auth'
 import type { IncomingFile } from './phoneFiles'
 import type { WorkstationIdentity as Identity } from './workstation'
-import type { Contact } from './types'
+import type { AgentId, Contact } from './types'
 
 // Authenticated session frames and verified file envelopes only. Never interpret ordinary chat, 2.x text tags,
 // guessed senders, project names or a missing session as a routing instruction.
@@ -19,6 +19,8 @@ export type Packet = {
   kind: 'list' | 'session' | 'input' | 'receipt' | 'result' | 'error' | 'end' | 'changed' | 'progress'
   text: string
   replyTo?: string
+  // Optional display hint on a session listing only. Never used for routing.
+  agent?: AgentId
   conversation?: RemoteEvent
 }
 // A definitive refusal must not block unrelated messages behind the failed

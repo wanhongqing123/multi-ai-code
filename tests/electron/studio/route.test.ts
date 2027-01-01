@@ -355,12 +355,16 @@ it('publishes catalog updates after creation and rename and isolates phone reque
   await b.handle({ type: 'rename', id, name: 'day 2' })
   await tick()
   expect(c.box.contacts().map((x) => x.name)).toEqual(['day 2'])
+  const second = b.create('/private/testdir', 'same title')
+  b.thread(second).agent = 'antigravity' // Catalog metadata does not require a connected runtime.
   const list = frame(phone, b.box.addr('catalog'), 'list', 'sessions')
   b.box.receive('A', encode(list))
   await tick()
   const replies = messages.filter((x) => x.replyTo === list.id)
-  expect(replies.map((p) => p.kind)).toEqual(['session', 'end'])
-  expect(replies[0]).toMatchObject({ from: b.box.addr(id), to: phone, text: 'day 2' })
+  expect(replies.map((p) => p.kind)).toEqual(['session', 'session', 'end'])
+  expect(replies.find((p) => p.from.session === id)).toMatchObject({ to: phone, text: 'day 2', agent: 'codex' })
+  expect(replies.find((p) => p.from.session === second)).toMatchObject({ text: 'same title', agent: 'antigravity' })
+  expect(replies[2]).not.toHaveProperty('agent')
   expect(JSON.stringify(replies)).not.toContain('/private/testdir')
 })
 

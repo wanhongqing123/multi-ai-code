@@ -4,6 +4,7 @@ import { createReadStream, existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { localAntigravity } from './localAntigravity'
 import { Antigravity } from './antigravity'
 import type { GoogleStatus } from './types'
 import type { Studio } from './studio'
@@ -36,6 +37,7 @@ export class GoogleConnection {
   private client?: Antigravity
   private exe: string
   private archive: string
+  private local?: string
   status: GoogleStatus
 
   constructor(private studio: Studio, private home: string, private publish: () => void,
@@ -43,12 +45,14 @@ export class GoogleConnection {
     const dir = join(home, build, platform)
     this.exe = join(dir, mac ? 'antigravity' : 'agy.exe')
     this.archive = mac ? join(dir, 'cli.tar.gz') : this.exe
-    this.status = { phase: binary ? 'idle' : 'unsupported', installed: existsSync(this.archive),
+    // The first snapshot can arrive before connect(false) begins.
+    const installed = existsSync(this.archive)
+    this.status = { phase: !binary ? 'unsupported' : mac && !installed ? 'detecting' : 'idle', installed,
       size: platform === 'win32-x64' ? '约 333 MB' : undefined }
   }
 
   private set(phase: GoogleStatus['phase'], error?: string, progress?: number) {
-    this.status = { ...this.status, phase, installed: existsSync(this.archive), error, progress }
+    this.status = { ...this.status, phase, installed: !!this.local || existsSync(this.archive), error, progress }
     this.publish()
   }
 
@@ -96,17 +100,32 @@ export class GoogleConnection {
   }
 
   async connect(interactive: boolean) {
-    if (!binary || this.pending || this.client || (!interactive && !this.status.installed)) return
+    if (!binary || this.pending || this.client || (!mac && !interactive && !this.status.installed)) return
     const request = this.pending = new AbortController()
     const { signal } = request
-    this.set('checking')
     try {
-      // Startup can check an existing installation but must never download.
+      // Prefer the managed build when present. Recheck the signed executable
+      // on each connect because Homebrew upgrades replace its versioned path.
+      if (mac && !existsSync(this.archive)) {
+        const wasInstalled = this.status.installed
+        this.set('detecting')
+        const local = await localAntigravity(signal)
+        signal.throwIfAborted()
+        this.local = local
+        // A click on Connect must never silently turn into a download.
+        // Discovery alone must not start a new profile or a login flow.
+        if ((wasInstalled && !local) || (!interactive && (!local || !existsSync(this.home)))) {
+          this.set('idle')
+          return
+        }
+      } else this.local = undefined
+      this.set('checking')
       signal.throwIfAborted()
-      await this.install(signal, interactive)
+      if (this.local) await mkdir(this.home, { recursive: true, mode: 0o700 })
+      else await this.install(signal, interactive)
       signal.throwIfAborted()
       this.set('checking')
-      const client: Antigravity = new Antigravity(this.exe, this.home, reason => {
+      const client: Antigravity = new Antigravity(this.local ?? this.exe, this.home, reason => {
         if (this.client !== client) return
         this.client = undefined
         if (client.events) this.studio.disconnect(reason, client.id)

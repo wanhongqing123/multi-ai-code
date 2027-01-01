@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronRightIcon, PlusIcon } from '@primer/octicons-react'
+import { CheckIcon, ChevronRightIcon } from '@primer/octicons-react'
 import type { Action, AgentId, Snapshot } from '../../electron/studio/types'
 import logo from '../../build/icon.svg'
 import codex from './codex.svg'
@@ -41,10 +41,13 @@ function card(s: Snapshot, id: AgentId, run: Props['run']) {
   const online = !!s.agents?.some(a => a.id === id)
   const downloading = phase === 'downloading'
   const cancel = phase === 'authorizing' || downloading || (g && phase === 'checking')
-  const disabled = phase === 'unsupported' || (!g && phase === 'checking')
+  // Discovery is read-only. Do not offer installation until it completes.
+  const detecting = phase === 'detecting'
+  const disabled = detecting || phase === 'unsupported' || (!g && phase === 'checking')
   const install = g && !s.google?.installed
   const error = online ? undefined : g ? s.google?.error : s.problem
-  const action = cancel ? '取消' : disabled ? (g ? '暂不支持' : '连接中…') : install ? '安装并连接' : '连接'
+  const action = detecting ? '检测中…' : cancel ? '取消' : disabled ?
+    (g ? '暂不支持' : '连接中…') : install ? '安装并连接' : '连接'
   const hint = phase === 'authorizing' ? '浏览器登录中' : downloading ? '下载中' : ''
   const vendor = g ? 'Google' + (install && s.google?.size ? ' · ' + s.google.size : '') : 'OpenAI'
   const progress = downloading ? s.google?.progress : undefined
@@ -57,7 +60,7 @@ function card(s: Snapshot, id: AgentId, run: Props['run']) {
   return { online, disabled, connect, action, subtitle, downloading, progress, error, hint, cancel }
 }
 
-export function AgentHub({ s, run, create, back }: Props & { create(): void; back?: () => void }) {
+export function AgentHub({ s, run, back }: Props & { back?: () => void }) {
   const connected = !!s.agents?.length
   return (
     <section className="agent-hub scroll">
@@ -79,10 +82,7 @@ export function AgentHub({ s, run, create, back }: Props & { create(): void; bac
             </div>
           )
         })}
-        <div className="row">
-          {back && <button onClick={back}>返回会话</button>}
-          {connected && <button className="primary" onClick={create}><PlusIcon />新建会话</button>}
-        </div>
+        {back && <div className="agent-return row"><button onClick={back}>返回会话</button></div>}
       </div>
     </section>
   )

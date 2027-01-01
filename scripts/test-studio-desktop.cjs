@@ -267,7 +267,15 @@ const open = async (name) => {
     await projectAdd.first().click()
     assert.equal(await page.locator('dialog select').inputValue(), project)
   } else {
-    await page.locator('.agent-hub').getByRole('button', { name: '新建会话' }).click()
+    // The manager has no duplicate create button. The compact header
+    // takes over the sidebar entry only while the sidebar is collapsed.
+    await page.locator('.agent-hub').waitFor()
+    assert.equal(await page.getByRole('button', { name: '新建会话', exact: true }).count(), 1)
+    await page.getByTitle('收起侧栏').click()
+    await page.getByTitle('新建会话', { exact: true }).click()
+    await page.locator('dialog').getByText('取消', { exact: true }).click()
+    await page.getByTitle('展开侧栏').click()
+    await globalCreate.click()
     await page.getByRole('button', { name: '选择文件夹' }).click()
   }
   await page.locator('dialog input').fill(name)
@@ -349,7 +357,9 @@ const test = async () => {
   writeFileSync(legacy, 'ignored legacy fixture')
   await page.evaluate(() => window.studio.invoke({ type: 'local' }))
   await page.getByText('连接编程助手', { exact: true }).waitFor({ timeout: 45000 })
-  await page.locator('.agent-tile').getByText('连接', { exact: true }).waitFor()
+  // On a Mac with agy both assistants may legitimately offer Connect.
+  const codexCard = page.locator('.agent-tile').filter({ hasText: 'Codex' })
+  await codexCard.getByText('连接', { exact: true }).waitFor()
   assert.equal(await page.locator('textarea').count(), 0)
   await page.locator('nav').getByText('新建会话').click()
   await page.getByRole('button', { name: '选择文件夹' }).click()
@@ -377,6 +387,12 @@ const test = async () => {
   // Use the text mark in the sidebar and keep the application logo on sign-in.
   assert.equal(await page.locator('aside .brand img').count(), 0)
   assert.equal(await page.locator('aside .brand').innerText(), 'MaiStudio')
+  await page.locator('.agent-tile').filter({ hasText: 'Codex' }).getByText('已连接', { exact: true }).waitFor()
+  if (process.env.STUDIO_TEST_LOCAL_AGY === '1') {
+    const googleCard = page.locator('.agent-tile').filter({ hasText: 'Antigravity' })
+    await googleCard.getByRole('button', { name: '连接', exact: true }).waitFor()
+    await shot('local-agy')
+  }
   await open('消息队列修复')
   // Managing a second provider must leave the open chat and draft intact.
   await page.locator('textarea').fill('未发送草稿')

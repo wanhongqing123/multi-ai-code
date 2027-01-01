@@ -179,7 +179,7 @@ export type RetryStatus = { since: number } & (
   | { phase: 'https' | 'unknown' }
 )
 export type GoogleStatus = {
-  phase: 'idle' | 'checking' | 'downloading' | 'authorizing' | 'ready' | 'unsupported'
+  phase: 'idle' | 'detecting' | 'checking' | 'downloading' | 'authorizing' | 'ready' | 'unsupported'
   installed: boolean
   progress?: number
   size?: string

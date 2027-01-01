@@ -941,6 +941,12 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           ) : (
             <h1 className="row"><AppsIcon />工作台</h1>
           )}
+          {/* Keep one global create entry on the workbench when the sidebar is hidden. */}
+          {!t && !left && (
+            <button className="push pane-toggle" title="新建会话" aria-label="新建会话" onClick={() => create()}>
+              <PlusIcon />
+            </button>
+          )}
           {t && (
             <button onClick={() => rename(t)} title="重命名">
               <PencilIcon size={14} />
@@ -966,7 +972,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           )}
         </header>
         {!t && (hub || !threads.length) ? (
-          <AgentHub s={s} run={run} create={() => create()}
+          <AgentHub s={s} run={run}
             back={previous.current ? () => open(previous.current) : undefined} />
         ) : !t ? (
           <div className="board scroll">

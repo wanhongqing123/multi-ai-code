@@ -108,14 +108,10 @@
   border-radius: 100%;
   padding: 2px;
 }
-.agent-hub > div > .row:last-child {
+.agent-return {
   margin-top: 30px;
   min-height: 44px;
   justify-content: center;
-}
-.agent-hub .primary {
-  padding: 11px 24px;
-  border-radius: 10px;
 }
 .agent-tile progress {
   max-width: 125px;

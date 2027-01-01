@@ -31,8 +31,10 @@ export function agentEnv(home: string) {
     if (/^(path|pathext|systemroot|comspec|windir|temp|tmp|tmpdir|lang|lc_all|https?_proxy|no_proxy)$/i.test(key))
       env[key] = value
   }
-  return { ...env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
-    XDG_CACHE_HOME: home, XDG_STATE_HOME: home, XDG_DATA_HOME: home }
+  // Homebrew normally sets this in its shell wrapper. The host alone
+  // manages upgrades when we launch the signed executable directly.
+  return { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', HOME: home, USERPROFILE: home, APPDATA: home,
+    LOCALAPPDATA: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_STATE_HOME: home, XDG_DATA_HOME: home }
 }
 
 export class Antigravity implements AgentRuntime {

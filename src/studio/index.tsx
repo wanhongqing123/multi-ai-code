@@ -45,6 +45,7 @@ import { Sidebar } from './Sidebar'
 import { ComposerResize } from './ComposerResize'
 import { Attachments, isFileShare, SharedFiles, Sources, transferred } from './Attachments'
 import { studioMediaLimit } from '../../electron/remote-im/attachment'
+import { compose, excerpt, QuoteBar, QuoteMenu, type QuoteTarget } from './MessageQuote'
 import { MessageRail } from './MessageRail'
 import { Schedules, ScheduleCard, ScheduleFields, validDraft } from './Schedules'
 import { changedFiles, FileChange, type TranscriptItem } from './FileChange'
@@ -474,7 +475,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const draft = tools[id] ?? {}
   const change = (delta: Partial<DraftTools>) =>
     setTools((old) => ({ ...old, [id]: { ...old[id], ...delta } }))
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [drafts, setDrafts] = useState<Record<string, { text?: string; quote?: string }>>({})
+  const [menu, setMenu] = useState<QuoteTarget>()
   const [fold, setFold] = useState<string[]>([])
   const [targets, setTargets] = useState<Record<string, Contact | undefined>>({})
   const [sending, setSending] = useState<Record<string, boolean>>({})
@@ -598,8 +600,17 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const contact = contacts.find(matches)
   const recipient = contact ?? target
   const draftKey = target ? JSON.stringify([id, target.device, target.id]) : id
-  const text = drafts[draftKey] || ''
-  const setText = (v: string) => setDrafts((prev) => ({ ...prev, [draftKey]: v }))
+  const { text = '', quote } = drafts[draftKey] ?? {}
+  const setText = (value: string) =>
+    setDrafts(prev => ({ ...prev, [draftKey]: { ...prev[draftKey], text: value } }))
+  function setQuote(value?: string) {
+    if (sending[id]) return
+    setMenu(undefined)
+    setDrafts(prev => ({ ...prev, [draftKey]: { ...prev[draftKey], quote: value } }))
+    editor.current?.focus()
+  }
+  // A popup belongs to the session and recipient that opened it.
+  useEffect(() => setMenu(undefined), [draftKey])
   const choosePeer = (peer?: Contact) => {
     mediaError((v) => ({ ...v, [id]: '' }))
     setTargets((prev) => ({ ...prev, [id]: peer }))
@@ -614,12 +625,20 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const canStop = !!t && !target && active(t) && !canSend
   async function send() {
     if (isRecording || !canSend || !ready || sending[id] || reading[id]) return
+    const body = compose(text.trim() ? text : '', quote)
+    const clearDraft = () => setDrafts(prev => {
+      if (prev[draftKey] !== drafts[draftKey]) return prev
+      const next = { ...prev }
+      delete next[draftKey]
+      return next
+    })
+    setMenu(undefined)
     if (target) {
       if (!contact) return
       setSending((prev) => ({ ...prev, [id]: true }))
       stick.current = true
-      if (await run({ type: 'send', contact, text, id })) {
-        setText('')
+      if (await run({ type: 'send', contact, text: body, id })) {
+        clearDraft()
         setTargets((prev) => ({ ...prev, [id]: undefined }))
       }
       setSending((prev) => ({ ...prev, [id]: false }))
@@ -634,14 +653,13 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             sketch: draft.sketch
           }
         : undefined
-    setText('')
     stick.current = true
     setSending((prev) => ({ ...prev, [id]: true }))
     mediaError((prev) => ({ ...prev, [id]: '' }))
-    if ((await run({ type: 'input', id, text: text.trim() ? text : '', extras })) === undefined) {
-      setDrafts((prev) => ({ ...prev, [id]: prev[id] || text }))
-    } else if (extras) {
-      setTools((prev) => (prev[id] === draft ? { ...prev, [id]: { recordFrom: draft.recordFrom } } : prev))
+    // Keep the read-only draft and its quote together until acceptance.
+    if ((await run({ type: 'input', id, text: body, extras })) !== undefined) {
+      clearDraft()
+      if (extras) setTools(prev => prev[id] === draft ? { ...prev, [id]: { recordFrom: draft.recordFrom } } : prev)
     }
     setSending((prev) => ({ ...prev, [id]: false }))
   }
@@ -747,7 +765,20 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72
           }}
         >
-          <article>
+          <article onContextMenu={e => {
+            if (sending[id]) return
+            const node = e.target as Element
+            if (node.closest('a, button, input, textarea, video, audio')) return
+            const row = node.closest<HTMLElement>('[data-quote-id]')
+            const item = row && t.items.find(x => x.id === row.dataset.quoteId)
+            if (!item) return
+            const quote = excerpt(item)
+            if (!quote) return
+            e.preventDefault()
+            const selected = window.getSelection()
+            const copy = selected?.anchorNode && row.contains(selected.anchorNode) && selected.toString() || item.text
+            setMenu({ key: draftKey, quote, copy, x: e.clientX, y: e.clientY })
+          }}>
             {t.items.length === 0 && (
               <div className="empty">
                 <Avatar id={id} />
@@ -770,10 +801,12 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   />
                 ) : (
                   <React.Fragment key={item.id}>
-                    <Transcript
-                      item={item} thread={id} connected={s.connected} run={run}
-                      position={positions.get(item.id)}
-                    />
+                    <div className="quote-source" data-quote-id={item.id}>
+                      <Transcript
+                        item={item} thread={id} connected={s.connected} run={run}
+                        position={positions.get(item.id)}
+                      />
+                    </div>
                     {item.kind === 'assistant' && item.status === 'completed' &&
                       (!item.phase || item.phase === 'final_answer') && (
                         <ReplyFooter
@@ -799,7 +832,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
         </div>
       </div>
     )
-  }, [s, t, id, run, forking, fork])
+  }, [s, t, id, run, forking, fork, draftKey, sending])
   const peers = () => {
     // The header opens the same contact picker as the composer’s @ button.
     peerTrigger.current?.focus()
@@ -807,6 +840,9 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   }
   return (
     <>
+      {menu?.key === draftKey && !sending[id] && (
+        <QuoteMenu target={menu} close={() => setMenu(undefined)} choose={() => setQuote(menu.quote)} />
+      )}
       {left && (
         <Sidebar hasRail={!!t && right}>
           <div className="brand">
@@ -1089,6 +1125,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                   ) : (
                     <DraftBar thread={t} draft={draft} change={change} />
                   )}
+                  {quote && <QuoteBar quote={quote} disabled={sending[id]} cancel={() => setQuote()} />}
                   <textarea
                     ref={editor}
                     readOnly={sending[id]}

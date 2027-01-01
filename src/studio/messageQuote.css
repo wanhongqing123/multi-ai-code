@@ -1,0 +1,35 @@
+/* Keep the timeline's existing margins and selection across message rows. */
+.quote-source {
+  display: contents;
+}
+.popover.quote-menu {
+  position: fixed;
+  bottom: auto;
+  width: 158px;
+  z-index: 40;
+  border-radius: 12px;
+}
+.quote-menu button {
+  justify-content: flex-start;
+  width: 100%;
+  padding: 9px 12px;
+  gap: 10px;
+}
+.quote-bar {
+  margin: 0 2px 6px;
+  padding: 3px 5px 3px 10px;
+  border-radius: 8px;
+  background: #f2f4f7;
+  color: #59677d;
+  font-size: 13px;
+  gap: 8px;
+}
+.quote-bar .cut {
+  flex: 1;
+  min-width: 0;
+}
+.quote-bar button {
+  flex: none;
+  padding: 5px;
+  color: inherit;
+}

@@ -4,6 +4,8 @@ import { createInterface } from 'node:readline'
 import { structuredPatch, formatPatch } from 'diff'
 import { AgentMcp, type ToolSession } from './agentMcp'
 import type { AgentEvent, AgentRuntime, Steer, Turn } from './agent'
+import { configIds, modelName, readSettings } from './acpSettings'
+import type { SessionSettings, SettingKey } from './types'
 import type { Json } from './codex'
 
 type Pending = { resolve(value: Json): void; reject(error: Error): void }
@@ -31,18 +33,6 @@ function patches(content: Json[]) {
   })
 }
 
-// ACP exposes the current model through a select option or the older
-// session model state. Keep arbitrary configuration and internal IDs out of the UI.
-function sessionModelLabel(result: Json) {
-  const config = result.configOptions
-  const model = Array.isArray(config) && config.find(x => x?.category === 'model' || x?.id === 'model')
-  const choices = model?.options ?? result.models?.availableModels
-  const current = model?.currentValue ?? result.models?.currentModelId
-  if (!Array.isArray(choices) || typeof current !== 'string' || !current) return
-  const name = choices.find(x => (x?.value ?? x?.modelId) === current)?.name
-  if (typeof name === 'string') return name.trim().slice(0, 100) || undefined
-}
-
 // One ACP connection per MaiChat profile. Session IDs are private to this
 // process. Never inherit credentials or configuration from another profile.
 export function agentEnv(home: string) {
@@ -60,6 +50,9 @@ export function agentEnv(home: string) {
 export class Antigravity implements AgentRuntime {
   readonly id = 'antigravity'
   readonly deferredSteer = true
+  readonly tipOnly = true
+  fork?: AgentRuntime['fork']
+  private catalogs = new Map<string, SessionSettings>()
   audio = false
   steer?: AgentRuntime['steer']
   private child
@@ -96,6 +89,7 @@ export class Antigravity implements AgentRuntime {
     this.closed = true
     this.mcp?.close()
     this.sessions.clear()
+    this.catalogs.clear()
     this.runs.clear()
     for (const request of this.pending.values()) request.reject(Error(unavailable))
     this.pending.clear()
@@ -136,6 +130,9 @@ export class Antigravity implements AgentRuntime {
     // Only pass HTTP servers to agents advertising this ACP transport.
     // The listener starts lazily when opening the first session after login.
     const capabilities = info.agentCapabilities ?? info.agent_capabilities
+    const sessions = capabilities?.sessionCapabilities ?? capabilities?.session_capabilities
+    // ACP forks the current tip. Studio checks the anchor before entering here.
+    if (sessions?.fork) this.fork = (parent, _turn, cwd) => this.openNative(cwd, undefined, parent)
     this.audio = (capabilities?.promptCapabilities ?? capabilities?.prompt_capabilities)?.audio === true
     if ((capabilities?.mcpCapabilities ?? capabilities?.mcp_capabilities)?.http === true)
       this.mcp ??= new AgentMcp()
@@ -155,16 +152,50 @@ export class Antigravity implements AgentRuntime {
   }
 
   async open({ cwd, threadId }: { cwd: string; threadId?: string }) {
+    return this.openNative(cwd, threadId)
+  }
+
+  settings(id: string) { return this.catalogs.get(id) }
+
+  async setSetting(sessionId: string, key: SettingKey, value: string) {
+    const current = this.catalogs.get(sessionId)
+    if (!Object.hasOwn(configIds, key) || !current?.[key]?.options.some(x => x.value === value))
+      throw Error('当前会话不支持该选项')
+    if (this.runs.has(sessionId)) throw Error('请在本轮结束后切换设置')
+    const result = await this.call('session/set_config_option', { sessionId, configId: configIds[key], value })
+    if (this.closed) throw Error(unavailable)
+    if (Array.isArray(result.configOptions)) this.refresh(sessionId, readSettings(result, this.settings(sessionId)))
+    if (this.settings(sessionId)?.[key]?.current !== value) throw Error('助手未确认该设置')
+  }
+
+  private refresh(threadId: string, settings: SessionSettings) {
+    this.catalogs.set(threadId, settings)
+    this.events?.('thread/options/updated', { threadId, modelLabel: modelName(settings) })
+  }
+
+  private async openNative(cwd: string, threadId?: string, parent?: string) {
     if (threadId && this.sessions.has(threadId)) return { id: threadId }
     const binding = await this.mcp?.register()
     try {
       const params = { cwd, mcpServers: binding ? [binding.config] : [] }
-      const result = threadId ? await this.call('session/load', { ...params, sessionId: threadId }) :
+      const result = parent ? await this.call('session/fork', { ...params, sessionId: parent }) :
+        threadId ? await this.call('session/load', { ...params, sessionId: threadId }) :
         await this.call('session/new', params)
       const id = threadId || result.sessionId
       if (!id || typeof id !== 'string' || this.closed || this.sessions.has(id)) throw Error('无法打开 Antigravity 会话')
+      if (id === parent) throw Error('无法创建独立会话')
+      const settings = readSettings(result, this.catalogs.get(id))
+      this.catalogs.set(id, settings)
+      // A parent grant must never silently authorize the new branch.
+      if (parent && settings.mode?.current !== 'default') {
+        try { await this.setSetting(id, 'mode', 'default') }
+        catch (error) {
+          this.catalogs.delete(id)
+          throw error
+        }
+      }
       this.sessions.set(id, binding?.session ?? {})
-      return { id, modelLabel: sessionModelLabel(result) }
+      return { id, modelLabel: modelName(this.catalogs.get(id)!, result.models) }
     } catch (error) {
       binding?.revoke()
       throw error
@@ -294,8 +325,21 @@ export class Antigravity implements AgentRuntime {
     }
     // session/load replays historical messages. Only a live prompt may
     // append items. Private thought chunks are never forwarded.
-    if (method !== 'session/update' || !run) return
+    if (method !== 'session/update' || !params.update) return
     const u = params.update
+    // Session metadata can arrive between turns, independently of prompt output.
+    const state = this.settings(threadId)
+    if (state && u.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions))
+      return this.refresh(threadId, readSettings(u, state))
+    if (state && u.sessionUpdate === 'current_mode_update' && state.mode) {
+      const mode = state.mode.options.some(x => x.value === u.currentModeId)
+        ? { ...state.mode, current: u.currentModeId } : undefined
+      return this.refresh(threadId, { ...state, mode })
+    }
+    if (state && u.sessionUpdate === 'usage_update' && Number.isFinite(u.used) && u.used >= 0 &&
+        Number.isFinite(u.size) && u.size > 0)
+      return this.refresh(threadId, { ...state, context: Math.min(100, Math.round(100 * u.used / u.size)) })
+    if (!run) return
     if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') run.text += u.content.text
     if (!['tool_call', 'tool_call_update'].includes(u.sessionUpdate)) return
     this.flush(threadId, run, 'commentary')

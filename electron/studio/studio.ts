@@ -102,8 +102,12 @@ export class Studio {
   get availableAgents() {
     return this.agents.ids.filter(id => this.ready(id)).map(id => {
       const r = this.agents.get(id)!.runtime
-      return { id, audio: r.audio, models: this.agents.models(id), fork: !!r.fork, plans: !!r.plans, goals: !!r.goal }
+      return { id, audio: r.audio, sessionSettings: !!r.setSetting, tipOnly: r.tipOnly,
+        models: this.agents.models(id), fork: !!r.fork, plans: !!r.plans, goals: !!r.goal }
     })
+  }
+  settings(t: Thread) {
+    if (t.threadId && this.ready(agentOf(t))) return this.agents.forThread(t)?.runtime.settings?.(t.threadId)
   }
   // Confirmations are restored only from protected host preferences,
   // never from a workspace, incoming message or model argument.
@@ -402,10 +406,15 @@ export class Studio {
     if (!server || !this.ready(agentOf(source))) throw Error('请先连接会话助手')
     if (!server.runtime.fork) throw Error('当前助手不支持会话分支')
     const anchor = source.items.find(i => i.id === message)
-    if (!parent || !anchor?.turnId || !forkPoints(source).has(message) ||
+    if (!parent || !anchor?.turnId || !forkPoints(source, server.runtime.tipOnly).has(message) ||
         this.data.active[source.id]?.turn === anchor.turnId)
       throw Error('请选择已结束轮次的最后一条回复')
     if (this.forking.has(source.id)) throw Error('正在创建聊天分支')
+    // Reserve the tip until native fork completes, queuing concurrent input.
+    if (server.runtime.tipOnly) {
+      if (server.starting.has(source.id) || this.data.active[source.id]) throw Error('请在本轮结束后创建分支')
+      server.starting.add(source.id)
+    }
     this.forking.add(source.id)
     try {
       // The bound assistant owns context and tool history. Never replay the transcript
@@ -421,7 +430,7 @@ export class Studio {
       const id = randomUUID()
       const child: Thread = {
         id, agent: agentOf(source), name: forkName(source, this.data.threads), cwd, project,
-        model: model || native.model,
+        model: model || native.model, modelLabel: native.modelLabel,
         effort: effort || native.effort, fast, threadId: native.id,
         forkedFrom: { id: source.id, message }, updated: Date.now(), status: 'idle', task: '',
         items, prompts: [], resetPlan: true
@@ -445,6 +454,10 @@ export class Studio {
       return id
     } finally {
       this.forking.delete(source.id)
+      if (server.runtime.tipOnly) {
+        server.starting.delete(source.id)
+        void this.pump(source)
+      }
     }
   }
   create(cwd: string, name: string, agent: AgentId = 'codex') {
@@ -1000,6 +1013,26 @@ export class Studio {
   async handle(action: Extract<Action, { id: string }>) {
     const t = this.thread(action.id)
     switch (action.type) {
+      case 'agentSetting': {
+        const s = this.agents.forThread(t)
+        if (!s?.runtime.setSetting || !this.ready(agentOf(t))) throw Error('助手设置不可用')
+        // Opening the picker explicitly may create an empty native session.
+        // A queued prompt must not overtake a pending permission change.
+        if (s.starting.has(t.id) || this.data.active[t.id]) throw Error('请在本轮结束后切换设置')
+        s.starting.add(t.id)
+        try {
+          await this.ensureThread(t, s)
+          if (this.agents.forThread(t) !== s || !this.ready(agentOf(t))) throw Error('连接已变更')
+          if (action.key !== undefined) {
+            if (typeof action.value !== 'string') throw Error('设置无效')
+            await s.runtime.setSetting(t.threadId!, action.key, action.value)
+          }
+        } finally {
+          s.starting.delete(t.id)
+          void this.pump(t)
+        }
+        break
+      }
       case 'prepare':
         // Opening existing history can overlap typing. Never create an
         // empty native thread, start a turn or wake an autonomous goal here.
@@ -1212,7 +1245,7 @@ export class Studio {
       if (p.tool === 'studio_session_fork') {
         if (job.scheduleId || (job.origin && !same(job.origin.from, phone))) throw Error('协作和定时任务不可创建分支')
         if (p.arguments?.operation === 'list') {
-          const points = forkPoints(t)
+          const points = forkPoints(t, this.agents.forThread(t)?.runtime.tipOnly)
           return result(t.items.filter(i => points.has(i.id)).slice(-20)
             .map(i => ({ message: i.id, text: i.text.slice(0, 100) })))
         }
@@ -1291,6 +1324,13 @@ export class Studio {
   receive(method: string, p: Json, reply?: Respond, requestId?: string | number, agent: AgentId = 'codex') {
     const t = this.data.threads.find(x => agentOf(x) === agent && x.threadId && x.threadId === p.threadId)
     if (t && !this.closed) {
+      if (method === 'thread/options/updated') {
+        if (p.modelLabel && t.modelLabel !== p.modelLabel) {
+          t.modelLabel = p.modelLabel
+          this.persist()
+        } else this.notify()
+        return
+      }
       if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
         t.goal = method === 'thread/goal/updated' ? p.goal : undefined
         this.persist()

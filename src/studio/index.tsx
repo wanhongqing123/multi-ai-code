@@ -38,7 +38,7 @@ import type {
 } from '../../electron/studio/types'
 import './studio.css'
 import { AgentMark, AgentLink, AgentHub, AgentChoices } from './Agents'
-import { WeeklyUsage, ApprovalPicker, ModelPicker, Popup } from './ComposerControls'
+import { WeeklyUsage, ApprovalPicker, SessionPermissions, ModelPicker, Popup } from './ComposerControls'
 import { AddMenu, DraftBar, type DraftTools } from './AddMenu'
 import { Voice } from './Voice'
 import { Sidebar } from './Sidebar'
@@ -736,7 +736,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   // All model data (including queue positions and retry state) belongs to s.
   const history = React.useMemo(() => {
     if (!t) return null
-    const points = !s.agents || provider?.fork ? forkPoints(t) : new Set<string>()
+    const points = !s.agents || provider?.fork ? forkPoints(t, provider?.tipOnly) : new Set<string>()
     const positions = new Map(s.queues?.[id]?.map((job, i) => [job.message, i + 1]))
     return (
       <div className="scroll-wrap">
@@ -1171,27 +1171,19 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                     </Popup>
                     {!target && (
                       <>
-                        {bound === 'codex' && ready && (
+                        {!ready ? <button onClick={manage}>去连接</button> : provider?.sessionSettings ? (
+                          <SessionPermissions id={id} settings={s.settings?.[id]} run={run} running={active(t)} />
+                        ) : bound === 'codex' && (
                           <ApprovalPicker id={id} selection={s.approvals?.[id]} run={run} running={active(t)} />
-                        )}
-                        {/* The header already identifies the assistant. Only offer a connection
-                            action here when offline. ACP exposes one-time prompts, not Codex grants. */}
-                        {!ready && <button onClick={manage}>去连接</button>}
-                        {ready && bound === 'antigravity' && (
-                          <span className="approval-hint row" title="助手请求权限时可单次允许或拒绝">
-                            <ShieldCheckIcon size={15} />请求批准
-                          </span>
                         )}
                       </>
                     )}
                     {/* Always reserve the trailing edge, including offline and peer drafts. */}
                     <div className="composer-actions push row">
-                      {!target && ready && bound === 'antigravity' && (
-                        <span className="model-label cut" title={t.modelLabel || '由助手选择默认模型'}>
-                          {t.modelLabel || '默认模型'}
-                        </span>
-                      )}
-                      {!target && bound === 'codex' && ready && <ModelPicker
+                      {!target && ready && <ModelPicker
+                        key={id}
+                        native={provider?.sessionSettings}
+                        settings={s.settings?.[id]}
                         models={models}
                         model={currentModel}
                         thread={t}

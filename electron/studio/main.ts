@@ -149,6 +149,7 @@ function update() {
     google: google?.status,
     models: codex?.models,
     weekly: codex ? quota.value : undefined,
+    settings: ready && Object.fromEntries(ready.data.threads.map(t => [t.id, ready.settings(t)])),
     modelChanges: ready && Object.fromEntries(ready.data.threads.map(({ id }) => [id, ready.modelChange(id)])),
     queues: ready && Object.fromEntries(ready.data.threads.map(t => [t.id, ready.queueFor(t)])),
     approvals: ready
@@ -417,7 +418,8 @@ async function invoke(a: Action): Promise<string | undefined> {
   const authorized = () => studio === active && (targetAgent === undefined
     ? a.type === 'workspace' || active.availableAgents.length > 0 : active.ready(targetAgent))
   if (!authorized()) throw Error('请先连接会话助手')
-  if (targetAgent === 'antigravity' && (a.type === 'configure' || a.type === 'approvalMode'))
+  // Codex grants and native session modes have distinct authorization semantics.
+  if (targetAgent !== 'codex' && (a.type === 'configure' || a.type === 'approvalMode'))
     throw Error('此助手暂不支持该设置')
   if ((a.type === 'saveSkill' && targetAgent !== 'codex') ||
       (['saveSkill', 'openCodexHome', 'refreshQuota'].includes(a.type) && !active.ready('codex')))

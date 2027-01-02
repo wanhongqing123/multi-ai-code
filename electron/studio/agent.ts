@@ -1,3 +1,4 @@
+import type { SessionSettings, SettingKey } from './types'
 import type { listAdditions, prepareExtras } from './additions'
 import { agentOf, type AgentId, type ApprovalMode, type Model, type Thread } from './types'
 
@@ -32,6 +33,10 @@ export interface AgentRuntime {
   // A cancelling turn may still be draining its pending replies.
   acceptsSteer?(threadId: string, turnId: string): boolean
   steer?(input: Steer): Promise<void>
+  // Session-scoped providers can change the available choices after each selection.
+  settings?(threadId: string): SessionSettings | undefined
+  setSetting?(threadId: string, key: SettingKey, value: string): Promise<void>
+  readonly tipOnly?: boolean
   fork?(parent: string, turn: string, cwd: string, model?: string): Promise<Session>
   update?(threadId: string, turnId: string, change: Change): Promise<boolean>
   additions?(cwd: string): ReturnType<typeof listAdditions>

@@ -29,7 +29,8 @@ function fixture(version = '1.6.6', audio = true) {
     packets.push(p)
     if (method === 'initialize') {
       send({ id, result: { protocolVersion: 1, agentInfo: { version },
-        agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { audio } },
+        agentCapabilities: { sessionCapabilities: { fork: {} },
+          mcpCapabilities: { http: true }, promptCapabilities: { audio } },
         authMethods: [{ id: 'oauth-personal' }] } })
     }
     if (method === 'authenticate') {
@@ -37,9 +38,18 @@ function fixture(version = '1.6.6', audio = true) {
       send({ id, result: {} })
     }
     if (method === 'session/list') send(authorized ? { id, result: { sessions: [] } } : { id, error: { code: -32000 } })
-    if (method === 'session/new') send({ id, result: { sessionId: 's1',
-      configOptions: [{ category: 'model', currentValue: 'm', options: [{ value: 'm', name: 'Gemini Test' }] }]
-    } })
+    const configOptions = [
+      { id: 'model', currentValue: 'm', options: [{ value: 'm', name: 'Gemini Test' }, { value: 'b', name: 'B' }] },
+      { id: 'thought_level', currentValue: 'low', options: [{ value: 'low', name: 'Low' }] },
+      { id: 'mode', currentValue: 'default', options: ['default', 'plan'].map(value => ({ value, name: value })) }
+    ]
+    if (method === 'session/new') send({ id, result: { sessionId: 's1', configOptions } })
+    if (method === 'session/fork') send({ id, result: { sessionId: 's2', configOptions } })
+    if (method === 'session/set_config_option') {
+      configOptions.find(x => x.id === p.params.configId)!.currentValue = p.params.value
+      if (p.params.value === 'b') configOptions.splice(1, 1)
+      send({ id, result: { configOptions } })
+    }
     if (method === 'session/load') {
       send({ method: 'session/update', params: { sessionId: 's1',
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replay' } } } })
@@ -346,4 +356,71 @@ it.each([true, false])('uses the negotiated ACP audio flag for both the composer
       { type: 'audio', mimeType: 'audio/webm', data: data.toString('base64') }
     ]))
   } finally { h.close(); agent.close() }
+})
+
+it('configures an empty session, follows native choices and keeps the branch independent', async () => {
+  const { agent, packets, update, send } = fixture()
+  const h = new Studio({ owner: 'test', device: 'local' }, initial(), () => {}, () => {})
+  try {
+    await agent.check()
+    await agent.login()
+    agent.events = h.attachAgent(agent)
+    const id = h.create(process.cwd(), 'ACP', 'antigravity')
+    const t = h.thread(id)
+    await h.handle({ type: 'prepare', id })
+    expect(t.threadId).toBeUndefined()
+    await h.handle({ type: 'agentSetting', id })
+    expect(h.settings(t)?.effort?.current).toBe('low')
+    await expect(h.handle({ type: 'agentSetting', id, key: 'mode', value: 'full' })).rejects.toThrow()
+    expect(packets.some(p => p.method === 'session/set_config_option')).toBe(false)
+    await h.handle({ type: 'agentSetting', id, key: 'mode', value: 'plan' })
+    expect(h.settings(t)?.mode?.current).toBe('plan')
+    await h.handle({ type: 'agentSetting', id, key: 'model', value: 'b' })
+    expect(packets.at(-1)?.params).toEqual({ sessionId: 's1', configId: 'model', value: 'b' })
+    expect(h.settings(t)?.effort).toBeUndefined()
+    expect(t.modelLabel).toBe('B')
+    update({ sessionUpdate: 'usage_update', used: 33, size: 100 })
+    expect(h.settings(t)?.context).toBe(33)
+    await h.input(t, 'test')
+    await vi.waitFor(() => expect(h.data.active[id]?.turn).toBeTruthy())
+    await expect(h.handle({ type: 'agentSetting', id, key: 'mode', value: 'plan' })).rejects.toThrow()
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } })
+    send({ id: packets.at(-1)!.id, result: { stopReason: 'end_turn' } })
+    await vi.waitFor(() => expect(h.data.active[id]).toBeUndefined())
+    const tip = t.items.find(i => i.kind === 'assistant')!
+    const branch = h.thread(await h.fork(t, tip.id))
+    expect(branch.threadId).toBe('s2')
+    expect(h.settings(branch)?.context).toBeUndefined()
+    expect(packets.at(-1)?.params).not.toHaveProperty('turnId')
+    await h.input(t, 'second')
+    await expect(h.fork(t, tip.id)).rejects.toThrow()
+  } finally { agent.close() }
+})
+
+it('refreshes idle native menus and usage without exposing unknown settings or stale capabilities', async () => {
+  const { agent, update, packets } = fixture()
+  try {
+    await agent.check()
+    await agent.login()
+    const { id } = await agent.open({ cwd: process.cwd() })
+    update({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' })
+    expect(agent.settings(id)?.mode?.current).toBe('plan')
+    update({ sessionUpdate: 'usage_update', used: 20, size: 0 })
+    expect(agent.settings(id)?.context).toBeUndefined()
+    update({ sessionUpdate: 'usage_update', used: 50, size: 100 })
+    update({ sessionUpdate: 'config_option_update', configOptions: [
+      { id: 'model', currentValue: 'b', options: [{ group: 'other', options: [{ name: 'B', value: 'b' }] }] },
+      { id: 'mode', currentValue: 'default', options: ['default', 'full'].map(value => ({ value, name: value })) },
+      { id: 'hidden', currentValue: 'x', options: [{ name: 'x', value: 'x' }] }
+    ] })
+    const next = agent.settings(id)!
+    expect(next.model?.current).toBe('b')
+    expect(next.context).toBeUndefined()
+    expect(next.effort).toBeUndefined()
+    expect(next.mode?.options).toEqual([{ name: 'default', value: 'default' }])
+    expect(next).not.toHaveProperty('hidden')
+    await expect(agent.setSetting(id, 'model', 'm')).rejects.toThrow()
+    await expect(agent.setSetting(id, 'mode', 'full')).rejects.toThrow()
+    expect(packets.at(-1)?.method).toBe('session/new')
+  } finally { agent.close() }
 })

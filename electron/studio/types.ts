@@ -187,7 +187,13 @@ export type GoogleStatus = {
   size?: string
   error?: string
 }
+// Native settings are scoped to a live session. Never restore an old list
+// (especially permission choices) from the persisted conversation.
+export type SettingKey = 'model' | 'effort' | 'mode'
+export type SessionSelect = { current: string; options: { value: string; name: string }[] }
+export type SessionSettings = Partial<Record<SettingKey, SessionSelect>> & { context?: number }
 export type Snapshot = {
+  settings?: Record<string, SessionSettings | undefined>
   google?: GoogleStatus
   fullScreen: boolean
   codexHome?: string
@@ -202,7 +208,9 @@ export type Snapshot = {
   ownerProfile?: OwnerProfile
   device?: string
   models?: Model[]
-  agents?: { id: AgentId; audio?: boolean; models: Model[]; fork: boolean; plans: boolean; goals: boolean }[]
+  agents?: {
+    id: AgentId; audio?: boolean; sessionSettings?: boolean; tipOnly?: boolean
+    models: Model[]; fork: boolean; plans: boolean; goals: boolean }[]
   connected?: boolean
   retrying?: Record<string, RetryStatus>
   codex: CodexPhase
@@ -244,6 +252,7 @@ export type Action =
   | { type: 'sharePhone'; id: string }
   | { type: 'sketch'; id: string; message: string }
   | { type: 'reference'; id: string; folder?: boolean }
+  | { type: 'agentSetting'; id: string; key?: SettingKey; value?: string }
   | { type: 'prepare'; id: string }
   | { type: 'branch'; id: string }
   | { type: 'queue'; id: string; message: string; operation: 'up' | 'down' | 'steer' | 'cancel'; target?: string }

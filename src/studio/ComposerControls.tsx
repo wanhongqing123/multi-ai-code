@@ -7,7 +7,7 @@ import {
   UndoIcon,
   ZapIcon
 } from '@primer/octicons-react'
-import type { ModelChange } from '../../electron/studio/types'
+import type { ModelChange, SessionSettings } from '../../electron/studio/types'
 import type { Action, ApprovalMode, ApprovalSelection, Model, Thread, WeeklyQuota } from '../../electron/studio/types'
 
 type Run = (a: Action) => Promise<string | undefined>
@@ -221,6 +221,52 @@ export function WeeklyUsage({ weekly, run }: { weekly?: WeeklyQuota; run: Run })
   )
 }
 
+// A native mode is a per-session policy, distinct from a Codex host grant.
+// Show only choices issued by this session, including persistent plan mode.
+const nativeModes: Record<string, [string, string]> = {
+  default: ['请求批准', '按助手权限设置，在编辑文件或执行命令前询问'],
+  'accept-edits': ['允许编辑', '自动允许修改工作区内的文件'],
+  auto: ['自动批准', '自动允许编辑和安全命令，不可逆操作仍需确认'],
+  plan: ['计划模式', '先制定计划，切换模式后再执行']
+}
+
+export function SessionPermissions({ id, settings, running, run }: {
+  id: string; settings?: SessionSettings; running: boolean; run: Run
+}) {
+  const mode = settings?.mode
+  return (
+    <Popup
+      title={running ? '本轮结束后可切换审批方式' : '审批方式'}
+      className="permissions"
+      disabled={running || (!!settings && !mode)}
+      onOpen={() => { if (!settings) void run({ type: 'agentSetting', id }) }}
+      button={<><ShieldCheckIcon size={15} />{mode ? nativeModes[mode.current][0] : '访问权限'}</>}
+    >
+      {(close) => (
+        <>
+          <div className="picker-label">
+            {!settings ? '正在读取权限…' : mode ? '当前会话权限' : '助手未提供权限选项'}
+          </div>
+          {mode?.options.map(({ value }) => (
+            <button
+              key={value}
+              className="option"
+              aria-pressed={mode.current === value}
+              onClick={() => {
+                close()
+                if (mode.current !== value) void run({ type: 'agentSetting', id, key: 'mode', value })
+              }}
+            >
+              <span><b>{nativeModes[value][0]}</b><small>{nativeModes[value][1]}</small></span>
+              {mode.current === value && <CheckIcon className="push" />}
+            </button>
+          ))}
+        </>
+      )}
+    </Popup>
+  )
+}
+
 export function ApprovalPicker({
   id,
   selection,
@@ -284,12 +330,14 @@ export function ApprovalPicker({
 }
 
 function ModelMenu({
+  native,
   model,
   models,
   thread,
   run,
   close
 }: {
+  native: boolean
   model?: Model
   models: Model[]
   thread: Thread
@@ -297,7 +345,7 @@ function ModelMenu({
   close: () => void
 }) {
   const [list, show] = useState(!model)
-  const selected = thread.effort || model?.defaultEffort || ''
+  const selected = (!native && thread.effort) || model?.defaultEffort || ''
   const [preview, set] = useState(selected)
   // Delegation and persistence are separate behaviors, not steps beyond max.
   // Keep a saved special mode visible in the last slot until the user changes it.
@@ -308,7 +356,29 @@ function ModelMenu({
     efforts[efforts.length - 1] = preview
   }
   const fast = !!(model?.fastSpeed && thread.fast)
+  // Native models own their effort catalogs. Coalesce drag events while
+  // a selection is in flight, so older acknowledgements cannot win.
+  const pending = useRef<string | undefined>(undefined)
+  const changing = useRef(false)
+  const switchEffort = async (value: string) => {
+    pending.current = value
+    if (changing.current) return
+    changing.current = true
+    let confirmed = selected
+    while (pending.current) {
+      const next: string = pending.current
+      pending.current = undefined
+      if (await run({ type: 'agentSetting', id: thread.id, key: 'effort', value: next })) confirmed = next
+      else if (!pending.current) set(confirmed)
+    }
+    changing.current = false
+  }
   const choose = async (m: Model, effort: string, finish = true, speed = m.id === model?.id && fast) => {
+    if (native) {
+      if (m.id === model?.id) await switchEffort(effort)
+      else if (await run({ type: 'agentSetting', id: thread.id, key: 'model', value: m.id })) close()
+      return
+    }
     if (await run({ type: 'configure', id: thread.id, model: m.id, effort, fast: speed })) {
       if (finish) close()
     } else set(selected)
@@ -331,7 +401,7 @@ function ModelMenu({
   return (
     <div className="model-menu">
       <div className="effort-heading">
-        <button
+        {!native && <button
           className="speed-toggle"
           aria-label="快速模式"
           aria-pressed={fast}
@@ -345,9 +415,9 @@ function ModelMenu({
             {model.fastSpeed || '当前模型不支持快速模式'}
             {model.fastSpeed && <span>用量更多</span>}
           </span>
-        </button>
-        <b>{nameOf(preview) || '默认'}</b>
-        <button
+        </button>}
+        {(!native || preview) && <b>{nameOf(preview) || '默认'}</b>}
+        {!native && <button
           className="reset-effort"
           aria-label="重置为默认"
           onClick={() => {
@@ -358,7 +428,7 @@ function ModelMenu({
         >
           <UndoIcon size={15} />
           <span role="tooltip">重置为默认</span>
-        </button>
+        </button>}
       </div>
       <button className="change-model" title="切换模型" onClick={() => show(true)}>
         <span className="cut">{model.label}</span>
@@ -400,6 +470,8 @@ function ModelMenu({
 }
 
 export function ModelPicker({
+  native = false,
+  settings,
   models = [],
   model,
   thread,
@@ -407,6 +479,8 @@ export function ModelPicker({
   change,
   run
 }: {
+  native?: boolean
+  settings?: SessionSettings
   models?: Model[]
   model?: Model
   thread: Thread
@@ -414,23 +488,36 @@ export function ModelPicker({
   change?: ModelChange
   run: Run
 }) {
-  const effort = thread.effort || model?.defaultEffort
+  // Use the same picker and slider for both catalogs. Only the selected
+  // native model has a known set of effort levels until the next reply.
+  if (native) {
+    models = settings?.model?.options.map(({ value, name }) => ({
+      id: value, label: name, defaultEffort: settings.effort?.current || '',
+      efforts: settings.effort?.options.map(x => x.value) ?? []
+    })) ?? []
+    model = models.find(m => m.id === settings?.model?.current)
+  }
+  const context = native ? settings?.context : thread.context
+  const effort = (!native && thread.effort) || model?.defaultEffort
   return (
     <div className="model-group row">
-      {thread.context != null && (
-        <span className="context" title={'上下文已用 ' + thread.context + '%'}>
-          <Ring value={thread.context} />
+      {context != null && (
+        <span className="context" title={'上下文已用 ' + context + '%'}>
+          <Ring value={context} />
         </span>
       )}
       <Popup
-        title="模型和推理强度"
+        title={native && running ? '本轮结束后可切换模型和推理强度' : '模型和推理强度'}
+        onOpen={() => { if (native && !settings) void run({ type: 'agentSetting', id: thread.id }) }}
         side="right"
-        disabled={!models.length}
+        disabled={native ? running || (!!settings && !models.length) : !models.length}
         className="model-picker"
         button={
           <>
             {thread.fast && model?.fastSpeed && <ZapIcon size={14} />}
-            <span className="cut">{model?.label || thread.model || 'Codex'}</span>
+            <span className="cut">
+              {model?.label || (native ? thread.modelLabel || '默认模型' : thread.model || 'Codex')}
+            </span>
             {effort && <span className="muted">{nameOf(effort)}</span>}
             {change && <small className="setting-state">{change === 'next' ? '下轮生效' : '切换中'}</small>}
           </>
@@ -443,7 +530,11 @@ export function ModelPicker({
                 {change === 'next' ? '本轮未确认切换，已保存为下轮设置' : '从下一次模型请求开始使用新设置'}
               </div>
             )}
-            <ModelMenu model={model} models={models} thread={thread} run={run} close={close} />
+            {native && !model ? (
+              <div className="picker-label">{settings ? '助手未提供模型选项' : '正在读取模型…'}</div>
+            ) : (
+              <ModelMenu native={native} model={model} models={models} thread={thread} run={run} close={close} />
+            )}
           </>
         )}
       </Popup>

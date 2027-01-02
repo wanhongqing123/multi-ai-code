@@ -140,3 +140,17 @@ it('restores voice and inherited generation references without sharing the rest 
   expect(await restored.resolveFile(child, path)).toBe(realpathSync(join(home, path)))
   await expect(restored.resolveFile(child, privatePath)).rejects.toThrow()
 })
+
+it('restricts tip-only forks to the latest complete answer even after an unsuccessful later prompt', () => {
+  const { studio } = start()
+  const t = studio.thread(studio.create('/work', 'tip'))
+  t.threadId = 'parent'
+  t.items.push(answer('first', '1'), answer('second', '2'))
+  expect([...forkPoints(t, true)]).toEqual(['second'])
+  expect([...forkPoints(t)]).toEqual(['second', 'first'])
+  t.status = 'interrupted'
+  expect(forkPoints(t, true).size).toBe(0)
+  t.status = 'idle'
+  t.items.push({ ...answer('new', '3'), kind: 'user' })
+  expect(forkPoints(t, true).size).toBe(0)
+})

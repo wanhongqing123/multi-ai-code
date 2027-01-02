@@ -10,14 +10,28 @@ fs.mkdirSync(temp, { recursive: true })
 const dir = fs.mkdtempSync(join(temp, 'composer-'))
 app.setPath('userData', dir)
 const agents = [
-  { id: 'antigravity', models: [], audio: true },
+  { id: 'antigravity', models: [], audio: true, sessionSettings: true },
   { id: 'codex', models: [{ id: 'gpt', label: 'GPT', audio: true, isDefault: true, efforts: [] }] }
 ]
 const threads = agents.map(({ id }) => ({
   id, agent: id, name: 'mac-' + id, project: 'example', cwd: '/example', status: 'idle', items: [], prompts: []
 }))
 const state = { agents, threads, contacts: [], account: 'test', device: 'local', codex: 'ready' }
+const settings = {
+  model: { current: 'a', options: [{ value: 'a', name: 'Gemini A' }, { value: 'b', name: 'Gemini B' }] },
+  effort: { current: 'high', options: ['low', 'high'].map(value => ({ value, name: value })) },
+  mode: { current: 'default', options: ['default', 'plan'].map(value => ({ value, name: value })) },
+  context: 37
+}
+const changes = []
 ipcMain.handle('studio:action', ({ sender }, a) => {
+  if (a.type === 'agentSetting') {
+    assert.equal(a.id, 'antigravity')
+    changes.push([a.key, a.value])
+    if (a.key) settings[a.key].current = a.value
+    state.settings = { antigravity: settings }
+    sender.send('studio:update', state)
+  }
   if (a.type === 'snapshot') sender.send('studio:update', state)
 })
 
@@ -69,5 +83,36 @@ app.whenReady().then(async () => {
       }
     }
   }
+  // Start with an empty chat and exercise both menus through the built preload.
+  const t = threads[0]
+  t.status = 'idle'
+  wc.send('studio:update', state)
+  await wc.executeJavaScript('(' + measure.toString() + ')("antigravity","发送",900)')
+  const interact = async () => {
+    const find = async (selector, text = '') => {
+      for (let i = 0; i < 100; i++) {
+        const found = [...document.querySelectorAll(selector)].find(el => el.innerText?.includes(text))
+        if (found) return found
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      }
+      throw Error('Missing ' + selector + ' ' + text)
+    }
+    const click = async (selector, text) => (await find(selector, text)).click()
+    await click('.permissions > button')
+    await click('.permissions .option', '计划模式')
+    await find('.permissions > button', '计划模式')
+    await find('.context[title="上下文已用 37%"]')
+    await click('.model-picker > button', 'Gemini A')
+    const slider = await find('.effort-track input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, '0')
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    await find('.model-picker > button', '低')
+    await click('.change-model')
+    await click('.model-list .option', 'Gemini B')
+    await find('.model-picker > button', 'Gemini B')
+  }
+  await wc.executeJavaScript('(' + interact.toString() + ')()')
+  assert.deepEqual(changes, [[undefined, undefined], ['mode', 'plan'], ['effort', 'low'], ['model', 'b']])
+  console.log('Native mode, effort, context and model controls passed')
   app.exit(0)
 }).catch(error => { console.error(error); app.exit(1) })

@@ -1479,22 +1479,6 @@ article .patch pre span {
 .composer-actions .round {
   flex: none;
 }
-.toolbar .approval-hint,
-.toolbar .model-label {
-  color: #566173;
-  font-size: 13px;
-  padding: 6px;
-  gap: 5px;
-  white-space: nowrap;
-}
-.toolbar .approval-hint {
-  flex: none;
-}
-@container (max-width: 420px) {
-  .toolbar .approval-hint svg {
-    display: none;
-  }
-}
 .peer-target .bot {
   width: 18px;
   height: 18px;

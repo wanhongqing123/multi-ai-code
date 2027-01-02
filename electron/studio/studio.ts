@@ -1174,6 +1174,7 @@ export class Studio {
   private removePrompt(t: Thread, id: string) {
     const ref = this.callbacks.get(id)
     if (ref?.thread !== t) return
+    const wasFirst = t.prompts[0]?.id === id
     this.callbacks.delete(id)
     t.prompts = t.prompts.filter((p) => p.id !== id)
     if (this.data.active[t.id])
@@ -1186,6 +1187,7 @@ export class Studio {
       })
       this.sendReviewClose(id)
     }
+    if (wasFirst && this.data.active[t.id] && t.prompts.length) this.showFirstPrompt(t)
   }
 
   private sendReviewClose(id: string) {
@@ -1207,20 +1209,34 @@ export class Studio {
     for (const id of this.closingReviews.keys()) this.sendReviewClose(id)
     if (!this.box.connected) return
     for (const { remote, thread, prompt } of this.callbacks.values()) {
-      if (!remote || remote.expiresAt <= now || (!force && remote.refreshAt > now) ||
-          remote.grant !== this.self.im?.grant_id || this.data.active[thread.id] !== remote.job ||
-          this.accessStops.has(remote.job) || !this.ready(agentOf(thread))) continue
-      remote.refreshAt = now + 30000
-      const { command, cwd, reason } = prompt.approval!
-      this.box.progress(remote.input, {state:'approval',turnId:remote.turn,
-        approval:{id:remote.id,expiresAt:remote.expiresAt,command,cwd,reason}})
+      if (remote && thread.prompts[0] === prompt && remote.expiresAt > now &&
+          (force || remote.refreshAt <= now)) this.showFirstPrompt(thread)
     }
+  }
+
+  // Both views operate on the same head of the prompt queue. Publishing
+  // several pending commands together could displace the original card.
+  private showFirstPrompt(thread: Thread) {
+    const prompt = thread.prompts[0]
+    const job = this.data.active[thread.id]
+    if (!prompt || !job) return
+    const remote = this.callbacks.get(prompt.id)?.remote
+    if (!remote || remote.expiresAt <= Date.now()) {
+      void this.box.progress(phoneFor(job), { state: prompt.questions ? 'question' : 'approval', turnId: job.turn })
+      return
+    }
+    if (remote.grant !== this.self.im?.grant_id || job !== remote.job ||
+        this.accessStops.has(job) || !this.ready(agentOf(thread))) return
+    remote.refreshAt = Date.now() + 30000
+    const { command, cwd, reason } = prompt.approval!
+    void this.box.progress(remote.input, { state: 'approval', turnId: remote.turn,
+      approval: { id: remote.id, expiresAt: remote.expiresAt, command, cwd, reason } })
   }
 
   private decideCommand(packet: Packet) {
     const ref = [...this.callbacks.values()].find(r => r.remote?.id === packet.approvalId)
     const request = ref?.remote
-    if (!ref || !request || request.expiresAt <= Date.now() || request.grant !== this.self.im?.grant_id ||
+    if (!ref || !request || ref.thread.prompts[0] !== ref.prompt || request.expiresAt <= Date.now() || request.grant !== this.self.im?.grant_id ||
         request.input.id !== packet.replyTo || !same(request.input.to, packet.to) ||
         this.data.active[ref.thread.id] !== request.job || request.job.turn !== request.turn ||
         this.accessStops.has(request.job) || !this.ready(agentOf(ref.thread))) return
@@ -1239,10 +1255,9 @@ export class Studio {
         !/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s))) &&
       Buffer.byteLength(JSON.stringify({ command, cwd, reason })) <= 3200
       ? { id: randomUUID(), input, grant: im.grant_id, job, turn: job.turn, expiresAt: Date.now() + 600000, refreshAt: Date.now() + 30000 } : undefined
-    const approval = binding && { id: binding.id, expiresAt: binding.expiresAt, command, cwd, reason }
     this.callbacks.set(prompt.id, { reply, prompt, thread: t, remote: binding })
-    this.box.progress(input, { state: prompt.questions ? 'question' : 'approval', turnId: job.turn, approval })
     t.prompts.push(prompt)
+    if (t.prompts.length === 1) this.showFirstPrompt(t)
     t.status = t.prompts[0].questions ? 'question' : 'approval'
     this.persist()
   }

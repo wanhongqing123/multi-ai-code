@@ -1748,3 +1748,30 @@ it('binds owner approvals to a single live callback and consumes the first respo
   expect(h.data.active[id]).toBeUndefined()
   h.close()
 })
+
+it('announces concurrent command approvals in desktop order without replacing an unanswered card', async () => {
+  const h = start()
+  h.self.im!.grant_id = 'live'
+  observe(h)
+  const id = h.create('/fixture','parallel')
+  const input = frame(phone,h.box.addr(id),'input','test')
+  h.box.receive('A',encode(input))
+  await tick()
+  const threadId = h.thread(id).threadId, turnId = h.data.active[id].turn
+  const first = vi.fn(), second = vi.fn()
+  h.receive('item/commandExecution/requestApproval',{threadId,turnId,command:'first'},first,50)
+  h.receive('item/commandExecution/requestApproval',{threadId,turnId,command:'second'},second,51)
+  const cards = () => messages.filter(p=>p.kind==='progress').map(p=>JSON.parse(p.text).approval).filter(Boolean)
+  expect(cards().map(c=>c.command)).toEqual(['first'])
+  const choose = (approvalId:string) => h.box.receive('A',encode({
+    ...frame(phone,input.to,'approval_decision','deny',input.id),approvalId
+  }))
+  choose(cards()[0].id)
+  expect(cards().map(c=>c.command)).toEqual(['first','second'])
+  choose(cards()[0].id)
+  expect(second).not.toHaveBeenCalled()
+  choose(cards()[1].id)
+  expect(first).toHaveBeenCalledTimes(1)
+  expect(second).toHaveBeenCalledTimes(1)
+  h.close()
+})

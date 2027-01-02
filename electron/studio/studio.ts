@@ -221,6 +221,11 @@ export class Studio {
     if (row) return fileDetail(row.text, row.truncated)
   }
   private catalogs = new Map<string, Map<string, NativeEntry>>()
+  // Closing a card must survive a short disconnect without retaining a
+  // command or a callback. Forget the notice when its original lease ends.
+  private closingReviews = new Map<string, {
+    input: Packet; grant: string; expiresAt: number; state: string; turnId: string
+  }>()
   private callbacks = new Map<string, {
     thread: Thread
     reply: Respond
@@ -228,6 +233,12 @@ export class Studio {
     // Only an explicit owner-originated schedule can be decided in MaiChat.
     // Never expose the token to the model or restore a pending decision.
     scheduleReply?: { code: string; until: number; grant: string }
+    // Only live callbacks hold the binding. Native request IDs can be reused
+    // after restart; a phone always sees a fresh, unrelated one-time ID.
+    remote?: {
+      input: Packet; grant: string; job: Job; turn: string
+      id: string; expiresAt: number; refreshAt: number
+    }
   }>()
   private closed = false
   private scheduled?: NodeJS.Timeout
@@ -267,6 +278,8 @@ export class Studio {
       (t, item) => this.track(t, item),
       codexHome
     )
+    this.box.onDecision = packet => this.decideCommand(packet)
+    this.box.onOnline = () => this.refreshReviews(Date.now(), true)
     // Crash recovery is deliberately at-most-once for a submitted turn. Never
     // replay shell side effects when the final receipt could have been lost.
     let repaired = false
@@ -335,6 +348,7 @@ export class Studio {
     this.box.close()
     this.agents.close()
     this.callbacks.clear()
+    this.closingReviews.clear()
     this.commit()
   }
   disconnect(reason: string, id: AgentId = 'codex') {
@@ -483,6 +497,7 @@ export class Studio {
   // A sleeping or offline app catches up once, never once per missed day.
   tick(now = Date.now()) {
     if (this.closed) return
+    this.refreshReviews(now)
     for (const t of this.data.threads)
       for (const task of t.schedules ?? []) {
         if (!this.ready(agentOf(t)) || task.nextRun == null || task.nextRun > now) continue
@@ -949,7 +964,7 @@ export class Studio {
         this.track(t, row)
       }
     }
-    for (const p of t.prompts) this.callbacks.delete(p.id)
+    for (const p of t.prompts) this.removePrompt(t, p.id)
     t.prompts = []
     t.status = status
     const schedule = t.schedules?.find((task) => task.id === job.scheduleId)
@@ -1112,6 +1127,14 @@ export class Studio {
       case 'reply': {
         const ref = this.callbacks.get(action.prompt)
         if (!ref || ref.thread !== t) throw Error('请求已过期')
+        // Consume a command before calling out to either runtime: a native
+        // reply may synchronously finish the turn or resolve another prompt.
+        if (ref.remote) {
+          this.removePrompt(t, ref.prompt.id)
+          ref.reply({ decision: action.allow ? 'accept' : 'decline' })
+          this.persist()
+          return
+        }
         const questions = ref.prompt.questions
         if (questions) {
           const answers = Object.fromEntries(
@@ -1149,15 +1172,76 @@ export class Studio {
     return true
   }
   private removePrompt(t: Thread, id: string) {
-    if (this.callbacks.get(id)?.thread !== t) return
+    const ref = this.callbacks.get(id)
+    if (ref?.thread !== t) return
     this.callbacks.delete(id)
     t.prompts = t.prompts.filter((p) => p.id !== id)
     if (this.data.active[t.id])
       t.status = t.prompts.length ? (t.prompts[0].questions ? 'question' : 'approval') : 'running'
+    if (ref.remote && this.self.im?.grant_id === ref.remote.grant) {
+      const { input, id, grant, turn, expiresAt } = ref.remote
+      this.closingReviews.set(id, {
+        input: { ...input, text: '' }, grant, expiresAt, turnId: turn,
+        state: t.prompts.length ? (t.prompts[0].questions ? 'question' : 'approval') : 'running'
+      })
+      this.sendReviewClose(id)
+    }
   }
-  private addPrompt(t: Thread, job: Job, prompt: Prompt, reply: Respond) {
-    this.box.progress(phoneFor(job), { state: prompt.questions ? 'question' : 'approval', turnId: job.turn })
-    this.callbacks.set(prompt.id, { reply, prompt, thread: t })
+
+  private sendReviewClose(id: string) {
+    const notice = this.closingReviews.get(id)
+    if (!notice) return
+    if (notice.expiresAt <= Date.now() || notice.grant !== this.self.im?.grant_id) {
+      this.closingReviews.delete(id)
+      return
+    }
+    void this.box.progress(notice.input, {
+      state: notice.state, turnId: notice.turnId, approvalClosed: id
+    }).then(sent => { if (sent) this.closingReviews.delete(id) })
+  }
+
+  // An owner may relaunch after the original transient notice was ACKed.
+  // Repeat only live prompts with their original ID and deadline. Never
+  // persist the approval payload or turn a reconnect into fresh authority.
+  private refreshReviews(now: number, force = false) {
+    for (const id of this.closingReviews.keys()) this.sendReviewClose(id)
+    if (!this.box.connected) return
+    for (const { remote, thread, prompt } of this.callbacks.values()) {
+      if (!remote || remote.expiresAt <= now || (!force && remote.refreshAt > now) ||
+          remote.grant !== this.self.im?.grant_id || this.data.active[thread.id] !== remote.job ||
+          this.accessStops.has(remote.job) || !this.ready(agentOf(thread))) continue
+      remote.refreshAt = now + 30000
+      const { command, cwd, reason } = prompt.approval!
+      this.box.progress(remote.input, {state:'approval',turnId:remote.turn,
+        approval:{id:remote.id,expiresAt:remote.expiresAt,command,cwd,reason}})
+    }
+  }
+
+  private decideCommand(packet: Packet) {
+    const ref = [...this.callbacks.values()].find(r => r.remote?.id === packet.approvalId)
+    const request = ref?.remote
+    if (!ref || !request || request.expiresAt <= Date.now() || request.grant !== this.self.im?.grant_id ||
+        request.input.id !== packet.replyTo || !same(request.input.to, packet.to) ||
+        this.data.active[ref.thread.id] !== request.job || request.job.turn !== request.turn ||
+        this.accessStops.has(request.job) || !this.ready(agentOf(ref.thread))) return
+    // Route both UI actions through the desktop's existing callback.
+    void this.handle({ type: 'reply', id: ref.thread.id, prompt: ref.prompt.id,
+      allow: packet.text === 'allow_once' }).catch(() => {})
+  }
+
+  private addPrompt(t: Thread, job: Job, prompt: Prompt, reply: Respond, commandReview = false) {
+    const input = phoneFor(job)
+    const im = this.self.im
+    const { command, cwd, reason } = prompt.approval ?? {}
+    const binding = commandReview && input && input.kind === 'input' && job.turn &&
+      !job.scheduleId && im?.transport === 'maiim' && im.grant_id && command?.trim() &&
+      [command,cwd,reason].every(s => s === undefined || (typeof s === 'string' &&
+        !/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s))) &&
+      Buffer.byteLength(JSON.stringify({ command, cwd, reason })) <= 3200
+      ? { id: randomUUID(), input, grant: im.grant_id, job, turn: job.turn, expiresAt: Date.now() + 600000, refreshAt: Date.now() + 30000 } : undefined
+    const approval = binding && { id: binding.id, expiresAt: binding.expiresAt, command, cwd, reason }
+    this.callbacks.set(prompt.id, { reply, prompt, thread: t, remote: binding })
+    this.box.progress(input, { state: prompt.questions ? 'question' : 'approval', turnId: job.turn, approval })
     t.prompts.push(prompt)
     t.status = t.prompts[0].questions ? 'question' : 'approval'
     this.persist()
@@ -1415,7 +1499,11 @@ export class Studio {
         reply(null, true)
         return
       }
-      this.addPrompt(t, job, prompt, reply)
+      this.addPrompt(t, job, prompt, reply, method === 'item/commandExecution/requestApproval' &&
+        !p.localOnly && !p.networkApprovalContext && !p.grantRoot && !p.additionalPermissions &&
+        (!p.kind || p.kind === 'command') && typeof p.command === 'string' &&
+        (!p.availableDecisions || (Array.isArray(p.availableDecisions) &&
+          p.availableDecisions.includes('accept') && p.availableDecisions.includes('decline'))))
       return
     }
     if (method === 'turn/completed') {

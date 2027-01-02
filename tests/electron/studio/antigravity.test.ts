@@ -424,3 +424,35 @@ it('refreshes idle native menus and usage without exposing unknown settings or s
     expect(packets.at(-1)?.method).toBe('session/new')
   } finally { agent.close() }
 })
+
+it('exposes the actual ACP CommandLine to its owner and selects only allow_once', async () => {
+  const { agent, packets, send } = fixture()
+  const h = new Studio({ owner: 'test', device: 'mac', im: {
+    transport: 'maiim', human: 'owner', self: 'studio', peers: {}, expires: Date.now() + 60000, grant_id: 'grant'
+  } }, initial(), () => {}, () => {})
+  try {
+    agent.events = h.attachAgent(agent)
+    const out: Json[] = []
+    h.box.attach({ close() {}, async send(_, body) { out.push(JSON.parse(body)) } })
+    h.box.onlineChanged(true)
+    const t = h.thread(h.create(process.cwd(), 'ACP', 'antigravity'))
+    const input = frame(phone, h.box.addr(t.id), 'input', 'disk space')
+    h.box.receive('owner',encode(input))
+    await vi.waitFor(() => expect(h.data.active[t.id]?.turn).toBeTruthy())
+    send({ id: 81, method: 'session/request_permission', params: { sessionId: 's1',
+      toolCall: { title: 'summary only', kind:'execute', rawInput: {
+        CommandLine:'df -h', WaitMsBeforeAsync:5000, toolSummary:'Check disk space usage'
+      } }, options:[{kind:'allow_always',optionId:'forever'},{kind:'allow_once',optionId:'once'}] } })
+    await vi.waitFor(() => expect(t.prompts).toHaveLength(1))
+    const card = out.filter(p=>p.kind==='progress').map(p=>JSON.parse(p.text)).find(p=>p.approval)?.approval
+    expect(card).toMatchObject({command:'df -h',reason:'Check disk space usage'})
+    expect(JSON.stringify(card)).not.toContain('WaitMsBeforeAsync')
+    const decision = { ...frame(phone,input.to,'approval_decision','allow_once',input.id),approvalId:card.id }
+    h.box.receive('owner',encode(decision))
+    h.box.receive('owner',encode(decision))
+    expect(packets.filter(p=>p.id===81)).toEqual([expect.objectContaining({
+      result:{outcome:{outcome:'selected',optionId:'once'}}
+    })])
+    expect(t.prompts).toHaveLength(0)
+  } finally { h.close() }
+})

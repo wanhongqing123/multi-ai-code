@@ -89,11 +89,13 @@ export class Mailbox {
     this.transport = t
     if (this.online) this.onlineChanged(true)
   }
+  onOnline?: () => void
   onlineChanged(online: boolean) {
     if (this.closed) return
     deliveryLog(online ? 'online' : 'offline', { depth: this.state.pending.length })
     this.online = online
     if (this.connected) {
+      this.onOnline?.()
       for (const other of Object.keys(this.self.im?.peers ?? {})) {
         this.refresh(other)
       }
@@ -142,12 +144,15 @@ export class Mailbox {
       this.deliver(frame(this.addr('catalog'), { device, session: 'catalog' }, 'changed', 'sessions'))
     this.deliver(frame(this.addr('catalog'), phone, 'changed', 'sessions'))
   }
-  progress(input: Packet | undefined, event: object) {
-    if (!input || !same(input.from, phone) || !this.connected) return
+  async progress(input: Packet | undefined, event: object) {
+    if (!input || !same(input.from, phone) || !this.connected) return false
     // Private progress is only for the phone that submitted this exact job.
-    // Never forward raw command output, approval secrets or arbitrary tool JSON.
+    // A pending command is a display-only snapshot, never a native callback or tool output.
     const p = frame(input.to, phone, 'progress', JSON.stringify(event), input.id)
-    void this.transport!.send(this.self.im!.human, encode(p)).catch(() => {})
+    try {
+      await this.transport!.send(this.self.im!.human, encode(p))
+      return true
+    } catch { return false }
   }
   // The outbox consumes public protocol values only. Native callbacks,
   // commands, arguments and output stay with their local execution owner.
@@ -284,12 +289,17 @@ export class Mailbox {
   // text to an unfinished transfer. A file and its own caption remain one
   // input, accepted only after verification and persistence.
   private loading = new Map<string, Promise<void>>()
+  onDecision?: (p: Packet) => void
   receive(sender: string, wire: string, file?: IncomingFile) {
     // Recheck the same envelope after queueing and downloading. The roster
     // or login can change during either wait, even for captionless inputs.
     const authorized = () => !this.closed && parse(wire, sender, this.self, file)
     const p = authorized()
     if (!p) return
+    if (p.kind === 'approval_decision') {
+      if (this.connected) this.onDecision?.(p)
+      return
+    }
     if (p.kind === 'input' && file) {
       const prior = this.loading.get(p.to.session) ?? Promise.resolve()
       const task = prior

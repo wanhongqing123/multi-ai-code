@@ -315,12 +315,17 @@ export class Antigravity implements AgentRuntime {
       if (!run || !once || !this.events) return answer()
       const tool = params.toolCall
       const raw = tool?.rawInput
-      const command = typeof raw?.command === 'string' ? raw.command : tool?.title
+      // ACP can supply a display title instead of the actual command.
+      // Keep the title for desktop only. Never grant a remote action by title.
+      const literal = typeof raw?.CommandLine === 'string' ? raw.CommandLine :
+        typeof raw?.command === 'string' ? raw.command : undefined
+      const command = literal || tool?.title
       if (!command || typeof command !== 'string') return answer()
       const approval = tool.kind === 'edit'
         ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval'
       this.events(approval, { threadId, turnId: run.id, command,
-        reason: raw && !raw.command ? JSON.stringify(raw).slice(0, 4000) : undefined }, answer, id)
+        localOnly: !literal || !['execute', 'terminal', undefined].includes(tool.kind),
+        cwd: raw?.Cwd ?? raw?.cwd, reason: typeof raw?.toolSummary === 'string' ? raw.toolSummary : undefined }, answer, id)
       return
     }
     // session/load replays historical messages. Only a live prompt may

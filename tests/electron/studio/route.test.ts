@@ -1681,3 +1681,70 @@ describe('studio_send_message', () => {
     h.close()
   })
 })
+
+it('binds owner approvals to a single live callback and consumes the first response only', async () => {
+  const h = start()
+  h.self.im!.grant_id = 'live'
+  h.self.im!.expires = Date.now()+900000
+  observe(h)
+  const id = h.create('/fixture','command')
+  const input = frame(phone,h.box.addr(id),'input','test')
+  h.box.receive('A', encode(input))
+  await tick()
+  const threadId = h.thread(id).threadId, turnId = h.data.active[id].turn
+  const request = (n: number) => {
+    const reply = vi.fn()
+    h.receive('item/commandExecution/requestApproval', {threadId, turnId, command:'df -h', reason:'disk'}, reply,n)
+    const progress = messages.filter(p=>p.kind==='progress' && p.replyTo===input.id).at(-1)!
+    const card = JSON.parse(progress.text).approval
+    expect(card).toMatchObject({command:'df -h',reason:'disk'})
+    const control = { ...frame(phone,input.to,'approval_decision','allow_once',input.id), approvalId:card.id }
+    return { reply, control, prompt:h.thread(id).prompts[0].id }
+  }
+  const first = request(1)
+  const reviews = () => messages.filter(p=>p.kind==='progress' && JSON.parse(p.text).approval)
+  h.box.onlineChanged(false)
+  h.tick(Date.now()+31000)
+  expect(reviews()).toHaveLength(1)
+  h.box.onlineChanged(true)
+  expect(reviews()).toHaveLength(2)
+  expect(reviews()[1].text).toEqual(reviews()[0].text)
+  const deliver = (change: Partial<Packet> = {}, sender='A') =>
+    h.box.receive(sender,encode({...first.control,...change}))
+  deliver({},'im-C')
+  deliver({text:'allow_always'})
+  deliver({to:h.box.addr('other')})
+  deliver({replyTo:'another'})
+  h.self.im!.grant_id = 'other'
+  deliver()
+  h.self.im!.grant_id = 'live'
+  expect(first.reply).not.toHaveBeenCalled()
+  deliver()
+  deliver({text:'deny'})
+  expect(first.reply).toHaveBeenCalledTimes(1)
+  expect(first.reply).toHaveBeenCalledWith({decision:'accept'})
+  expect(h.thread(id).prompts).toHaveLength(0)
+  await expect(h.handle({type:'reply',id,prompt:first.prompt,allow:false})).rejects.toThrow()
+  const second=request(2)
+  h.box.onlineChanged(false)
+  await h.handle({type:'reply',id,prompt:second.prompt,allow:false})
+  h.box.onlineChanged(true)
+  h.box.receive('A',encode(second.control))
+  expect(second.reply).toHaveBeenCalledTimes(1)
+  expect(second.reply).toHaveBeenCalledWith({decision:'decline'})
+  expect(messages.some(m=>m.kind==='progress' && JSON.parse(m.text).approvalClosed===second.control.approvalId)).toBe(true)
+  const third=request(3)
+  h.box.receive('A',encode({...third.control,text:'deny'}))
+  expect(third.reply).toHaveBeenCalledTimes(1)
+  expect(third.reply).toHaveBeenCalledWith({decision:'decline'})
+  const late=request(4)
+  const clock = vi.spyOn(Date,'now').mockReturnValue(Date.now()+610000)
+  try { h.box.receive('A',encode(late.control)) } finally { clock.mockRestore() }
+  expect(late.reply).not.toHaveBeenCalled()
+  done(h,id,'finished')
+  h.box.receive('A',encode(late.control))
+  expect(late.reply).not.toHaveBeenCalled()
+  expect(h.data.queues[id]).toHaveLength(0)
+  expect(h.data.active[id]).toBeUndefined()
+  h.close()
+})

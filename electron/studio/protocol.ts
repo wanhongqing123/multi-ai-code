@@ -16,9 +16,10 @@ export type Packet = {
   id: string
   from: Address
   to: Address
-  kind: 'list' | 'session' | 'input' | 'receipt' | 'result' | 'error' | 'end' | 'changed' | 'progress'
+  kind: 'list' | 'session' | 'input' | 'receipt' | 'result' | 'error' | 'end' | 'changed' | 'progress' | 'approval_decision'
   text: string
   replyTo?: string
+  approvalId?: string
   // Optional display hint on a session listing only. Never used for routing.
   agent?: AgentId
   conversation?: RemoteEvent
@@ -102,9 +103,18 @@ export function parse(wire: string, sender: string, self: Identity, file?: Incom
     !address(p.from) ||
     !address(p.to) ||
     p.to.device !== self.device ||
-    !['list', 'session', 'input', 'receipt', 'result', 'error', 'end', 'changed'].includes(p.kind)
+    !['list', 'session', 'input', 'receipt', 'result', 'error', 'end', 'changed', 'approval_decision'].includes(p.kind)
   )
     return null
+  // Only the authenticated owner may answer. Controls never pass through
+  // text input parsing, history, model dispatch, or attachment handling.
+  if (p.kind === 'approval_decision') {
+    return self.im.transport === 'maiim' && !!self.im.grant_id && sender === self.im.human &&
+      same(p.from, phone) && p.to.session !== 'catalog' && validId(p.replyTo) && !p.replyTo.startsWith('desktop-') &&
+      typeof p.approvalId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.approvalId) &&
+      ['deny', 'allow_once'].includes(p.text) && Object.keys(p).length === 9 ? p : null
+  }
+  if (p.approvalId !== undefined) return null
   if (p.kind === 'input' || p.kind === 'list' || p.kind === 'changed') {
     if (p.replyTo !== undefined) return null
   } else if (!validId(p.replyTo)) return null

@@ -516,3 +516,14 @@ it('enforces per-object limits on Studio descriptors and the linked native SDK',
     } finally { transport.close() }
   }
 })
+
+it('delivers a decision as a native control without reinterpreting it as input',async () => {
+  const control = { ...frame(phone,here,'approval_decision','deny','original'),
+    approvalId:'f0000000-0000-4000-8000-000000000001' }
+  const {hooks,transport,calls} = setup(op=>op==='poll'?{messages:[{...event,frame:control}],more:false}:{})
+  try {
+    await vi.advanceTimersByTimeAsync(10)
+    expect(JSON.parse(hooks.receive.mock.calls[0][1])).toEqual(control)
+    expect(calls.some(c=>c.op==='ack' && c.body.ids.includes('delivery'))).toBe(true)
+  } finally { transport.close() }
+})

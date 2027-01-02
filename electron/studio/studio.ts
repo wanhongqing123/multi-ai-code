@@ -102,7 +102,7 @@ export class Studio {
   get availableAgents() {
     return this.agents.ids.filter(id => this.ready(id)).map(id => {
       const r = this.agents.get(id)!.runtime
-      return { id, models: this.agents.models(id), fork: !!r.fork, plans: !!r.plans, goals: !!r.goal }
+      return { id, audio: r.audio, models: this.agents.models(id), fork: !!r.fork, plans: !!r.plans, goals: !!r.goal }
     })
   }
   // Confirmations are restored only from protected host preferences,
@@ -523,7 +523,8 @@ export class Studio {
   private checkAudio(t: Thread, additions: Job['additions']) {
     if (!additions?.parts.some((p) => p.type === 'audio')) return
     const model = this.agents.models(agentOf(t)).find((m) => (t.model ? m.id === t.model : m.isDefault))
-    if (!model?.audio) throw Error('当前会话模型未声明支持语音，请在 MaiStudio 选择支持音频的模型后重发')
+    if (!(model ? model.audio : this.agents.forThread(t)?.runtime.audio))
+      throw Error('当前会话模型未声明支持语音，请在 MaiStudio 选择支持音频的模型后重发')
   }
   // Independent jobs only compete for the next turn. Never let one disable
   // an owner correction, or steer another peer's work into this context.
@@ -704,6 +705,7 @@ export class Studio {
       )
         throw Error('助手会话标识不匹配')
       t.threadId = id
+      t.modelLabel = r.modelLabel
       t.model = t.model || r.model
       t.effort = t.effort || r.effort
       this.persist()

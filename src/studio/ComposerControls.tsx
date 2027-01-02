@@ -416,7 +416,7 @@ export function ModelPicker({
 }) {
   const effort = thread.effort || model?.defaultEffort
   return (
-    <div className="model-group push row">
+    <div className="model-group row">
       {thread.context != null && (
         <span className="context" title={'上下文已用 ' + thread.context + '%'}>
           <Ring value={thread.context} />

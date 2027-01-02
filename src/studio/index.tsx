@@ -590,6 +590,8 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
   const ready = s.agents ? !!provider : bound === 'codex' && s.codex === 'ready'
   const models = s.agents ? provider?.models : s.models
   const currentModel = models?.find((m) => (t?.model ? m.id === t.model : m.isDefault))
+  // A model-specific declaration takes precedence over connection-wide audio.
+  const audio = currentModel ? currentModel.audio : provider?.audio
   // A peer draft belongs to both endpoints. Never redirect an unsent message
   // to the local model if a remote contact goes offline or a session changes.
   const contacts = s.contacts.filter((c) => c.device !== s.device || c.id !== id)
@@ -750,7 +752,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
           <article>
             {t.items.length === 0 && (
               <div className="empty">
-                <Avatar id={id} />
+                <AgentMark id={bound} />
                 <h2>{t.name}</h2>
                 <small title={t.cwd}>{t.project}</small>
               </div>
@@ -1064,7 +1066,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                       }
                     />
                   )}
-                  {!recipient && !currentModel?.audio && draft.files?.some((f) => f.kind === 'audio') && (
+                  {!recipient && !audio && draft.files?.some((f) => f.kind === 'audio') && (
                     <div role="status" className="media-notice">
                       请选择支持音频的模型后再发送语音
                     </div>
@@ -1128,7 +1130,7 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         share={s.connected ? () => void run({ type: 'sharePhone', id }) : undefined}
                       />
                     )}
-                    {!target && currentModel?.audio && (
+                    {!target && audio && (
                       <Voice
                         key={id}
                         disabled={sending[id] || reading[id] || !ready}
@@ -1172,35 +1174,46 @@ function Workspace({ s, run }: { s: Snapshot; run: Run }) {
                         {bound === 'codex' && ready && (
                           <ApprovalPicker id={id} selection={s.approvals?.[id]} run={run} running={active(t)} />
                         )}
-                        {(!ready || bound !== 'codex' || (s.agents?.length ?? 0) > 1) && (
-                          <button onClick={manage}>
-                            {bound === 'codex' ? 'Codex' : 'Antigravity'}{!ready && ' · 去连接'}
-                          </button>
+                        {/* The header already identifies the assistant. Only offer a connection
+                            action here when offline. ACP exposes one-time prompts, not Codex grants. */}
+                        {!ready && <button onClick={manage}>去连接</button>}
+                        {ready && bound === 'antigravity' && (
+                          <span className="approval-hint row" title="助手请求权限时可单次允许或拒绝">
+                            <ShieldCheckIcon size={15} />请求批准
+                          </span>
                         )}
-                        {bound === 'codex' && ready && <ModelPicker
-                          models={models}
-                          model={currentModel}
-                          thread={t}
-                          running={active(t)}
-                          change={s.modelChanges?.[id]}
-                          run={run}
-                        />}
                       </>
                     )}
-                    <button
-                      className={target ? 'primary round peer-send' : 'primary round'}
-                      title={canStop ? '停止' : '发送'}
-                      disabled={
-                        isRecording ||
-                        !ready ||
-                        sending[id] ||
-                        reading[id] ||
-                        (!canSend && !canStop)
-                      }
-                      onClick={() => (canStop ? run({ type: 'stop', id }) : send())}
-                    >
-                      {canStop ? <span className="stop" /> : <ArrowUpIcon />}
-                    </button>
+                    {/* Always reserve the trailing edge, including offline and peer drafts. */}
+                    <div className="composer-actions push row">
+                      {!target && ready && bound === 'antigravity' && (
+                        <span className="model-label cut" title={t.modelLabel || '由助手选择默认模型'}>
+                          {t.modelLabel || '默认模型'}
+                        </span>
+                      )}
+                      {!target && bound === 'codex' && ready && <ModelPicker
+                        models={models}
+                        model={currentModel}
+                        thread={t}
+                        running={active(t)}
+                        change={s.modelChanges?.[id]}
+                        run={run}
+                      />}
+                      <button
+                        className="primary round"
+                        title={canStop ? '停止' : '发送'}
+                        disabled={
+                          isRecording ||
+                          !ready ||
+                          sending[id] ||
+                          reading[id] ||
+                          (!canSend && !canStop)
+                        }
+                        onClick={() => (canStop ? run({ type: 'stop', id }) : send())}
+                      >
+                        {canStop ? <span className="stop" /> : <ArrowUpIcon />}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </footer>

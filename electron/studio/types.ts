@@ -131,6 +131,8 @@ export type Thread = {
   threadId?: string
   // Local parent and cutoff are for attribution and inherited image access.
   forkedFrom?: { id: string; message: string }
+  // Read-only model name from the provider. Never send it as a model ID.
+  modelLabel?: string
   model?: string
   effort?: string
   fast?: boolean
@@ -200,7 +202,7 @@ export type Snapshot = {
   ownerProfile?: OwnerProfile
   device?: string
   models?: Model[]
-  agents?: { id: AgentId; models: Model[]; fork: boolean; plans: boolean; goals: boolean }[]
+  agents?: { id: AgentId; audio?: boolean; models: Model[]; fork: boolean; plans: boolean; goals: boolean }[]
   connected?: boolean
   retrying?: Record<string, RetryStatus>
   codex: CodexPhase

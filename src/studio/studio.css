@@ -573,7 +573,7 @@ header button {
   overflow-wrap: anywhere;
   text-align: center;
 }
-.empty .bot {
+.empty .agent-mark {
   width: 48px;
   height: 48px;
 }
@@ -1472,9 +1472,28 @@ article .patch pre span {
   border-radius: 7px;
   max-width: 100%;
 }
-/* Leave the same space for the send button in text-only collaboration mode. */
-.toolbar .peer-send {
-  margin-left: auto;
+/* Keep model names flexible so even long labels leave the action visible. */
+.composer-actions {
+  gap: 2px;
+}
+.composer-actions .round {
+  flex: none;
+}
+.toolbar .approval-hint,
+.toolbar .model-label {
+  color: #566173;
+  font-size: 13px;
+  padding: 6px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.toolbar .approval-hint {
+  flex: none;
+}
+@container (max-width: 420px) {
+  .toolbar .approval-hint svg {
+    display: none;
+  }
 }
 .peer-target .bot {
   width: 18px;

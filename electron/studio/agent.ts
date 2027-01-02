@@ -3,7 +3,7 @@ import { agentOf, type AgentId, type ApprovalMode, type Model, type Thread } fro
 
 export type AgentEvent = (method: string, data: Record<string, any>,
   reply?: (value: unknown, unsupported?: boolean) => void, requestId?: string | number) => void
-type Session = { id: string; model?: string; effort?: string; parent?: string }
+type Session = { id: string; modelLabel?: string; model?: string; effort?: string; parent?: string }
 type Options = { model?: string; effort?: string; mode: ApprovalMode; resetPlan?: boolean }
 type Input = {
   threadId: string
@@ -19,6 +19,8 @@ export type Change = { reviewer: ApprovalMode } | { model: string; effort?: stri
 // are capabilities. A missing steer always means queue for the next turn.
 export interface AgentRuntime {
   readonly id: AgentId
+  // ACP advertises audio per connection, while Codex reports it per model.
+  readonly audio?: boolean
   models?(): Promise<Model[]>
   close(): void
   open(session: { cwd: string; model?: string; threadId?: string }): Promise<Session>

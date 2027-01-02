@@ -16,7 +16,7 @@ vi.mock('node:child_process', async original => ({
 
 // Only replace the stdio peer. Use the real ACP reader, session bindings,
 // approval path and persistence model. No user browser or credentials.
-function fixture(version = '1.6.6') {
+function fixture(version = '1.6.6', audio = true) {
   const packets: Json[] = []
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(), stdin: new PassThrough(), kill: vi.fn()
@@ -29,14 +29,17 @@ function fixture(version = '1.6.6') {
     packets.push(p)
     if (method === 'initialize') {
       send({ id, result: { protocolVersion: 1, agentInfo: { version },
-        agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [{ id: 'oauth-personal' }] } })
+        agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { audio } },
+        authMethods: [{ id: 'oauth-personal' }] } })
     }
     if (method === 'authenticate') {
       authorized = true
       send({ id, result: {} })
     }
     if (method === 'session/list') send(authorized ? { id, result: { sessions: [] } } : { id, error: { code: -32000 } })
-    if (method === 'session/new') send({ id, result: { sessionId: 's1' } })
+    if (method === 'session/new') send({ id, result: { sessionId: 's1',
+      configOptions: [{ category: 'model', currentValue: 'm', options: [{ value: 'm', name: 'Gemini Test' }] }]
+    } })
     if (method === 'session/load') {
       send({ method: 'session/update', params: { sessionId: 's1',
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replay' } } } })
@@ -90,6 +93,7 @@ it('keeps thoughts private and commits text, tool results and diffs to the corre
     for (const text of ['a', 'b']) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
     send({ id: prompt.id, result: { stopReason: 'end_turn' } })
     await vi.waitFor(() => expect(t.status).toBe('completed'))
+    expect(t.modelLabel).toBe('Gemini Test')
     expect(t.items.at(-1)?.text).toBe('ab')
     expect(t.items.find(i => i.kind === 'diff')?.text).toContain('-before\n+after')
     expect(JSON.stringify(t.items)).not.toContain('hidden')
@@ -316,5 +320,30 @@ it('reports a rejected steer once, then stops steering on cancel and rejects sta
     await expect(agent.steer!({ threadId: 's1', turnId: turn, text: 'late', messageId: 'm' })).rejects.toThrow()
     expect(packets.filter(p => p.method === 'session/prompt').map(p => p.params.prompt[0].text))
       .toEqual(['first', 'rejected', 'still running', 'next'])
+  } finally { h.close(); agent.close() }
+})
+
+// A provider can accept voice recordings without offering a global model catalog.
+it.each([true, false])('uses the negotiated ACP audio flag for both the composer and input (%s)', async audio => {
+  const { agent, packets } = fixture('1.6.6', audio)
+  const h = new Studio({ owner: 'test', device: 'local' }, initial(), () => {}, () => {})
+  try {
+    await agent.check()
+    await agent.login()
+    agent.events = h.attachAgent(agent)
+    const t = h.thread(h.create(process.cwd(), 'ACP', 'antigravity'))
+    const data = Buffer.from('1a45dfa3000000000000000000000000', 'hex')
+    const extras = { files: [{ kind: 'audio' as const, name: 'voice.webm',
+      url: 'data:audio/webm;base64,' + data.toString('base64'), size: data.length }] }
+    expect(h.availableAgents[0].audio).toBe(audio)
+    if (!audio) {
+      await expect(h.input(t, '', extras)).rejects.toThrow('语音')
+      expect(packets.some(p => p.method === 'session/prompt')).toBe(false)
+      return
+    }
+    await h.input(t, '', extras)
+    await vi.waitFor(() => expect(packets.at(-1)?.params.prompt).toEqual([
+      { type: 'audio', mimeType: 'audio/webm', data: data.toString('base64') }
+    ]))
   } finally { h.close(); agent.close() }
 })

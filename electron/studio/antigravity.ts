@@ -31,6 +31,18 @@ function patches(content: Json[]) {
   })
 }
 
+// ACP exposes the current model through a select option or the older
+// session model state. Keep arbitrary configuration and internal IDs out of the UI.
+function sessionModelLabel(result: Json) {
+  const config = result.configOptions
+  const model = Array.isArray(config) && config.find(x => x?.category === 'model' || x?.id === 'model')
+  const choices = model?.options ?? result.models?.availableModels
+  const current = model?.currentValue ?? result.models?.currentModelId
+  if (!Array.isArray(choices) || typeof current !== 'string' || !current) return
+  const name = choices.find(x => (x?.value ?? x?.modelId) === current)?.name
+  if (typeof name === 'string') return name.trim().slice(0, 100) || undefined
+}
+
 // One ACP connection per MaiChat profile. Session IDs are private to this
 // process. Never inherit credentials or configuration from another profile.
 export function agentEnv(home: string) {
@@ -48,6 +60,7 @@ export function agentEnv(home: string) {
 export class Antigravity implements AgentRuntime {
   readonly id = 'antigravity'
   readonly deferredSteer = true
+  audio = false
   steer?: AgentRuntime['steer']
   private child
   private pending = new Map<number, Pending>()
@@ -123,6 +136,7 @@ export class Antigravity implements AgentRuntime {
     // Only pass HTTP servers to agents advertising this ACP transport.
     // The listener starts lazily when opening the first session after login.
     const capabilities = info.agentCapabilities ?? info.agent_capabilities
+    this.audio = (capabilities?.promptCapabilities ?? capabilities?.prompt_capabilities)?.audio === true
     if ((capabilities?.mcpCapabilities ?? capabilities?.mcp_capabilities)?.http === true)
       this.mcp ??= new AgentMcp()
     // Do not launch a browser or create an empty session on automatic restore.
@@ -150,7 +164,7 @@ export class Antigravity implements AgentRuntime {
       const id = threadId || result.sessionId
       if (!id || typeof id !== 'string' || this.closed || this.sessions.has(id)) throw Error('无法打开 Antigravity 会话')
       this.sessions.set(id, binding?.session ?? {})
-      return { id }
+      return { id, modelLabel: sessionModelLabel(result) }
     } catch (error) {
       binding?.revoke()
       throw error
